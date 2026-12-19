@@ -28,6 +28,7 @@ SERVER_FILES = {
     "compose.yaml": ROOT / "compose.yaml",
     "compose.build.yaml": ROOT / "compose.build.yaml",
     "compose.pull.yaml": ROOT / "compose.pull.yaml",
+    "compose.beta.yaml": ROOT / "compose.beta.yaml",
     ".env.example": ROOT / ".env.example",
     "nginx/panelbook-site.conf.example": ROOT / "nginx" / "panelbook-site.conf.example",
     "program/server.py": ROOT / "program" / "server.py",

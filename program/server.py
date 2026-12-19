@@ -25,7 +25,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 
-VERSION = "0.5.0.11"
+VERSION = "0.6.0-beta.1"
 ROOT = Path(sys.executable if getattr(sys, "frozen", False) else __file__).resolve().parent
 PROGRAM_LAYOUT = ROOT.name.lower() == "program"
 APP_ROOT = ROOT.parent if PROGRAM_LAYOUT else ROOT
@@ -51,10 +51,11 @@ def available_release():
     request = urllib.request.Request(RELEASES_URL, headers={"Accept": "application/vnd.github+json", "User-Agent": "Panelbook/" + VERSION})
     with urllib.request.urlopen(request, timeout=15) as response:
         releases = json.load(response)
-    current = version_tuple(VERSION)
+    current = version_tuple(VERSION.split("-", 1)[0])
     for release in sorted(releases, key=lambda item: version_tuple(item.get("tag_name", "")) or (0, 0, 0, 0), reverse=True):
         version = version_tuple(release.get("tag_name", ""))
-        if release.get("draft") or release.get("prerelease") or version is None or version <= current:
+        if (release.get("draft") or release.get("prerelease") or version is None
+                or version < current or (version == current and "-" not in VERSION)):
             continue
         name = "Panelbook-Portable-%s.zip" % release["tag_name"]
         asset = next((item for item in release.get("assets", []) if item.get("name") == name), None)
@@ -132,6 +133,29 @@ def validate_protection(value):
             "device": device, "resetLocation": location}
 
 
+def breaker_keys(spaces, types):
+    keys, covered = set(), set()
+    for n in range(1, spaces + 1):
+        if n in covered:
+            if str(n) in types:
+                raise ApiError(400, "Overlapping breakers.")
+            continue
+        kind = types.get(str(n), "single")
+        if kind in ("double", "quad"):
+            if n + 2 > spaces:
+                raise ApiError(400, "Breaker extends beyond panel.")
+            covered.add(n + 2)
+        if kind == "quad":
+            keys.update((f"{n}a", f"{n}b/{n+2}a", f"{n+2}b"))
+        elif kind == "double":
+            keys.add(f"{n}/{n+2}")
+        elif kind == "tandem":
+            keys.update((f"{n}a", f"{n}b"))
+        else:
+            keys.add(str(n))
+    return keys
+
+
 def validate_home(home):
     """Return a copy of home that holds only known, validated fields."""
     if not isinstance(home, dict) or not isinstance(home.get("name"), str) or not 1 <= len(home["name"].strip()) <= 80:
@@ -155,6 +179,17 @@ def validate_home(home):
         for position, breaker_type in types.items():
             if not position.isdecimal() or not 1 <= int(position) <= spaces or breaker_type not in ("single", "double", "tandem", "quad"):
                 raise ApiError(400, "Invalid breaker type or position.")
+        # Older v4 clients send only circuit.amps. Keep their payloads readable.
+        layout = {}
+        if "ratings" in panel:
+            allowed = breaker_keys(spaces, types)
+            ratings = panel["ratings"]
+            if not isinstance(ratings, dict) or any(
+                key not in allowed or type(value) is not int or not 1 <= value <= 400
+                for key, value in ratings.items()
+            ):
+                raise ApiError(400, "Invalid breaker rating or position.")
+            layout["ratings"] = dict(ratings)
         circuits = panel.get("circuits")
         points = panel.get("points")
         if not isinstance(circuits, list) or len(circuits) > 84 or not isinstance(points, list) or len(points) > 1000:
@@ -179,12 +214,21 @@ def validate_home(home):
             amps = circuit.get("amps")
             if amps is not None and (type(amps) is not int or not 1 <= amps <= 400):
                 raise ApiError(400, "Invalid circuit rating.")
+            if "ratings" in layout:
+                if assignment and (assignment not in allowed or ("/" in assignment) != (voltage == 240)):
+                    raise ApiError(400, "Breaker and circuit do not match.")
+                amps = layout["ratings"].get(assignment)
             if circuit.get("gauge") not in ("", "14", "12", "10", "8", "6", "4", "2", "1/0"):
                 raise ApiError(400, "Invalid wire gauge.")
             clean_circuits.append({"id": circuit["id"], "name": circuit["name"], "assignment": assignment, "voltage": voltage,
                                    "amps": amps, "gauge": circuit["gauge"], "labelMode": circuit["labelMode"],
                                    "verification": validate_verification(circuit.get("verification", {}), bool(assignment)),
                                    "protection": validate_protection(circuit.get("protection", {}))})
+            if "previousAmps" in circuit:
+                previous = circuit["previousAmps"]
+                if type(previous) is not int or not 1 <= previous <= 400:
+                    raise ApiError(400, "Invalid previous breaker rating.")
+                clean_circuits[-1]["previousAmps"] = previous
         point_ids, clean_points = set(), []
         for point in points:
             if not isinstance(point, dict) or not valid_id(point.get("id")) or point["id"] >= next_point or point["id"] in point_ids:
@@ -195,7 +239,10 @@ def validate_home(home):
                 raise ApiError(400, "Point references a missing circuit.")
             if not isinstance(point.get("name"), str) or len(point["name"]) > 160 or not isinstance(point.get("location"), str) or len(point["location"]) > 500:
                 raise ApiError(400, "Invalid point details.")
-            clean_points.append({"id": point["id"], "circuitId": circuit_id, "name": point["name"], "location": point["location"],
+            room = point.get("room", "")
+            if not isinstance(room, str) or len(room) > 80:
+                raise ApiError(400, "Invalid room name.")
+            clean_points.append({**({"room": room.strip()} if room.strip() else {}), "id": point["id"], "circuitId": circuit_id, "name": point["name"], "location": point["location"],
                                  "verification": validate_verification(point.get("verification", {}), circuit_id is not None),
                                  "protection": validate_protection(point["protection"]) if point.get("protection") is not None else None})
         points_by_id = {point["id"]: point for point in clean_points}
@@ -210,7 +257,7 @@ def validate_home(home):
         circuit_ids_by_panel[panel["id"]] = circuit_ids
         clean_panels.append({"id": panel["id"], "name": panel["name"], "kind": panel["kind"],
                              "parentPanelId": panel.get("parentPanelId"), "parentCircuitId": panel.get("parentCircuitId"),
-                             "spaces": spaces, "types": dict(types), "circuits": clean_circuits, "nextCircuitId": next_circuit,
+                             "spaces": spaces, "types": dict(types), **layout, "circuits": clean_circuits, "nextCircuitId": next_circuit,
                              "points": clean_points, "nextPointId": next_point})
     by_id = {panel["id"]: panel for panel in clean_panels}
     if not any(panel["kind"] == "main" for panel in clean_panels):

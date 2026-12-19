@@ -63,6 +63,18 @@ class ServerTests(unittest.TestCase):
         self.assertLess(version_tuple("v0.5.0"), version_tuple("v0.5.0.1"))
         self.assertLess(version_tuple("v0.5.0.99"), version_tuple("v0.5.1"))
 
+    def test_beta_update_can_find_final_release_without_offering_prereleases(self):
+        releases = [
+            {"tag_name": "v0.6.1-beta.1", "prerelease": True, "assets": []},
+            {"tag_name": "v0.6.0", "assets": [{"name": "Panelbook-Portable-v0.6.0.zip",
+                "digest": "sha256:" + "a" * 64, "browser_download_url": "https://example.test/final.zip"}]},
+        ]
+        for current, expected in (("0.6.0-beta.1", "v0.6.0"), ("0.6.0", None)):
+            with self.subTest(current=current), patch("program.server.VERSION", current), \
+                 patch("program.server.urllib.request.urlopen", return_value=io.BytesIO(json.dumps(releases).encode())):
+                release = available_release()
+                self.assertEqual(release["version"] if release else None, expected)
+
     @unittest.skipUnless(os.name == "nt", "Windows process flags are required")
     def test_update_endpoint_starts_hidden_helper(self):
         local = Client(self.base)
@@ -556,7 +568,7 @@ class ServerTests(unittest.TestCase):
         panel["circuits"] = [{"id": 1, "name": "Kitchen", "assignment": "5", "voltage": 120, "amps": 20,
                               "gauge": "12", "labelMode": "circuits", "verification": dict(verification), "protection": protection}]
         panel["nextCircuitId"] = 2
-        panel["points"] = [{"id": 1, "circuitId": 1, "name": "Counter outlet", "location": "Left of sink",
+        panel["points"] = [{"id": 1, "circuitId": 1, "name": "Counter outlet", "location": "Left of sink", "room": "Kitchen",
                             "verification": dict(verification), "protection": None},
                            {"id": 2, "circuitId": 1, "name": "Bathroom outlet", "location": "Bathroom",
                             "verification": {"status": "needs-recheck", "verifiedAt": verification["verifiedAt"], "verifiedBy": "owner"},
@@ -564,6 +576,26 @@ class ServerTests(unittest.TestCase):
                                            "device": "Bathroom GFCI", "resetLocation": "Beside the mirror"}}]
         panel["nextPointId"] = 3
         return home
+
+    def test_breaker_ratings_survive_save_and_import_and_override_legacy_amps(self):
+        owner = self.setup_owner()
+        home = self.documented_home(owner)
+        panel = home["panels"][0]
+        panel["types"] = {"1": "quad", "2": "tandem"}
+        panel["ratings"] = {"1a": 20, "1b/3a": 50, "3b": 15, "2b": 30, "5": 15}
+        url = f"/api/homes/{home['id']}"
+        self.assertEqual(owner.request(url, "PUT", home)[0], 200)
+        _, workspace = owner.request("/api/workspace")
+        saved = workspace["homes"][0]
+        stored = saved["panels"][0]
+        self.assertEqual(stored["ratings"], panel["ratings"])
+        self.assertEqual(stored["circuits"][0]["amps"], 15)
+        code, result = owner.request("/api/import", "POST", {"version": 4, "scope": "home", "home": saved})
+        self.assertEqual(code, 201)
+        self.assertEqual(result["homes"][0]["panels"][0]["ratings"], panel["ratings"])
+        for bad in [None, [], {"3": 10}, {"2a": True}, {"5": 401}, {"5": 0}, {"5": 10.5}, {"25": 15}]:
+            stored["ratings"] = bad
+            self.assertEqual(owner.request(url, "PUT", saved)[0], 400)
 
     def test_circuit_documentation_save_reload_import_and_viewer(self):
         owner = self.setup_owner()
@@ -593,6 +625,9 @@ class ServerTests(unittest.TestCase):
         owner = self.setup_owner()
         home = self.documented_home(owner)
         invalid_records = [
+            ("points", "room", None),
+            ("points", "room", ["Kitchen"]),
+            ("points", "room", "a" * 81),
             ("circuits", "verification", None),
             ("circuits", "verification", {"status": "confirmed"}),
             ("circuits", "verification", {"status": "unknown"}),

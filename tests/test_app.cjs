@@ -17,22 +17,27 @@ function app() {
       return elements.get(id);
     },
   };
-  const context = vm.createContext({ document, window: { matchMedia: () => ({ matches: false }) } });
+  const prompts = [];
+  const context = vm.createContext({ document, confirm(message) { prompts.push(message); return true; }, window: { matchMedia: () => ({ matches: false }) } });
   const source = fs.readFileSync(path.join(__dirname, "../program/app.js"), "utf8");
   assert.ok(source.includes("  init();"));
   vm.runInContext(source.replace("  init();", `
     globalThis.app = {assertPanel, assertVerification, assertProtection, protectionOf, setVerification,
       updateCircuit, updatePoint, convert, renderCircuitDetail, updateDetail, searchFields,
       resolvedProtection, deletePointRecord, deleteCircuitRecord,
+      assignCircuit, swapBreakers, undoMove, setRating, setSpaces, totals, newCircuit, commitName,
+      applyBatch, groupRooms, makePoints, matchingPoints, reviewItems, finishMove,
+      buildGrid, buildSlot, compareRow, halfSpace,
       configure(panel,otherPanels=[],role="owner") {
-        state=panel;workbook.homes[0].panels=[panel,...otherPanels];workbook.homes[0].role=role;
+        state=normalizeRatings(panel);otherPanels.forEach(normalizeRatings);workbook.homes[0].panels=[panel,...otherPanels];workbook.homes[0].role=role;
         workbook.selectedPanelId=panel.id;currentUser={username:"tester",isLocal:false};detailCircuitId=panel.circuits[0]?.id;
       },
       stubRendering() {
+        reviewAssignment=(warnings,apply)=>{if(confirm(warnings.join(" ")))apply();};
         save=renderPanel=renderTotals=renderNavigation=renderPointRows=renderRows=applyTableSearch=applyRole=renderAll=notify=()=>{};
       }
     };`), context);
-  return { ...context.app, document };
+  return { ...context.app, document, prompts, cancel:()=>context.confirm=()=>false };
 }
 
 function panel() {
@@ -248,4 +253,217 @@ test("import rejects missing, off-circuit, and malformed protective device refer
   delete p.circuits[1].protection;
   p.points[0].circuitId = null; p.points[0].protection = protection("breaker");
   assert.throws(() => a.assertPanel(p), /same circuit/);
+});
+
+
+test("breaker ratings persist independently, including while vacant, through conversion and v4 import", () => {
+  const a=app(), p=panel();
+  a.configure(p); a.stubRendering();
+  assert.deepEqual(plain(p.ratings), {5:20,6:15});
+  a.setRating("3","30");
+  a.setRating("3","401");
+  a.setRating("3","2.4");
+  assert.deepEqual(plain(a.totals()), {A:35,B:30});
+  a.assignCircuit(p.circuits[0],"");
+  assert.equal(p.circuits[0].amps,null);
+  assert.equal(p.circuits[0].previousAmps,20);
+  a.convert(5,"tandem");
+  assert.equal(p.ratings["5a"],20);
+  const saved=plain(a.assertPanel(p));
+  assert.deepEqual(saved.ratings, {3:30,"5a":20,6:15});
+  assert.equal(saved.circuits[0].previousAmps,20);
+  for (const ratings of [null,[],{5:20},{"5a":0},{"5b":401},{"6":"15"}]) {
+    assert.throws(()=>a.assertPanel({...saved,ratings}));
+  }
+});
+
+test("swaps check both wires and ratings before mutation, preserve IDs, and undo confirmation changes",()=>{
+  const a=app(), p=panel();
+  p.points[0].verification=confirmed();
+  p.circuits[1].verification=confirmed();
+  a.configure(p); a.stubRendering();
+  const original=plain(p);
+  a.assignCircuit(p.circuits[0],"6");
+  assert.match(a.prompts[0],/20 A to 15 A/);
+  assert.match(a.prompts[0],/15 A to 20 A/);
+  assert.match(a.prompts[0],/14 AWG/);
+  assert.deepEqual(p.circuits.map(c=>[c.id,c.assignment,c.amps]),[[1,"6",15],[2,"5",20]]);
+  assert.equal(p.points[0].verification.status,"needs-recheck");
+  assert.equal(p.circuits[1].verification.status,"needs-recheck");
+  a.undoMove();
+  assert.deepEqual(plain(p),original);
+  a.cancel();
+  a.assignCircuit(p.circuits[0],"6");
+  a.assignCircuit(a.newCircuit("Another","5"),"5",true);
+  assert.deepEqual(plain(p),original);
+});
+
+test("editor and full panel keep physical rows aligned with one handle per circuit",()=>{
+  const a=app(), p=panel();
+  p.types={1:"double",2:"quad",5:"tandem"};
+  p.circuits[0].assignment="5a";
+  a.configure(p);
+  const node=()=>({
+    dataset:{},style:{},children:[],setAttribute(name,value){this[name]=value;},
+    append(child){this.children.push(child);},replaceChildren(){this.children=[];}
+  });
+  a.document.createElement=node;
+  for(const makeRow of [a.buildSlot,a.compareRow]){
+    const grid=node();
+    a.buildGrid(grid,makeRow);
+    const [double,quad,tandem,single]=grid.children;
+    assert.deepEqual(grid.children.slice(0,4).map(slot=>slot.style.gridRow),["1 / span 2","1 / span 2","3 / span 1","3 / span 1"]);
+    assert.deepEqual([double,quad,tandem,single].map(slot=>slot.children.length),[1,3,2,1]);
+    for(const slot of [double,quad,tandem,single]){
+      for(const row of slot.children){
+        const key=row.dataset.key||row.dataset.compareKey;
+        assert.equal((row.innerHTML.match(/class="pole"/g)||[]).length,key.includes("/")?2:1);
+        assert.equal((row.innerHTML.match(/class="handle\b/g)||[]).length,1);
+        assert.equal((row.innerHTML.match(/class="slot-amps"/g)||[]).length,makeRow===a.buildSlot?1:0);
+        assert.equal(a.halfSpace(key),["2a","4b","5a","5b"].includes(key));
+      }
+    }
+  }
+});
+
+test("whole breaker moves transfer tandem and quad ratings without splitting other breakers",()=>{
+  const a=app(), p=panel();
+  a.configure(p); a.stubRendering();
+  a.convert(5,"tandem");
+  a.setRating("5b","15");
+  a.convert(2,"quad");
+  a.setRating("2b/4a","50");
+  a.assignCircuit(a.newCircuit("Range","2b/4a"),"2b/4a",true);
+  a.setRating("4b","20");
+  a.swapBreakers(2,5);
+  assert.deepEqual(plain(p.types),{2:"tandem",5:"quad"});
+  assert.deepEqual(plain(p.ratings),{"2a":20,"2b":15,"5b/7a":50,"7b":20,6:15});
+  assert.deepEqual(p.circuits.map(c=>c.assignment),["2a","6","5b/7a"]);
+  assert.doesNotThrow(()=>a.assertPanel(p));
+  assert.equal(a.prompts.length,0);
+  const after=plain(p);
+  a.swapBreakers(5,23);
+  a.swapBreakers(5,7);
+  a.assignCircuit(p.circuits[0],"5b/7a");
+  assert.deepEqual(plain(p),after);
+});
+
+test("feeders protect vacant subpanel breakers and viewers cannot move or rerate",()=>{
+  const a=app(), p=panel(), child=panel();
+  Object.assign(child,{id:2,kind:"sub",parentPanelId:1,parentCircuitId:1,ratings:{7:50}});
+  p.types={5:"double",6:"double"};
+  Object.assign(p.circuits[0],{assignment:"5/7",voltage:240,amps:60});
+  Object.assign(p.circuits[1],{assignment:"6/8",voltage:240,amps:40});
+  a.configure(p,[child]); a.stubRendering();
+  const original=plain(p);
+  a.setRating("5/7","40");
+  a.assignCircuit(p.circuits[1],"5/7");
+  a.assignCircuit(p.circuits[0],"");
+  assert.deepEqual(plain(p),original);
+  a.configure(child,[p]);
+  a.setRating("3","70");
+  assert.equal(child.ratings[3],undefined);
+  a.configure(p,[child],"viewer");
+  a.setRating("5/7","70");
+  a.assignCircuit(p.circuits[1],"");
+  a.swapBreakers(5,6);
+  assert.deepEqual(plain(p),original);
+});
+
+
+test("inline entry reuses names, infers pole voltage, and renames without replacing the record",()=>{
+  const a=app(), p=panel();
+  a.configure(p); a.stubRendering();
+  const input=(key,value)=>({value,closest:()=>({dataset:{key}}),setAttribute(){},removeAttribute(){},
+    parentElement:{querySelector:()=>({})}});
+  a.commitName(input("7","  kITChen "));
+  assert.equal(p.circuits.length,2);
+  assert.equal(p.circuits[0].assignment,"7");
+  a.commitName(input("7","Kitchen lights"),"rename");
+  assert.equal(p.circuits[0].name,"Kitchen lights");
+  assert.equal(p.points[0].circuitId,p.circuits[0].id);
+  a.convert(1,"double");
+  a.commitName(input("1/3","Dryer"));
+  assert.equal(p.circuits[2].voltage,240);
+  assert.equal(p.circuits[2].assignment,"1/3");
+  a.commitName(input("8","Dryer"));
+  assert.equal(p.circuits.length,3);
+  assert.equal(p.circuits[2].assignment,"1/3");
+  a.setRating("23","20");
+  a.setSpaces(20);
+  assert.equal(p.spaces,24);
+});
+
+test("room labels survive import separately from location and group without case or whitespace differences",()=>{
+  const a=app(), p=panel();
+  a.configure(p);
+  p.points[0].room=" Kitchen ";
+  p.points.push(...a.makePoints(["Island"],"kitchen","",null));
+  p.nextPointId++;
+  p.points.push(...a.makePoints(["Porch"],"","Outside",null));
+  p.nextPointId++;
+  const clean=a.assertPanel(p);
+  assert.equal(clean.points[0].room,"Kitchen");
+  assert.equal(clean.points[0].location,"Left of sink");
+  assert.equal(a.searchFields("points",clean.points[0]).room,"Kitchen");
+  assert.deepEqual(plain(a.groupRooms(clean.points).map(g=>g.items.length)),[2,1]);
+  assert.equal(a.matchingPoints(clean.points,"kitchen","free")[0].id,2);
+  assert.equal(a.matchingPoints(clean.points,"","missing")[0].id,3);
+  for(const invalid of [null,[],42,"A".repeat(81)]){
+    p.points[0].room=invalid;
+    assert.throws(()=>a.assertPanel(p),/room/);
+  }
+});
+
+test("bulk outlet changes preserve protective device history, flag moves and support undo",()=>{
+  const a=app(),p=panel();
+  a.configure(p);a.stubRendering();
+  p.points[0].verification=confirmed();
+  p.circuits[0].protection={type:"gfci",deviceKind:"point",devicePointId:1,device:"",resetLocation:""};
+  p.points.push(...a.makePoints(["Switch","Lamp"],"Hall","",2));
+  p.nextPointId+=2;
+  const before=JSON.stringify(p);
+  a.applyBatch({circuit:p.circuits[1],chosen:new Set([1,3]),added:[],key:"6"},"");
+  a.finishMove(before,"6","Updated");
+  assert.deepEqual(p.points.map(x=>x.circuitId),[2,null,2]);
+  assert.equal(p.points[0].verification.status,"needs-recheck");
+  assert.equal(p.circuits[0].protection.deviceKind,"custom");
+  assert.equal(p.circuits[0].protection.resetLocation,"Left of sink");
+  assert.ok(a.reviewItems(p).some(x=>x.p===p.points[0]));
+  a.undoMove();
+  assert.equal(JSON.stringify(p),before);
+});
+
+test("staged additions create a rated circuit on an empty breaker only when applied",()=>{
+  const a=app(),p=panel();
+  a.configure(p);a.stubRendering();
+  a.setRating("7","20");
+  const before=JSON.stringify(p);
+  const batch={key:"7",chosen:new Set([3]),added:a.makePoints(["Discard","Keep"],"Office","Desk",null)};
+  assert.throws(()=>a.applyBatch(batch,""));
+  assert.throws(()=>a.applyBatch(batch,"kitchen"));
+  assert.equal(JSON.stringify(p),before);
+  a.applyBatch(batch,"Office");
+  a.finishMove(before,batch.key,"Added");
+  assert.equal(p.circuits[2].assignment,"7");
+  assert.equal(p.circuits[2].amps,20);
+  assert.equal(p.points[1].circuitId,p.circuits[2].id);
+  assert.equal(p.points[1].name,"Keep");
+  assert.equal(p.points[1].room,"Office");
+  assert.equal(p.points[1].id,2);
+  assert.equal(p.nextPointId,3);
+});
+
+test("room edits leave mapping verification intact and viewer batches do nothing",()=>{
+  const a=app(),p=panel();
+  a.configure(p);p.points[0].verification=confirmed();
+  const batch={organize:true,chosen:new Set([1])};
+  a.applyBatch(batch,"Kitchen");
+  assert.equal(p.points[0].room,"Kitchen");
+  assert.equal(p.points[0].verification.status,"confirmed");
+  a.configure(p,[],"viewer");
+  const before=JSON.stringify(p);
+  a.applyBatch(batch,"Garage");
+  a.applyBatch({key:"6",circuit:p.circuits[1],chosen:batch.chosen,added:[]},"");
+  assert.equal(JSON.stringify(p),before);
 });

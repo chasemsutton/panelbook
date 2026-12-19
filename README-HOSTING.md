@@ -1,8 +1,29 @@
-# Host Panelbook 0.5.0.11 on Proxmox
+# Host Panelbook on Proxmox
 
 Panelbook runs in Docker Compose inside a Linux VM. The default `compose.yaml` pulls a prebuilt image from GitHub Container Registry, including the app and its runtime; it works in Arcane without uploading a Dockerfile or `program/` folder. `compose.build.yaml` builds the image from source. The older `compose.pull.yaml` remains available for existing projects and is equivalent to `compose.yaml`. All three use the same `panelbook-data` volume. Use `http://VM-IP:8765/` on a trusted LAN, or set up an HTTPS reverse proxy.
 
 ## Arcane: deploy from one Compose file
+
+### Beta channel
+
+The redesign is available as `ghcr.io/chasemsutton/panelbook:beta`. Use
+`compose.beta.yaml`, or change only the image tag from `latest` to `beta` in
+your existing Arcane project, then redeploy. Keep the existing environment,
+ports, and `panelbook-data` volume. Beta and stable are alternative images for
+the same installation; do not run both against the same volume at once.
+
+GitHub builds and smoke-tests the beta image when the `beta` branch changes or
+a prerelease version tag is pushed. Stable version tags publish `latest`.
+Beta builds cannot publish `latest`. Containers pick up a new beta only when
+you redeploy. Versioned prereleases and commit image tags can pin a build.
+
+Before switching, back up the database with SQLite's backup API and save the
+Compose configuration and previous image ID. Older stable versions do not
+preserve all new room and breaker fields when saving. To roll back completely,
+restore both the saved image/configuration and the pre-beta database; this
+discards edits made after that backup.
+
+### Stable channel
 
 In Arcane, create a project named `panelbook` and paste the contents of [`compose.yaml`](compose.yaml) as its Compose configuration. Set `PANELBOOK_BIND_IP` in Arcane's environment editor if you want to bind TCP 8765 to a particular VM interface; without it, Docker listens on all IPv4 interfaces. Leave `PANELBOOK_PUBLIC_SCHEME` unset for direct HTTP access on your LAN, or set it to `https` when using an HTTPS reverse proxy. Choose **Deploy**. Arcane pulls `ghcr.io/chasemsutton/panelbook:latest`; no Dockerfile, source files, or separate image host are needed. Panelbook runs as a non-root user (UID 10001) and never starts as root. Arcane shows only one running service. The database is stored in the Docker named volume `panelbook-data`, which Docker creates on the first deploy and keeps across redeploys and image updates; `/data` is its path inside the container. If you deployed an earlier build that stored data in `/var/panelbook/data`, follow [Move data from /var/panelbook/data](#move-data-from-varpanelbookdata) before redeploying. To update later, redeploy the project. Compose pulls the current `latest` image each time; running containers do not update themselves. For a fixed version, replace `latest` with a published image tag and remove `pull_policy: always`.
 

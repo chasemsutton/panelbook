@@ -9,29 +9,130 @@
   <script src="app.js" defer></script>
 </head>
 <body class="locked">
-  <section id="authScreen" class="auth-screen"><form id="authForm" class="auth-card"><div class="eyebrow">PANELBOOK</div><h1 id="authTitle">Sign in</h1><p id="authDescription">Open your homes and panels.</p><button id="localOnlyBtn" class="button" type="button" hidden>Continue locally without a login</button><p id="loginChoiceLabel" hidden>Or create a login:</p><label>Username<input id="authUsername" type="text" autocomplete="username" required maxlength="40"></label><label>Password<input id="authPassword" type="password" autocomplete="current-password" required></label><label id="setupTokenField" hidden>Setup code<input id="setupToken" type="text" autocomplete="off"></label><p id="authError" role="alert"></p><button id="authSubmit" class="button primary" type="submit">Sign in</button><button id="authModeBtn" class="button" type="button" hidden>Create account</button><button id="legacyExportBtn" class="button" type="button" hidden>Export data from this browser</button></form></section>
+  <section id="authScreen" class="auth-screen"><form id="authForm" class="auth-card"><div class="brand"><div class="brand-mark"><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" stroke="none" d="M14.6 1 3 14h7l-1 9L21 9.5h-8z"/></svg></div>Panelbook</div><h1 id="authTitle">Sign in</h1><p id="authDescription">Open your homes and panels.</p><button id="localOnlyBtn" class="button" type="button" hidden>Continue locally without a login</button><p id="loginChoiceLabel" hidden>Or create a login:</p><label>Username<input id="authUsername" type="text" autocomplete="username" required maxlength="40"></label><label>Password<input id="authPassword" type="password" autocomplete="current-password" required></label><label id="setupTokenField" hidden>Setup code<input id="setupToken" type="text" autocomplete="off"></label><p id="authError" role="alert"></p><button id="authSubmit" class="button primary" type="submit">Sign in</button><button id="authModeBtn" class="button" type="button" hidden>Create account</button><button id="legacyExportBtn" class="button" type="button" hidden>Export data from this browser</button></form></section>
   <header class="topbar">
-    <div class="brand"><div class="brand-mark" aria-hidden="true">▥</div><div><strong>PANELBOOK</strong><span id="brandSubtitle">Residential panel directory</span></div></div>
-    <div class="mobile-context mobile-only"><strong id="mobileContextPanel"></strong><span id="mobileContextHome"></span></div>
-    <button id="mobileMenuBtn" class="mobile-menu-btn mobile-only" type="button" aria-label="Menu" aria-expanded="false" aria-controls="documentActions"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>
+    <div class="brand"><div class="brand-mark"><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" stroke="none" d="M14.6 1 3 14h7l-1 9L21 9.5h-8z"/></svg></div>Panelbook</div>
+        <button class="crumb" data-dialog="panelsDialog"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 10 12 3l9 7v10H3zM9 20v-7h6v7"/></svg><span id="mobileContextHome">Home</span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button>
+    <div class="nav-caption">Workspace</div>
+    <nav id="mobileTabs" class="mobile-tabs" aria-label="Sections">
+        <button type="button" data-mobile-tab="layout"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3h14v18H5zM12 3v18M5 8h14M5 13h14M5 18h14"/></svg>Breaker map</button>
+    <button type="button" data-mobile-tab="circuits"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M13 2 5 14h6l-1 8 8-12h-6z"/></svg>Circuits <span id="tabCircuitCount"></span></button>
+    <button type="button" data-mobile-tab="points"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h12v18H6zM10 9v2M14 9v2M10 15h4"/></svg>Outlets <span id="tabPointCount"></span></button>
+  </nav>
+
+    <div class="nav-caption panels-caption">Panels<button data-dialog="panelsDialog" aria-label="Manage homes and panels">+</button></div>
+    <div id="quickPanels"></div>
+    <div class="save-state"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 18a5 5 0 0 1-1-9.9A7 7 0 0 1 18.5 9a4.6 4.6 0 0 1 .5 9M8 16l3 3 5-6"/></svg><span id="saveStatus">Saved</span></div>
+    <button id="mobileMenuBtn" class="icon-btn" type="button" aria-label="File and account menu" aria-expanded="false" aria-controls="documentActions"><span>Files &amp; account</span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h.1M12 12h.1M19 12h.1"/></svg></button>
     <div id="mobileBackdrop" class="mobile-backdrop" hidden></div>
     <nav id="documentActions" class="actions" aria-label="Document actions">
       <div id="updateActions" class="update-actions" hidden><button id="checkUpdatesBtn" class="button subtle" type="button">Check for updates</button></div>
-      <button id="printDirectoryBtn" class="button subtle" type="button">Print / PDF</button>
       <button id="exportBtn" class="button subtle" type="button">Export JSON</button>
-      <button id="importBtn" class="button primary" type="button">Import JSON</button>
+      <button id="importBtn" class="button" type="button">Import JSON</button>
       <span id="signedInAs" class="signed-in-as"></span><label id="autoCloseControl" class="auto-close-control" hidden><input id="autoCloseCheckbox" type="checkbox"> Close server when all tabs close</label><button id="convertLoginBtn" class="button subtle" type="button" hidden>Create login</button><button id="manageUsersBtn" class="button subtle" type="button" hidden>Admin settings</button><button id="changePasswordBtn" class="button subtle" type="button">Password</button><button id="logoutBtn" class="button subtle" type="button">Sign out</button>
       <input id="importFile" type="file" accept="application/json,.json" hidden>
+<span id="brandSubtitle"></span>
     </nav>
   </header>
-
   <main class="page">
-    <section class="intro">
-      <div><div class="eyebrow">YOUR ELECTRICAL DIRECTORY</div><h1>Every circuit, mapped.</h1><p>Map your panels, link outlets and switches to circuits, and print the panels you need.</p></div>
-      <div class="save-state"><span class="save-dot"></span><span id="saveStatus">Saved in data folder</span></div>
+    <section class="page-heading">
+      <div class="context">
+        <button id="homeLabel" data-dialog="panelsDialog" class="eyebrow"></button>
+        <h1><button data-dialog="panelsDialog" title="Switch panel"><span id="panelCaption">Main panel</span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button></h1>
+      </div>
+      <button class="button" id="findBtn" aria-label="Find in home"><svg viewBox="0 0 24 24"><circle cx="10" cy="10" r="7"/><path d="m16 16 5 5"/></svg><span>Find in home</span><kbd>Ctrl K</kbd></button>
+      <button class="button" data-dialog="settingsDialog" aria-label="Panel settings"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h4m4 0h10M3 18h10m4 0h4M3 12h11m4 0h3M7 4v4h4V4zM14 10v4h4v-4zM13 16v4h4v-4z"/></svg></button>
+      <button id="printDirectoryBtn" class="button" type="button" aria-label="Print directory"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 8V3h12v5M6 17H3V9h18v8h-3M6 14h12v7H6zM17 11h1"/></svg><span>Print directory</span></button>
     </section>
+    <section class="overview card" data-mobile="layout">
+          <div class="stat"><div class="mapping"><strong id="mappedCount"></strong><span id="openCount"></span></div>
+          <div id="mappingBar" aria-hidden="true"></div>
 
-    <section class="locations card" aria-label="Homes and panels" data-mobile="panels">
+          </div>
+          <button class="stat" id="outletStat"><span class="stat-icon" data-icon="outlet"></span><span><strong id="outletTotal"></strong><small id="roomTotal"></small></span></button>
+          <button class="stat" id="reviewStat"><span class="stat-icon" data-icon="check"></span><span><strong id="reviewCount"></strong><small>Review mappings →</small></span></button>
+          <div class="balance-card" aria-label="Nominal phase balance">
+            <div class="balance-heading">Leg balance <b id="balanceBadge" class="badge"></b></div>
+            <div class="leg-line">Leg A<meter id="legA" min="0" max="1" value="0"></meter><strong id="phaseA"></strong></div>
+            <div class="leg-line">Leg B<meter id="legB" min="0" max="1" value="0"></meter><strong id="phaseB"></strong></div>
+            <p><span id="phaseDifference"></span> difference · Breaker ratings only</p>
+          </div>
+        </section>
+    <div id="wireAlerts" data-mobile="layout"></div>
+    <section class="workspace" data-mobile="layout">
+      <div class="panel-area card">
+        <div class="map-heading">
+          <h2>Breaker map <span id="panelCapacity" class="count"></span></h2>
+          <button id="compareBtn" class="button" title="Compare with your panel" aria-label="Full panel view"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 9V3h6m6 0h6v6m0 6v6h-6m-6 0H3v-6"/></svg><span>Full panel</span></button>
+          <button class="button" id="nextOpen">Next open <span>↗</span></button>
+          <button id="undoMove" class="icon-btn" title="Undo last move or batch edit" aria-label="Undo last move or batch edit" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5 3 11l6 6M3 11h11q7 0 7 8"/></svg></button>
+          <label class="drag-mode">Drag<select id="dragMode" aria-label="Drag mode"><option value="circuit">Circuits</option><option value="breaker">Breakers</option></select></label>
+        </div>
+
+        <svg class="breaker-art" aria-hidden="true" focusable="false">
+          <defs>
+            <linearGradient id="well" x2="0" y2="1">
+              <stop stop-color="#020303"/><stop offset=".6" stop-color="#101112"/><stop offset="1" stop-color="#050607"/>
+            </linearGradient>
+            <linearGradient id="lever-side">
+              <stop stop-color="#060708"/><stop offset=".28" stop-color="#191a1c"/>
+              <stop offset=".38" stop-color="#353638"/><stop offset=".46" stop-color="#222326"/><stop offset="1" stop-color="#090a0b"/>
+            </linearGradient>
+            <symbol id="breaker-lever" viewBox="0 0 76 56" preserveAspectRatio="none">
+              <!-- Recess, beveled rim and pivot -->
+              <path fill="#131416" stroke="#414244" d="M3 12h51v33H3z"/>
+              <path fill="url(#well)" stroke="#060708" d="M6 14h46v28H6z"/>
+              <path stroke="#08090a" stroke-width="2" d="M3 43V11h50"/>
+              <path stroke="#4c4d50" d="M5 44h48"/>
+              <path fill="#050607" d="M17 14h10v28H17z"/>
+              <path stroke="#3d3e41" stroke-width="1.5" d="M19 17v22"/>
+              <!-- The toggle projects inwards from the pivot. -->
+              <path fill="#000" opacity=".55" d="M23 16 44 9h23v41l-4 4H41L22 41Z"/>
+              <path fill="url(#lever-side)" stroke="#08090a" d="M24 16 40 6h23v40l-22 3-17-10Z"/>
+              <path fill="#101113" d="m24 36 17 8v5L24 39Z"/>
+            </symbol>
+            <symbol id="lever-hood" viewBox="0 0 76 56" preserveAspectRatio="none">
+              <path fill="#48494b" stroke="#111214" d="M24 16 38 5l3-1h20l3 6H41z"/>
+              <ellipse cx="37" cy="9" rx="5.8" ry="2.6" transform="rotate(-20 37 9)" fill="#060708" stroke="#737477"/>
+            </symbol>
+          </defs>
+        </svg>
+        <div id="panelGrid" class="panel-grid" aria-label="Breaker positions"></div>
+        <p id="dragHint" class="hint"></p>
+      </div>
+      <aside class="side-area">
+        <section class="card inspector">
+          <header><span class="breaker-symbol"><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" stroke="none" d="M14.6 1 3 14h7l-1 9L21 9.5h-8z"/></svg></span><div><h2 id="selectionTitle"></h2><p id="selectionHint"></p></div>
+          <button class="icon-btn" id="previousSlot" aria-label="Previous breaker"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 15 6-6 6 6"/></svg></button>
+          <button class="icon-btn" id="nextSlot" aria-label="Next breaker"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button></header>
+          <div id="selectionInfo" class="selection-info"></div>
+          <button class="button primary" id="assignOutlets"><span data-icon="outlet"></span>Assign outlets</button>
+          <button id="toggleEditor" aria-expanded="false">Breaker settings ▴</button>
+          <div class="editor">
+            <label>Breaker type<select id="breakerType"><option value="single">Single pole · 1 space</option><option value="double">Double pole · 2 spaces</option><option value="tandem">Tandem · ½ + ½ space</option><option value="quad">Quad tandem · 2 spaces</option></select></label>
+            <div class="pair">
+              <label>Amperage<div class="amp-entry"><input id="selectedAmps" aria-label="Selected breaker amperage" inputmode="numeric" placeholder="—" autocomplete="off">A</div></label>
+              <label>Wire gauge<select id="selectedGauge"></select></label>
+            </div>
+
+            <div id="linkedPanels" class="linked-panels"></div>
+            <div class="pair" id="moveControls"><button class="button" id="moveBtn"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h17l-4-4M21 17H4l4 4"/></svg>Move / swap</button><button id="unassignBtn" class="button">Unassign</button></div>
+          </div>
+          <div id="connected"></div>
+        </section>
+      </aside>
+    </section>
+    <dialog id="compareDialog" aria-labelledby="compareTitle">
+      <header><h2 id="compareTitle"></h2><button class="button" data-close>Done</button></header>
+      <div class="compare-scroll"><div class="panel-grid" id="compareGrid"></div></div>
+      <footer><div aria-live="polite"><strong id="compareName"></strong><small id="compareInfo"></small></div>
+        <button class="button primary" id="openBreaker">Open breaker</button>
+      </footer>
+    </dialog>
+    <div id="message" class="message" role="status" aria-live="polite"></div>
+    <dialog id="panelsDialog" class="app-dialog" aria-label="Homes and panels">
+      <div class="modal-heading"><h2>Homes &amp; panels</h2><button class="button" data-close>Done</button></div>
+      <p class="dialog-warning" role="status"></p>
       <div class="location-controls">
         <label class="settings-field home-field">Home / location <select id="homeSelect"></select></label>
         <button id="renameHomeBtn" class="button" type="button">Rename home</button>
@@ -48,52 +149,103 @@
         <button id="goParentBtn" class="button" type="button">← Open source panel</button>
         <p id="feederStatus" class="feeder-status" role="status"></p>
       </div>
-    </section>
 
-    <section class="workspace" data-mobile="panels layout">
-      <div class="panel-area" data-mobile="layout">
-        <div class="section-heading"><div><div class="eyebrow">PHYSICAL MAP</div><h2>Panel layout</h2></div><span>Click a position to change its breaker type</span></div>
-        <div class="panel-shell"><div class="panel-header"><div id="panelCaption">MAIN PANEL</div><span id="panelCapacity">24 SPACES</span></div><div id="panelGrid" class="panel-grid" aria-label="Breaker positions"></div><div class="panel-footer">PANELBOOK <span>◦</span> CIRCUIT DIRECTORY</div></div>
-        <p class="hint">A double-pole breaker spans two positions. A tandem splits one position. A quad spans two positions with two outer 120 V circuits and a central 240 V circuit. Check your panel’s actual bus diagram and breaker eligibility.</p>
-      </div>
-
-      <aside class="side-area">
-        <div class="section-heading" data-mobile="panels"><div><div class="eyebrow">PANEL DETAILS</div><h2>Current panel</h2></div></div>
-        <div class="toolbar card" aria-label="Panel settings" data-mobile="panels">
+    </dialog>
+    <dialog id="settingsDialog" class="app-dialog" aria-label="Panel settings">
+      <div class="modal-heading"><h2>Panel settings</h2><button class="button" data-close>Done</button></div>
+      <p class="dialog-warning" role="status"></p>
+      <div class="toolbar card" aria-label="Panel settings">
           <label class="settings-field">Panel name <input id="panelName" type="text" maxlength="80" placeholder="e.g. Main panel" autocomplete="off"></label>
           <label class="settings-field narrow">Spaces <select id="spaceCount"></select></label>
           <div class="panel-management"><button id="convertPanelBtn" class="button" type="button">Make subpanel</button><button id="deletePanelBtn" class="button danger-button" type="button">Delete panel</button></div>
         </div>
-        <div class="section-heading" data-mobile="none"><div><div class="eyebrow">LAYOUT CONTROL</div><h2>Selected position</h2></div></div>
-        <div class="card inspector" data-mobile="layout"><div id="selectionTitle" class="inspector-title">Position 1</div><p id="selectionHint">Configure the breaker occupying this position.</p><label>Breaker type<select id="breakerType"><option value="single">Single pole · 1 space</option><option value="double">Double pole · 2 spaces</option><option value="tandem">Tandem · ½ + ½ space</option><option value="quad">Quad tandem · 2 spaces</option></select></label><div id="selectionInfo" class="selection-info"></div><div id="linkedPanels" class="linked-panels"></div></div>
-        <div class="card balance-card" aria-label="Nominal phase balance" data-mobile="layout"><div class="eyebrow">BREAKER RATINGS BY LEG</div><div class="balance-values"><div><span>Leg A</span><strong id="phaseA">0 A</strong></div><div><span>Leg B</span><strong id="phaseB">0 A</strong></div><div><span>Difference</span><strong id="phaseDifference">0 A</strong></div></div><div class="balance-footer"><b id="balanceBadge" class="badge balanced">Balanced</b><small id="balanceDetail">No assigned ratings yet</small></div><p>Based on breaker ratings, not a measured load calculation.</p></div>
-        <div id="message" class="message" role="status" aria-live="polite"></div>
-      </aside>
-    </section>
 
-    <section class="directory card" data-mobile="circuits">
-      <div class="directory-heading"><div><div class="eyebrow">CIRCUIT RECORDS</div><h2>Circuits <span id="circuitCount" class="count">0</span></h2><p>Assign each circuit to a breaker. A 240 V circuit requires a double-pole or quad center position.</p></div><button id="addCircuitBtn" class="button primary" type="button">+ Add circuit</button></div>
+    </dialog>
+    <dialog id="reviewDialog" class="app-dialog" aria-labelledby="reviewTitle" aria-describedby="reviewWarnings">
+      <form method="dialog">
+        <div class="review-head"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 2 21h20zM12 10v4m0 3v.2"/></svg><h2 id="reviewTitle">Review assignment</h2></div>
+        <ul id="reviewWarnings"></ul>
+        <p>Breaker ratings will stay in place. Verify the actual wiring and breaker labels before making physical changes.</p>
+        <div class="dialog-actions"><button class="button" value="cancel" autofocus>Cancel</button><button class="button primary" value="confirm">Record change</button></div>
+      </form>
+    </dialog>
+    <dialog id="moveDialog" class="app-dialog" aria-labelledby="moveTitle">
+      <form method="dialog"><h2 id="moveTitle"></h2>
+        <label class="dialog-field">Move<select id="moveKind"><option value="circuit">Circuit only</option><option value="breaker">Whole breaker with circuits</option></select></label>
+        <label class="dialog-field">Destination<select id="moveTarget"></select></label>
+        <div class="dialog-actions"><button class="button" value="cancel">Cancel</button><button class="button primary" value="move">Move / swap</button></div>
+      </form>
+    </dialog>
+    <section class="directory card summary-view" id="circuitDirectory" data-mobile="circuits">
+      <div class="directory-heading"><div><div class="eyebrow">CIRCUIT RECORDS</div><h2>Circuits <span id="circuitCount" class="count">0</span></h2><p>Open a circuit for protection and verification records, or select its breaker to see it on the map.</p></div><button id="addCircuitBtn" class="button primary" type="button">+ Add circuit</button></div>
+      <div class="room-tools">
+        <div class="segments"><button id="summaryView" aria-pressed="true">Overview</button><button id="circuitListView" aria-pressed="false">Table</button></div>
+        <button class="button undo-batch" hidden>↶ Undo</button>
+      </div>
+      <div id="circuitBoard">
+        <div class="filters"><input type="search" id="circuitQuery" placeholder="Find a circuit, room or outlet" aria-label="Search circuit overview"><select id="circuitFilter" aria-label="Filter circuits"><option value="all">All circuits</option><option value="free">No breaker</option><option value="empty">No outlets</option><option value="recheck">Needs rechecking</option></select></div>
+        <div id="circuitCards"></div>
+      </div>
       <div class="directory-search"><label>Search circuits<input id="circuitSearch" type="search" placeholder="Search circuits" autocomplete="off"></label><label>Search in<select id="circuitSearchColumn"><option value="all">All fields</option><option value="assignment">Breaker</option><option value="name">Friendly name</option><option value="voltage">Voltage</option><option value="amps">Amps</option><option value="gauge">Wire</option><option value="labelMode">Breaker label</option><option value="verification">Verification</option><option value="protection">Protection / reset location</option></select></label><label>Search scope<select id="circuitSearchScope"><option value="panel">This panel</option><option value="tree">All panels in this tree</option><option value="home">All panels in this location / home</option></select></label><p id="circuitSearchStatus" class="search-status" role="status" aria-live="polite" hidden></p></div>
       <div id="circuitTableScroll" class="table-scroll"><table id="circuitTable" class="circuits-table"><thead><tr><th><button type="button" data-sort-table="circuits" data-sort-key="assignment">Breaker</button></th><th><button type="button" data-sort-table="circuits" data-sort-key="name">Friendly name</button></th><th><button type="button" data-sort-table="circuits" data-sort-key="voltage">Voltage</button></th><th><button type="button" data-sort-table="circuits" data-sort-key="amps">Amps</button></th><th><button type="button" data-sort-table="circuits" data-sort-key="gauge">Wire</button></th><th><button type="button" data-sort-table="circuits" data-sort-key="labelMode">Breaker label</button></th><th><span class="sr-only">Delete</span></th></tr></thead><tbody id="circuitRows"></tbody></table></div>
       <div id="circuitSearchResults" class="table-scroll search-results" hidden><table><thead><tr><th>Panel</th><th>Breaker</th><th>Friendly name</th><th>Voltage</th><th>Amps</th><th>Wire</th><th>Breaker label</th><th>Open</th></tr></thead><tbody id="circuitSearchRows"></tbody></table></div>
       <div id="emptyCircuits" class="empty">No circuits yet. Add a circuit to begin documenting your panel.</div>
     </section>
-    <section class="directory card points-section" data-mobile="points">
-      <div class="directory-heading"><div><div class="eyebrow">OUTLETS / SWITCHES</div><h2>Points of consumption <span id="pointCount" class="count">0</span></h2><p>Point numbers stay fixed, including when a point moves to another circuit or an older point is deleted.</p></div><button id="addPointBtn" class="button primary" type="button">+ Add point</button></div>
-      <div class="directory-search"><label>Search outlets / switches<input id="pointSearch" type="search" placeholder="Search outlets / switches" autocomplete="off"></label><label>Search in<select id="pointSearchColumn"><option value="all">All fields</option><option value="circuitId">Circuit</option><option value="name">Friendly name</option><option value="location">Location / description</option><option value="id">No.</option><option value="verification">Verification</option><option value="protection">Protection / reset location</option></select></label><label>Search scope<select id="pointSearchScope"><option value="panel">This panel</option><option value="tree">All panels in this tree</option><option value="home">All panels in this location / home</option></select></label><p id="pointSearchStatus" class="search-status" role="status" aria-live="polite" hidden></p></div>
-      <div id="pointTableScroll" class="table-scroll"><table id="pointTable" class="points-table"><thead><tr><th><button type="button" data-sort-table="points" data-sort-key="circuitId">Circuit</button></th><th><button type="button" data-sort-table="points" data-sort-key="name">Friendly name</button></th><th><button type="button" data-sort-table="points" data-sort-key="location">Location / description</button></th><th><button type="button" data-sort-table="points" data-sort-key="id">No.</button></th><th><span class="sr-only">Delete</span></th></tr></thead><tbody id="pointRows"></tbody></table></div>
+    <section class="directory card points-section rooms-view" data-mobile="points">
+      <div class="directory-heading"><div><h2>Outlets &amp; switches <span id="pointCount" class="count">0</span></h2><p>Group outlets and switches by room. Open a card to edit its details.</p></div><button id="addPointBtn" class="button primary" type="button">+ Add outlets</button></div>
+      <div class="room-tools">
+        <div class="segments"><button id="roomView" aria-pressed="true">Rooms</button><button id="listView" aria-pressed="false">Table</button></div>
+        <button class="button undo-batch" hidden>↶ Undo</button>
+        <button class="button" id="organizeBtn">Set rooms in bulk</button>
+      </div>
+      <div id="roomBoard">
+        <div class="filters"><input type="search" id="roomSearch" placeholder="Find a room, outlet or circuit" aria-label="Search rooms and outlets"><select id="roomFilter" aria-label="Filter outlets"><option value="all">All outlets</option><option value="free">Unassigned</option><option value="missing">No room</option><option value="recheck">Needs rechecking</option></select></div>
+        <div id="roomGroups"></div>
+      </div>
+      <div class="directory-search"><label>Search outlets / switches<input id="pointSearch" type="search" placeholder="Search outlets / switches" autocomplete="off"></label><label>Search in<select id="pointSearchColumn"><option value="all">All fields</option><option value="circuitId">Circuit</option><option value="name">Friendly name</option><option value="room">Room</option><option value="location">Location / description</option><option value="id">No.</option><option value="verification">Verification</option><option value="protection">Protection / reset location</option></select></label><label>Search scope<select id="pointSearchScope"><option value="panel">This panel</option><option value="tree">All panels in this tree</option><option value="home">All panels in this location / home</option></select></label><p id="pointSearchStatus" class="search-status" role="status" aria-live="polite" hidden></p></div>
+      <div id="pointTableScroll" class="table-scroll"><table id="pointTable" class="points-table"><thead><tr><th><button type="button" data-sort-table="points" data-sort-key="circuitId">Circuit</button></th><th><button type="button" data-sort-table="points" data-sort-key="name">Friendly name</button></th><th><button type="button" data-sort-table="points" data-sort-key="location">Room &amp; location</button></th><th><button type="button" data-sort-table="points" data-sort-key="id">No.</button></th><th><span class="sr-only">Delete</span></th></tr></thead><tbody id="pointRows"></tbody></table></div>
       <div id="pointSearchResults" class="table-scroll search-results" hidden><table><thead><tr><th>Panel</th><th>Circuit</th><th>Friendly name</th><th>Location / description</th><th>No.</th><th>Open</th></tr></thead><tbody id="pointSearchRows"></tbody></table></div>
       <div id="emptyPoints" class="empty">No points yet. Add a point and link it to a circuit.</div>
     </section>
-    <footer class="footer" data-mobile="circuits points">Wire warnings use the listed copper 60 °C reference values only. Verify conductor type, installation, breaker compatibility, local rules and actual panel labeling with a qualified electrician.</footer>
+    <datalist id="roomNames"></datalist>
+    <dialog id="picker" class="app-dialog" aria-labelledby="pickerTitle">
+      <header>
+        <div class="modal-heading"><div><div class="eyebrow" id="pickerContext"></div><h2 id="pickerTitle">Assign outlets</h2></div><button class="icon-btn" data-close aria-label="Cancel">×</button></div>
+        <label class="dialog-field" id="newCircuitField">New circuit name<input id="pickerName" maxlength="100" placeholder="e.g. Kitchen lighting"></label>
+        <label class="dialog-field" id="roomField">Move selected outlets to<input list="roomNames" maxlength="80" id="targetRoom" placeholder="Type a room or choose an existing one"></label>
+        <div class="filters"><input type="search" id="pickSearch" placeholder="Search rooms, outlets or circuits" aria-label="Search outlets" autofocus>
+          <select id="pickFilter" aria-label="Show outlets"><option value="all">All outlets</option><option value="free">Unassigned</option><option value="selected">Selected</option><option value="missing">No room</option></select>
+          <button class="button" id="pickAdd">+ Add outlets</button>
+        </div>
+      </header>
+      <div id="pickGroups"></div>
+      <footer><div role="status"><strong id="pickCount"></strong><small id="pickSummary"></small></div><button class="button" data-close>Cancel</button><button class="button primary" id="applyPick">Apply</button></footer>
+    </dialog>
+    <dialog class="app-dialog" id="confirmLinks" aria-labelledby="confirmLinksTitle">
+      <h2 id="confirmLinksTitle">Move outlets?</h2>
+      <p id="confirmLinksContext"></p>
+      <ul id="linkChanges"></ul>
+      <div class="dialog-actions"><button class="button" data-close autofocus>Go back</button><button id="confirmMoveLinks" class="button primary">Move outlets</button></div>
+    </dialog>
+    <dialog class="app-dialog" id="pointEditor" aria-labelledby="pointTitle">
+      <form id="pointForm">
+        <div class="modal-heading"><h2 id="pointTitle">Add outlets</h2><button type="button" class="icon-btn" data-close aria-label="Cancel">×</button></div>
+        <label class="dialog-field">Room<input id="editRoom" list="roomNames" maxlength="80" placeholder="e.g. Kitchen"></label>
+        <label class="dialog-field"><span id="nameLabel">Outlet or switch names · one per line</span><textarea rows="4" id="pointNames" placeholder="Counter left&#10;Counter right&#10;Overhead switch"></textarea></label>
+        <label class="dialog-field">Location notes<textarea id="pointNotes" rows="2" maxlength="500" placeholder="e.g. Left of sink"></textarea></label>
+        <label class="dialog-field" id="editLink">Circuit<select id="editCircuit"></select></label>
+        <p id="pointError" class="dialog-warning" role="alert"></p>
+        <button type="button" id="locatePoint" class="detail-link"></button><div class="dialog-actions"><button type="button" class="button" data-close>Cancel</button><button class="button primary" id="savePoint">Add outlets</button></div>
+      </form>
+    </dialog>
+    <dialog class="app-dialog" id="finder" aria-labelledby="findTitle">
+      <div class="modal-heading"><h2 id="findTitle">Find in home</h2><button class="icon-btn" data-close aria-label="Close">×</button></div>
+      <input id="findText" type="search" autofocus placeholder="Room, circuit, outlet or breaker number" aria-label="Find in home">
+      <div id="findResults"></div>
+    </dialog>
+    <footer class="footer" >Wire warnings use the listed copper 60 °C reference values only. Verify conductor type, installation, breaker compatibility, local rules and actual panel labeling with a qualified electrician.</footer>
   </main>
-  <nav id="mobileTabs" class="mobile-tabs mobile-only" aria-label="Sections">
-    <button type="button" data-mobile-tab="panels"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v5M12 9H6v4M12 9h6v4M4 13h4v6H4zM16 13h4v6h-4zM9 2h6v5H9z"/></svg>Panels</button>
-    <button type="button" data-mobile-tab="layout"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3h14v18H5zM12 3v18M5 8h14M5 13h14M5 18h14"/></svg>Layout</button>
-    <button type="button" data-mobile-tab="circuits"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M13 2 5 14h6l-1 8 8-12h-6z"/></svg>Circuits</button>
-    <button type="button" data-mobile-tab="points"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h12v18H6zM10 9v2M14 9v2M10 15h4"/></svg>Outlets</button>
-  </nav>
-  <dialog id="circuitDetailDialog" class="app-dialog circuit-detail-dialog" aria-labelledby="circuitDetailTitle" aria-describedby="circuitDetailContext">
+    <dialog id="circuitDetailDialog" class="app-dialog circuit-detail-dialog" aria-labelledby="circuitDetailTitle" aria-describedby="circuitDetailContext">
     <div class="circuit-detail-header"><div><div class="eyebrow">CIRCUIT DETAILS</div><h2 id="circuitDetailTitle"></h2><p id="circuitDetailContext"></p></div><button id="circuitDetailCloseBtn" class="button" type="button" autofocus>Close</button></div>
     <div id="circuitDetailBody"></div>
     <p id="detailSaveStatus" class="detail-save-note" role="status" aria-live="polite"></p>
@@ -101,7 +253,7 @@
   </dialog>
   <dialog id="scopeDialog" class="app-dialog" aria-labelledby="scopeTitle"><form method="dialog"><h2 id="scopeTitle">Choose panels</h2><p id="scopeDescription"></p><fieldset id="scopeChoices" class="dialog-choices"></fieldset><div class="dialog-actions"><button class="button" type="submit" value="cancel">Cancel</button><button id="scopeConfirmBtn" class="button primary" type="submit" value="confirm">Continue</button></div></form></dialog>
   <dialog id="addSubDialog" class="app-dialog" aria-labelledby="addSubTitle"><form method="dialog"><h2 id="addSubTitle">Add subpanel</h2><p>Choose its feeder yourself. It must be an unused, assigned 240 V circuit with an amp rating in this panel.</p><label class="dialog-field">Subpanel name<input id="newSubName" type="text" maxlength="80" required placeholder="e.g. Garage panel"></label><label class="dialog-field">Feeder circuit<select id="newSubFeeder" required></select></label><div class="dialog-actions"><button class="button" type="submit" value="cancel" formnovalidate>Cancel</button><button class="button primary" type="submit" value="confirm">Add subpanel</button></div></form></dialog>
-  <dialog id="convertDialog" class="app-dialog" aria-labelledby="convertTitle"><form method="dialog"><h2 id="convertTitle">Make this a subpanel</h2><p>Choose an unused, assigned 240 V feeder with an amp rating at least as high as every circuit in this panel.</p><label class="dialog-field">Source panel<select id="convertParent"></select></label><label class="dialog-field">Feeder circuit<select id="convertFeeder" required></select></label><div class="dialog-actions"><button class="button" type="submit" value="cancel" formnovalidate>Cancel</button><button class="button primary" type="submit" value="confirm">Make subpanel</button></div></form></dialog>
+  <dialog id="convertDialog" class="app-dialog" aria-labelledby="convertTitle"><form method="dialog"><h2 id="convertTitle">Make this a subpanel</h2><p>Choose an unused, assigned 240 V feeder with an amp rating at least as high as every breaker in this panel.</p><label class="dialog-field">Source panel<select id="convertParent"></select></label><label class="dialog-field">Feeder circuit<select id="convertFeeder" required></select></label><div class="dialog-actions"><button class="button" type="submit" value="cancel" formnovalidate>Cancel</button><button class="button primary" type="submit" value="confirm">Make subpanel</button></div></form></dialog>
   <dialog id="panelImportDialog" class="app-dialog" aria-labelledby="panelImportTitle"><form method="dialog"><h2 id="panelImportTitle">Import panel</h2><p>Choose where to put the imported panel.</p><fieldset class="dialog-choices" id="panelImportChoices"><label><input type="radio" name="panelImportMode" value="overwrite">Replace an existing panel</label><label><input type="radio" name="panelImportMode" value="main" checked>Add as a new main panel</label><label><input type="radio" name="panelImportMode" value="sub">Add as a new subpanel</label></fieldset><div id="importOverwriteFields"><label class="dialog-field">Panel to replace<select id="importTargetPanel"></select></label><p id="importImpact" class="dialog-warning"></p></div><div id="importSubFields"><label class="dialog-field">Source panel<select id="importParent"></select></label><label class="dialog-field">Feeder circuit<select id="importFeeder"></select></label></div><div class="dialog-actions"><button class="button" type="submit" value="cancel" formnovalidate>Cancel</button><button class="button primary" type="submit" value="confirm">Import panel</button></div></form></dialog>
   <dialog id="updateDialog" class="app-dialog" aria-labelledby="updateTitle"><h2 id="updateTitle">Panelbook updates</h2><p id="updateMessage" role="status" aria-live="polite"></p><div class="dialog-actions"><button id="updateCancelBtn" class="button" type="button">Close</button><button id="updateInstallBtn" class="button primary" type="button" hidden>Install update</button></div></dialog>
   <dialog id="shareDialog" class="app-dialog" aria-labelledby="shareTitle"><h2 id="shareTitle">Share home</h2><p>Editors can change panels. Viewers can read and export.</p><label class="dialog-field">User<select id="shareUser"></select></label><label class="dialog-field">Access<select id="shareRole"><option value="editor">Editor</option><option value="viewer">Viewer</option></select></label><div id="shareMembers" class="share-members"></div><div class="dialog-actions"><button id="shareCloseBtn" class="button" type="button">Close</button><button id="shareSaveBtn" class="button primary" type="button">Share</button></div></dialog>

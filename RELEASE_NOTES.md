@@ -1,3 +1,27 @@
+# Panelbook 0.6.0-beta.1
+
+This prerelease redesigns Panelbook around the breaker map, with matching
+desktop and mobile layouts.
+
+- Edit breaker ratings and circuit names on the map. Move circuits or complete
+  breakers with drag and drop or the move menu, review mismatches, and undo.
+- Standard spaces stay aligned. Tandems share one space; double poles and
+  quad center pairs have continuous handles with upright amp markings.
+- Compare your physical panel using Full panel view, and jump to a breaker
+  from the home search or the review queue.
+- Assign outlets in a room-grouped picker, create several outlets at once,
+  and organize rooms in bulk. Circuit and outlet directories have card and
+  table views.
+- Existing version 4 data is supported. Rooms and vacant breaker ratings
+  persist independently.
+
+Hosted beta image: `ghcr.io/chasemsutton/panelbook:beta`. GitHub beta builds
+do not change `latest`. Redeploy to update; the database remains in the
+existing volume. Back up before switching, and see README-HOSTING.md for
+rollback considerations.
+
+---
+
 # Panelbook 0.5.0.11
 
 Circuits and outlets / switches are compact on phones.

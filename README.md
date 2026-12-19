@@ -1,6 +1,12 @@
-# Panelbook 0.5.0.11
+# Panelbook 0.6.0-beta.1
 
-Panelbook stores electrical panel directories in a local SQLite database and opens its interface in a browser. Version 0.5.0.11 shows circuits and outlets / switches as compact cards on phones; tap the pencil to edit one, or tap an outlet / switch to read its full location. Protective devices can select the circuit breaker, an endpoint on the same circuit, or a custom endpoint group. Selected devices supply their current reset location, with an optional override. Circuit detail views include dated mapping verification and searchable protection records. Panel directories and detail tables retain their full-width paper layout when printed from a phone. Phones keep bottom tabs for panels, the breaker layout, circuits, and outlets / switches. Circuit and outlet / switch searches can cover the current panel, its panel tree, or the whole home, and ignore capitalization and whitespace. Registration is open by default; the super admin can require setup codes. Separate Windows portable and Proxmox server packages include account sharing with viewer or editor access.
+The redesigned workspace is available on the **beta** channel. Hosted users can
+use `compose.beta.yaml` or switch their existing image to
+`ghcr.io/chasemsutton/panelbook:beta` and redeploy. See
+[beta deployment and rollback](README-HOSTING.md#beta-channel). Stable remains
+0.5.0.11; the portable download links below refer to that stable release.
+
+Panelbook stores electrical panel directories in a local SQLite database and opens its interface in a browser. Version 0.5.0.11 shows circuits and outlets / switches as compact cards on phones; tap the pencil to edit one, or tap an outlet / switch to read its full location. Protective devices can select the circuit breaker, an endpoint on the same circuit, or a custom endpoint group. Selected devices supply their current reset location, with an optional override. Circuit detail views include dated mapping verification and searchable protection records. Panel directories and detail tables retain their full-width paper layout when printed from a phone. The breaker map, circuits, and outlets have separate tabs. Select the home or panel name to switch panels. Circuit and outlet / switch searches can cover the current panel, its panel tree, or the whole home, and ignore capitalization and whitespace. Registration is open by default; the super admin can require setup codes. Separate Windows portable and Proxmox server packages include account sharing with viewer or editor access.
 
 ## Windows portable app
 
@@ -54,11 +60,24 @@ For Arcane, paste `compose.yaml` into a project; it pulls the hosted image witho
 
 The app has account passwords, session cookies, roles, and CSRF protection. HTTPS mode adds the `Secure` cookie attribute. For access from outside your home network, use HTTPS and restrict direct access to the backend port to your NGINX machine.
 
+## Mapping rooms and outlets in the updated source version
+
+- In **Outlets → Rooms**, use **Add outlets** to enter several names, one per line. They share the room, location notes and optional circuit. Use **Set rooms in bulk** to organize older records under **No room**. Existing location notes stay separate.
+- Select a breaker and choose **Assign outlets**. Tap individual outlets or select all visible matches in a room. Search and filters keep your selections. You can add outlets here too. For a vacant breaker, enter a new circuit name or assign an existing circuit on the map first.
+- **Apply** saves the selection together. If outlets are moving from other circuits, **Review** shows their current assignments first. Deselecting an existing link keeps the outlet in the directory. Cancel discards the entire selection, including new entries. Undo remains available until another change or panel switch.
+- **Find in home** (Ctrl+K or Command+K) jumps from a room, circuit or outlet to its breaker. The review count opens a list of missing information, wire warnings and mappings that need rechecking. Use **Table** in either directory for detailed editing and search across panels.
+- Rooms are names on individual outlets. Room suggestions come from the current home. The assignment picker shows the current panel because outlet numbers and circuits belong to one panel. Run the updated server and interface together so room names and spare breaker ratings persist.
+
 ## Working with panels
 
-Choose a home, add main panels, and link subpanels through an assigned 240 V feeder circuit with an amp rating. Click a breaker position to choose single, double, tandem, or quad type. Add circuits with breaker assignments, names, ratings, and wire gauges. Add outlets or switches as numbered points linked to circuits. **Print / PDF** produces a directory; **Export JSON** makes a portable backup.
+Select the home or panel name to manage homes, add a main panel, or link a subpanel to an assigned, rated 240 V feeder. **Panel settings** changes the name and space count. **Print directory** produces a printable directory with breaker ratings. The **Files & account** menu includes **Export JSON**, **Import JSON**, and account settings.
 
-Click an assigned breaker or **Details** beside a circuit to open its detail view. It shows ratings, connected outlets / switches, upstream feeders, and supplied subpanels. Tandem and quad breakers open the circuit for the clicked section; the selected-position inspector also has a link for each circuit.
+- On **Breaker map**, each row represents one physical space. Two tandem circuits share one row. A double pole has one continuous handle spanning two rows. A quad has one long center handle between two independent half-height handles. Tap a handle to edit its amperage, or select the position number to change the breaker type. Leg totals include every recorded rating, including spares.
+- Choose **Full panel** (the expand icon on narrower screens) to compare positions without editing. Select any circuit to see its details below the map. **Open breaker** takes you to that position in the editor.
+- Type a circuit name in a row and press Enter to create it or choose an existing circuit from the suggestions. Use the arrow keys and Enter to select a suggestion, or Escape to cancel. On an occupied breaker choose **Rename** to preserve the circuit and its links. **Unassign** keeps the circuit available for later.
+- Drag a grip in **Circuits** mode to move or swap assignments while leaving the breakers in place. Review any rating changes and wire warnings before confirming. In **Breakers** mode, ratings and circuits move with the hardware. A two-space breaker exchanges both positions with the destination. Use **Move / swap** for the same actions without dragging. The undo arrow reverses the last move until the next edit or panel change.
+- Set wire gauge on the selected circuit. Open **Circuit details** for connected outlets, protection records, upstream feeders, and supplied subpanels. The **Circuits** tab lets you edit records and jump directly to their breakers. Use **Outlets** to document numbered outlets and switches.
+- Existing version 4 records migrate assigned ratings to the corresponding breakers. An unassigned circuit's prior rating is retained for comparison when it is assigned. Use the updated client and server together to preserve ratings on vacant breakers.
 
 In the detail view, record **Protection & reset locations** with GFCI, AFCI, or combined protection, the protective device, and its reset location. Outlets / switches use the circuit record by default. Expand **Record protection for this point** to document a separate protective device, or choose **Use circuit record** to remove that override. All separately recorded reset locations also appear near the top of the circuit detail view. These fields are searchable in the circuit and outlet / switch tables.
 

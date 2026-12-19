@@ -2,14 +2,15 @@ name: Publish container
 
 on:
   push:
+    branches:
+      - beta
     tags:
       - 'v*'
   workflow_dispatch:
     inputs:
       version:
-        description: 'Released version without the v prefix'
-        required: true
-        default: '0.5.0.11'
+        description: 'Version tag without the v prefix (leave empty to build this branch)'
+        required: false
       publish_latest:
         description: 'Also update the latest tag (use only for the newest release)'
         type: boolean
@@ -29,15 +30,32 @@ jobs:
       - name: Build, smoke test, and publish
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          RELEASE_VERSION: ${{ inputs.version || github.ref_name }}
-          PUBLISH_LATEST: ${{ github.event_name == 'push' || inputs.publish_latest || false }}
+          RELEASE_REF: ${{ inputs.version && format('v{0}', inputs.version) || github.ref_name }}
+          IS_TAG_PUSH: ${{ github.event_name == 'push' && github.ref_type == 'tag' }}
+          REQUEST_LATEST: ${{ inputs.publish_latest || false }}
         run: |
           set -euo pipefail
-          version="${RELEASE_VERSION#v}"
-          app_version="${version%%-r*}"
+          app_version="$(python -c 'from program.server import VERSION; print(VERSION)')"
+          channel=""
+          if [[ "$app_version" == *-* || "$RELEASE_REF" == beta ]]; then
+            channel=beta
+            if [ "$REQUEST_LATEST" = true ]; then
+              echo 'A beta build cannot update latest.' >&2
+              exit 1
+            fi
+          elif [ "$IS_TAG_PUSH" = true ] || [ "$REQUEST_LATEST" = true ]; then
+            channel=latest
+          fi
+          if [[ "$RELEASE_REF" == v* ]]; then
+            version="${RELEASE_REF#v}"
+            test "${version%%-r*}" = "$app_version"
+          else
+            version="sha-$GITHUB_SHA"
+          fi
           image="ghcr.io/${GITHUB_REPOSITORY,,}:$version"
           echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          docker build --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" -t "$image" .
+          docker build --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" -t "$image" .
           volume=panelbook-publish-smoke
           container="$(docker run -d --init --read-only --security-opt no-new-privileges:true \
             --cap-drop ALL --tmpfs /tmp:rw,nosuid,noexec,size=64m -v "$volume:/data" \
@@ -70,8 +88,8 @@ jobs:
               assert 'Secure' not in response.headers['Set-Cookie']
           PY
           docker push "$image"
-          if [ "$PUBLISH_LATEST" = true ]; then
-            latest="ghcr.io/${GITHUB_REPOSITORY,,}:latest"
-            docker tag "$image" "$latest"
-            docker push "$latest"
+          if [ -n "$channel" ]; then
+            channel_image="ghcr.io/${GITHUB_REPOSITORY,,}:$channel"
+            docker tag "$image" "$channel_image"
+            docker push "$channel_image"
           fi
