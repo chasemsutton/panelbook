@@ -791,7 +791,7 @@
     row.dataset.key = key;
     row.innerHTML = `
       <div class="slot-tools">
-        <button class="grip" title="Drag or click to move" aria-label="Move from ${key}"><svg viewBox="0 0 16 24" aria-hidden="true"><path d="M5 6h.1M11 6h.1M5 12h.1M11 12h.1M5 18h.1M11 18h.1"/></svg></button>
+        <button class="grip" title="Hold to drag, or click to move" aria-label="Move from ${key}"><svg viewBox="0 0 16 24" aria-hidden="true"><path d="M5 6h.1M11 6h.1M5 12h.1M11 12h.1M5 18h.1M11 18h.1"/></svg></button>
         <button class="num" aria-label="Select breaker ${key}">${key}</button>
       </div>
       <span class="slot-icon"></span><div class="label-wrap">
@@ -2007,7 +2007,7 @@
     el("moveDialog").showModal();
   }
   function wireDrag(grid) {
-    let drag, frame;
+    let drag, frame, holdTimer;
     function updateTarget() {
       const {x,y} = drag;
       const target = document.elementFromPoint(x,y)?.closest("[data-key]");
@@ -2024,9 +2024,10 @@
     }
     function cancel() {
       if (!drag) return;
+      clearTimeout(holdTimer);
       cancelAnimationFrame(frame);
       drag.target?.classList.remove("drop-target");
-      drag.source.classList.remove("dragging");
+      drag.source.classList.remove("dragging", "drag-ready");
       drag.ghost?.remove();
       drag = null;
     }
@@ -2034,14 +2035,24 @@
       if (e.button || !e.isPrimary || home().role==="viewer" || !e.target.closest(".grip,.num,.hardware")) return;
       // Once editing, dragging within the number should select text.
       if (e.target.matches(".slot-amps:focus")) return;
+      cancel();
       const source = e.target.closest("[data-key]");
       selectKey(source.dataset.key);
       drag = {source,x:e.clientX,y:e.clientY,startY:e.clientY,id:e.pointerId};
       e.target.setPointerCapture(e.pointerId);
+      holdTimer = setTimeout(()=>{
+        drag.ready = true;
+        drag.source.classList.add("drag-ready");
+      },400);
     });
     grid.addEventListener("dragstart",e=>{if(drag)e.preventDefault();});
     grid.addEventListener("pointermove",e=>{
       if (!drag || drag.id!==e.pointerId) return;
+      // A swipe before the hold completes cancels this gesture entirely.
+      if (!drag.ready) {
+        if (Math.hypot(e.clientX-drag.x,e.clientY-drag.y)>8) cancel();
+        return;
+      }
       if (!drag.ghost) {
         if (Math.hypot(e.clientX-drag.x,e.clientY-drag.y)<5) return;
         drag.source.querySelector(".slot-amps:focus")?.blur();
@@ -2071,6 +2082,7 @@
     grid.addEventListener("lostpointercapture",cancel);
     grid.addEventListener("pointercancel",cancel);
     document.addEventListener("keydown",e=>{if (e.key==="Escape") cancel();});
+    window.addEventListener("blur",cancel);
   }
   function wireMap() {
     const grid = el("panelGrid");
@@ -2087,8 +2099,8 @@
       rowFor(key).querySelector(".num").focus({preventScroll:true});
     };
     const hint = ()=>el("dragHint").textContent = el("dragMode").value==="breaker" ?
-      "Tap a handle to edit amps. Drag to move the entire breaker with its circuits." :
-      "Tap a handle to edit amps. Drag to swap circuits while ratings stay in place.";
+      "Tap a handle to edit amps. Hold briefly, then drag to move the entire breaker with its circuits." :
+      "Tap a handle to edit amps. Hold briefly, then drag to swap circuits while ratings stay in place.";
     hint();
     el("dragMode").addEventListener("change",hint);
     el("undoMove").addEventListener("click",undoMove);

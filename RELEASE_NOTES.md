@@ -1,3 +1,13 @@
+# Panelbook 0.6.0-beta.2
+
+- Hold a breaker handle or grip for 0.4 seconds before dragging. A green outline
+  shows when it is ready; quick taps, swipes, and canceled holds leave it in place.
+- Mobile circuit-name inputs prevent iPhone focus zoom while preserving pinch zoom.
+
+Hosted beta image: `ghcr.io/chasemsutton/panelbook:beta`. Redeploy to update.
+
+---
+
 # Panelbook 0.6.0-beta.1
 
 This prerelease redesigns Panelbook around the breaker map, with matching

@@ -92,6 +92,7 @@ body[data-mobile-view="points"] [data-mobile]:not([data-mobile~="points"]) { dis
 .matches span { font-size:12px; color:var(--muted) }
 .matches [aria-disabled=true] { opacity:.55 }
 .dragging { opacity:.55 }
+.drag-ready :is(.grip,.num,.hardware) { cursor:grabbing }
 .drop-target { z-index:3; background:#e3f8f4!important; outline:2px solid #09987a!important; outline-offset:-2px }
 .drag-ghost { pointer-events:none; position:fixed; inset:0 auto auto 0; z-index:50; background:var(--ink); color:#fff; box-shadow:0 8px 20px #0c172b33; border-radius:7px; padding:9px 14px; max-width:240px; overflow-wrap:anywhere }
 .side-area { display:grid; gap:18px; position:sticky; top:16px; min-width:0 }
@@ -551,6 +552,7 @@ meter::-webkit-meter-optimum-value { background:#9275ef }
 .right .breaker-row { border-radius:0 10px 10px 0 }
 .breaker-row:hover { background:#f8f7fc }
 .breaker-row.selected { background:#f0ebff; outline:2px solid #8466e7 }
+.breaker-row.drag-ready { outline:2px solid #09987a; outline-offset:-2px }
 .breaker-row.warning { background:#fff0ec }
 .grip { width:25px; color:#bcb9ca; flex:none }
 .num { font:700 13px/1.35 "Segoe UI",system-ui; color:#655f79; padding:5px 3px; min-width:26px; background:transparent; margin-inline-end:4px }
@@ -953,6 +955,10 @@ body[data-role=viewer] [data-edit-id] { display:none }
   #nextOpen { display:none }
   .inspector header p,#assignOutlets svg { display:none }
   .inspector header { padding:7px }
+}
+/* iOS zooms focused inputs below 16px, including the half-space circuit fields. */
+@media screen and (max-width:1000px), screen and (pointer:coarse) {
+  .panel-grid .slot-name { font-size:16px }
 }
 @media screen and (max-height:500px) { .inspector { position:static; max-height:none } }
 @media print { body>.topbar,body>.page,.message { display:none!important } }

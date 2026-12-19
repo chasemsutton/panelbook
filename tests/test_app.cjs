@@ -4,7 +4,7 @@ const path = require("node:path");
 const vm = require("node:vm");
 const { test } = require("node:test");
 
-function app() {
+function app(runtime = {}) {
   const elements = new Map();
   const document = {
     activeElement: null,
@@ -18,7 +18,7 @@ function app() {
     },
   };
   const prompts = [];
-  const context = vm.createContext({ document, confirm(message) { prompts.push(message); return true; }, window: { matchMedia: () => ({ matches: false }) } });
+  const context = vm.createContext({ document, confirm(message) { prompts.push(message); return true; }, window: { matchMedia: () => ({ matches: false }) }, ...runtime });
   const source = fs.readFileSync(path.join(__dirname, "../program/app.js"), "utf8");
   assert.ok(source.includes("  init();"));
   vm.runInContext(source.replace("  init();", `
@@ -28,6 +28,7 @@ function app() {
       assignCircuit, swapBreakers, undoMove, setRating, setSpaces, totals, newCircuit, commitName,
       applyBatch, groupRooms, makePoints, matchingPoints, reviewItems, finishMove,
       buildGrid, buildSlot, compareRow, halfSpace,
+      testDrag(grid,onMove) { selectKey=()=>{}; moveTo=onMove; wireDrag(grid); },
       configure(panel,otherPanels=[],role="owner") {
         state=normalizeRatings(panel);otherPanels.forEach(normalizeRatings);workbook.homes[0].panels=[panel,...otherPanels];workbook.homes[0].role=role;
         workbook.selectedPanelId=panel.id;currentUser={username:"tester",isLocal:false};detailCircuitId=panel.circuits[0]?.id;
@@ -54,6 +55,82 @@ const target = (id, field, value, point = false) => ({
   value, dataset: point ? { pointField: field } : { field },
   closest: () => ({ dataset: point ? { pointId: id } : { circuitId: id },
     classList: { toggle() {} }, querySelector: () => ({ textContent: "" }) }),
+});
+
+function dragHarness(mode="breaker", role="owner") {
+  const timers=new Map(), handlers={}, classes=new Set(), ghosts=new Set(), moves=[];
+  let now=0, timerId=0;
+  const a=app({
+    setTimeout(fn,delay) { const id=++timerId; timers.set(id,{fn,at:now+delay}); return id; },
+    clearTimeout(id) { timers.delete(id); },
+    requestAnimationFrame() { return 1; }, cancelAnimationFrame() {},
+    window:{matchMedia:()=>({matches:false}),innerHeight:900,addEventListener(type,fn){handlers[type]=fn;}},
+  });
+  a.configure(panel(),[],role);
+  const source={dataset:{key:"5"},querySelector:()=>null,
+    classList:{add(...names){names.forEach(n=>classes.add(n));},remove(...names){names.forEach(n=>classes.delete(n));}}};
+  const destination={dataset:{key:"6"},classList:{add(){},remove(){}}};
+  const target={closest:selector=>selector==="[data-key]"?source:target,matches:()=>false,setPointerCapture(){}};
+  a.document.elementFromPoint=x=>({closest:()=>x>150?destination:source});
+  a.document.querySelector=()=>({});
+  a.document.addEventListener=(type,fn)=>handlers[type]=fn;
+  a.document.createElement=()=>({style:{},remove(){ghosts.delete(this);}});
+  a.document.body={append:ghost=>ghosts.add(ghost)};
+  a.document.getElementById("dragMode").value=mode;
+  a.testDrag({addEventListener(type,fn){handlers[type]=fn;},removeEventListener(){}},(...args)=>moves.push(args));
+  return {classes,ghosts,moves,
+    fire(type,overrides={}) { handlers[type]({button:0,isPrimary:true,pointerId:1,clientX:100,clientY:100,target,...overrides}); },
+    advance(ms) { now+=ms; for(const [id,t] of [...timers])if(t.at<=now){timers.delete(id);t.fn();} },
+  };
+}
+
+test("mouse and touch moves require a stationary hold before dragging in either mode",()=>{
+  for(const pointerType of ["mouse","touch"])for(const mode of ["breaker","circuit"]){
+    const h=dragHarness(mode);
+    h.fire("pointerdown",{pointerType});
+    h.advance(399);
+    h.fire("pointermove",{clientX:103,pointerType});
+    assert.equal(h.ghosts.size,0);
+    assert.equal(h.classes.has("drag-ready"),false);
+    h.advance(1);
+    assert.equal(h.classes.has("drag-ready"),true);
+    h.fire("pointermove",{clientX:200,pointerType});
+    assert.equal(h.ghosts.size,1);
+    h.fire("pointerup",{clientX:200,pointerType});
+    assert.deepEqual(h.moves,[["5","6",mode]]);
+    assert.equal(h.ghosts.size,0);
+    assert.equal(h.classes.size,0);
+  }
+});
+
+test("quick taps, early swipes, and canceled holds never move a breaker",()=>{
+  for(const interruption of ["pointerup","pointermove","pointercancel","lostpointercapture","Escape","blur"]){
+    const h=dragHarness();
+    h.fire("pointerdown");
+    h.advance(100);
+    if(interruption==="Escape")h.fire("keydown",{key:"Escape"});
+    else h.fire(interruption,{clientX:200});
+    h.advance(500);
+    h.fire("pointermove",{clientX:200});
+    h.fire("pointerup",{clientX:200});
+    assert.equal(h.moves.length,0,interruption);
+    assert.equal(h.ghosts.size,0,interruption);
+    assert.equal(h.classes.size,0,interruption);
+  }
+  const h=dragHarness();
+  h.fire("pointerdown");h.advance(400);h.fire("pointerup");
+  assert.equal(h.moves.length,0,"holding without dragging");
+  assert.equal(h.classes.size,0);
+});
+
+test("viewers and inputs already editing amperage cannot start a held drag",()=>{
+  for(const viewer of [true,false]){
+    const h=dragHarness("breaker",viewer?"viewer":"owner");
+    h.fire("pointerdown",viewer?{}:{target:{closest:()=>true,matches:()=>true}});
+    h.advance(500);h.fire("pointermove",{clientX:200});h.fire("pointerup",{clientX:200});
+    assert.equal(h.moves.length,0);
+    assert.equal(h.classes.size,0);
+  }
 });
 
 test("legacy imports get defaults and documentation survives frontend normalization", () => {
