@@ -25,7 +25,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 
-VERSION = "0.6.0-beta.2"
+VERSION = "0.6.0-beta.3"
 ROOT = Path(sys.executable if getattr(sys, "frozen", False) else __file__).resolve().parent
 PROGRAM_LAYOUT = ROOT.name.lower() == "program"
 APP_ROOT = ROOT.parent if PROGRAM_LAYOUT else ROOT

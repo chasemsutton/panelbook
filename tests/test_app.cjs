@@ -28,7 +28,7 @@ function app(runtime = {}) {
       assignCircuit, swapBreakers, undoMove, setRating, setSpaces, totals, newCircuit, commitName,
       applyBatch, groupRooms, makePoints, matchingPoints, reviewItems, finishMove,
       buildGrid, buildSlot, compareRow, halfSpace,
-      testDrag(grid,onMove) { selectKey=()=>{}; moveTo=onMove; wireDrag(grid); },
+      testDrag(grid,onMove,onSelect=()=>{}) { selectKey=onSelect; moveTo=onMove; wireDrag(grid); },
       configure(panel,otherPanels=[],role="owner") {
         state=normalizeRatings(panel);otherPanels.forEach(normalizeRatings);workbook.homes[0].panels=[panel,...otherPanels];workbook.homes[0].role=role;
         workbook.selectedPanelId=panel.id;currentUser={username:"tester",isLocal:false};detailCircuitId=panel.circuits[0]?.id;
@@ -58,7 +58,7 @@ const target = (id, field, value, point = false) => ({
 });
 
 function dragHarness(mode="breaker", role="owner") {
-  const timers=new Map(), handlers={}, classes=new Set(), ghosts=new Set(), moves=[];
+  const timers=new Map(), handlers={}, options={}, classes=new Set(), ghosts=new Set(), moves=[], selections=[];
   let now=0, timerId=0;
   const a=app({
     setTimeout(fn,delay) { const id=++timerId; timers.set(id,{fn,at:now+delay}); return id; },
@@ -77,9 +77,13 @@ function dragHarness(mode="breaker", role="owner") {
   a.document.createElement=()=>({style:{},remove(){ghosts.delete(this);}});
   a.document.body={append:ghost=>ghosts.add(ghost)};
   a.document.getElementById("dragMode").value=mode;
-  a.testDrag({addEventListener(type,fn){handlers[type]=fn;},removeEventListener(){}},(...args)=>moves.push(args));
-  return {classes,ghosts,moves,
-    fire(type,overrides={}) { handlers[type]({button:0,isPrimary:true,pointerId:1,clientX:100,clientY:100,target,...overrides}); },
+  a.testDrag({addEventListener(type,fn,opts){handlers[type]=fn;options[type]=opts;},removeEventListener(){}},(...args)=>moves.push(args),key=>selections.push(key));
+  return {classes,ghosts,moves,selections,options,
+    fire(type,overrides={}) {
+      const event={button:0,isPrimary:true,pointerId:1,clientX:100,clientY:100,target,
+        touches:[{}],cancelable:true,defaultPrevented:false,preventDefault(){this.defaultPrevented=true;},...overrides};
+      handlers[type](event);return event;
+    },
     advance(ms) { now+=ms; for(const [id,t] of [...timers])if(t.at<=now){timers.delete(id);t.fn();} },
   };
 }
@@ -131,6 +135,27 @@ test("viewers and inputs already editing amperage cannot start a held drag",()=>
     assert.equal(h.moves.length,0);
     assert.equal(h.classes.size,0);
   }
+});
+
+test("touch swipes stay native and do not select; only held single-finger moves block scrolling",()=>{
+  const h=dragHarness();
+  assert.equal(h.options.touchmove.passive,false);
+  h.fire("pointerdown",{pointerType:"touch"});
+  assert.deepEqual(h.selections,[]);
+  assert.equal(h.fire("touchmove").defaultPrevented,false);
+  h.fire("pointermove",{clientY:120,pointerType:"touch"});
+  h.advance(500);
+  assert.equal(h.fire("touchmove").defaultPrevented,false);
+  assert.deepEqual(h.selections,[]);
+  h.fire("pointerdown",{pointerType:"touch"});h.advance(400);
+  assert.deepEqual(h.selections,["5"]);
+  assert.equal(h.fire("touchmove").defaultPrevented,true);
+  assert.equal(h.fire("touchmove",{cancelable:false}).defaultPrevented,false);
+  h.fire("touchstart",{touches:[{},{}]});
+  assert.equal(h.fire("touchmove",{touches:[{},{}]}).defaultPrevented,false);
+  h.fire("pointerup");
+  assert.equal(h.moves.length,0);
+  assert.equal(h.classes.size,0);
 });
 
 test("legacy imports get defaults and documentation survives frontend normalization", () => {

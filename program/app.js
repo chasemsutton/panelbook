@@ -2037,14 +2037,23 @@
       if (e.target.matches(".slot-amps:focus")) return;
       cancel();
       const source = e.target.closest("[data-key]");
-      selectKey(source.dataset.key);
       drag = {source,x:e.clientX,y:e.clientY,startY:e.clientY,id:e.pointerId};
       e.target.setPointerCapture(e.pointerId);
       holdTimer = setTimeout(()=>{
         drag.ready = true;
+        selectKey(source.dataset.key);
         drag.source.classList.add("drag-ready");
       },400);
     });
+    // Keep native scrolling until the hold completes. Changing touch-action
+    // mid-gesture cannot claim a swipe, so cancel only held touch moves here.
+    grid.addEventListener("touchmove",e=>{
+      if (e.touches.length!==1) { cancel(); return; }
+      if (drag?.ready && e.cancelable) e.preventDefault();
+    },{passive:false});
+    grid.addEventListener("touchstart",e=>{
+      if (e.touches.length!==1) cancel();
+    },{passive:true});
     grid.addEventListener("dragstart",e=>{if(drag)e.preventDefault();});
     grid.addEventListener("pointermove",e=>{
       if (!drag || drag.id!==e.pointerId) return;

@@ -69,7 +69,7 @@ body[data-mobile-view="points"] [data-mobile]:not([data-mobile~="points"]) { dis
 .breaker-row.warning { background:#fff0ec; color:#ae392d }
 .breaker-row:focus-within { z-index:5 }
 .slot-tools { display:contents }
-.grip,.num,.hardware { touch-action:none; user-select:none }
+.grip,.num,.hardware { touch-action:auto; user-select:none; -webkit-touch-callout:none }
 .grip { display:grid; place-content:center; align-self:stretch; cursor:grab; width:34px; color:#abb6c5 }
 .grip:hover { color:#314158 }
 .grip svg { stroke-width:3; width:16px; height:24px }

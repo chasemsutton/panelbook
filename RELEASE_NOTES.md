@@ -1,3 +1,12 @@
+# Panelbook 0.6.0-beta.3
+
+- Restore touch scrolling when swiping over breaker handles, grips, and numbers.
+- Select a breaker for dragging only after the 0.4-second hold completes.
+  Quick swipes scroll normally; held drags still move breakers.
+- Two-finger gestures cancel a pending drag and keep native zoom available.
+
+---
+
 # Panelbook 0.6.0-beta.2
 
 - Hold a breaker handle or grip for 0.4 seconds before dragging. A green outline
