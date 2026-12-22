@@ -28,6 +28,10 @@ function app(runtime = {}) {
       assignCircuit, swapBreakers, undoMove, setRating, setSpaces, totals, newCircuit, commitName,
       applyBatch, groupRooms, makePoints, matchingPoints, reviewItems, finishMove,
       buildGrid, buildSlot, compareRow, halfSpace,
+      testTapSelection(grid,onSelect) {
+        selectKey=key=>{selectedKey=key;onSelect(key);};
+        wireTapSelection(grid);
+      },
       testDrag(grid,onMove,onSelect=()=>{}) { selectKey=onSelect; moveTo=onMove; wireDrag(grid); },
       configure(panel,otherPanels=[],role="owner") {
         state=normalizeRatings(panel);otherPanels.forEach(normalizeRatings);workbook.homes[0].panels=[panel,...otherPanels];workbook.homes[0].role=role;
@@ -156,6 +160,45 @@ test("touch swipes stay native and do not select; only held single-finger moves 
   h.fire("pointerup");
   assert.equal(h.moves.length,0);
   assert.equal(h.classes.size,0);
+});
+
+test("breakers select first and edit only a subsequent tap on the amp number or circuit name",()=>{
+  for(const key of ["5","5a","5/7","5b/7a"])for(const cls of [".slot-amps",".slot-name"]){
+    const handlers={}, selections=[], frames=[];
+    const a=app({requestAnimationFrame:fn=>frames.push(fn)});
+    a.configure(panel());
+    const row={dataset:{key}};
+    const hardware={closest:selector=>selector==="[data-key]"?row:selector.startsWith(".hardware")?hardware:null,matches:()=>false};
+    let focuses=0, selects=0;
+    const field={value:"20",readOnly:false,
+      closest:hardware.closest,matches:selector=>selector.split(",").includes(cls),
+      focus(){focuses++;a.document.activeElement=field;},select(){selects++;}};
+    a.testTapSelection({addEventListener(type,fn){handlers[type]=fn;}},key=>selections.push(key));
+    function fire(type,target){
+      const event={target,defaultPrevented:false,preventDefault(){this.defaultPrevented=true;}};
+      handlers[type](event);return event;
+    }
+    assert.equal(fire("pointerdown",field).defaultPrevented,true);
+    // Starting a swipe must not select a breaker or open its keyboard.
+    assert.deepEqual(selections,[]);
+    assert.equal(focuses,0);
+    assert.equal(fire("click",field).defaultPrevented,true);
+    assert.deepEqual(selections,[key]);
+    assert.equal(focuses,0);
+    fire("pointerdown",hardware);fire("click",hardware);
+    assert.equal(focuses,0,"tapping the casing never focuses a field");
+    fire("pointerdown",field);fire("click",field);
+    assert.equal(focuses,1);
+    assert.equal(selects,1);
+    frames.splice(0).forEach(fn=>fn());
+    assert.equal(selects,2,"restore full selection after touch caret placement");
+    assert.equal(fire("pointerdown",field).defaultPrevented,false);
+    fire("click",field);
+    assert.equal(selects,2,"an already focused rating keeps normal caret behavior");
+    a.document.activeElement=null;field.readOnly=true;
+    fire("pointerdown",field);fire("click",field);
+    assert.equal(focuses,1,"viewers cannot enter editing");
+  }
 });
 
 test("legacy imports get defaults and documentation survives frontend normalization", () => {

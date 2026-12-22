@@ -5,6 +5,11 @@
   background:var(--paper); accent-color:var(--focus); color:var(--ink); font-synthesis:none;
 }
 * { box-sizing:border-box }
+/* Keep touch scrolling in both directions, without pinch or double-tap zoom.
+   Cover nested scrollers and dialogs as well as the document viewport. */
+@media (any-pointer:coarse) {
+  html,body,body * { touch-action:pan-x pan-y }
+}
 body,h1,h2,p { margin:0 }
 [hidden],.message:empty,.matches[hidden],.linked-panels:empty { display:none!important }
 button,input,select,textarea { font:inherit; color:inherit; min-width:0 }

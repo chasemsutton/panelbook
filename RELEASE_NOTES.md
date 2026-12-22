@@ -1,3 +1,12 @@
+# Panelbook 0.6.0-beta.4
+
+- The first tap on a breaker only selects it. With it selected, tap the amp number
+  or circuit name to edit; the text is selected for replacement.
+- Tapping another breaker while editing saves the edit and closes the keyboard.
+- Disable pinch and double-tap page zoom on touch screens. Scrolling is unchanged.
+
+---
+
 # Panelbook 0.6.0-beta.3
 
 - Restore touch scrolling when swiping over breaker handles, grips, and numbers.

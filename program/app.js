@@ -768,7 +768,7 @@
   function breakerHardware(key,type,editable) {
     const tied = key.includes("/");
     const mark = {single:"1 POLE",double:"2 POLE",tandem:"TANDEM",quad:"QUAD"}[type];
-    const tag = editable ? "label" : "span";
+    const tag = "span";
     const amps = state.ratings[key];
     const rating = editable
       ? `<input class="slot-amps" inputmode="numeric" enterkeyhint="done" placeholder="—" autocomplete="off" aria-label="Breaker ${key} amps">`
@@ -2093,9 +2093,49 @@
     document.addEventListener("keydown",e=>{if (e.key==="Escape") cancel();});
     window.addEventListener("blur",cancel);
   }
+  function wireTapSelection(grid) {
+    const fields=".slot-amps,.slot-name";
+    let editOnTap = false;
+    // Focus opens the phone keyboard before click. Wait until the completed
+    // tap so selecting an unselected breaker never starts editing it.
+    const holdFocus=e=>{
+      if(e.target.matches(fields) && e.target!==document.activeElement) e.preventDefault();
+    };
+    grid.addEventListener("pointerdown",e=>{
+      const row=e.target.closest("[data-key]");
+      editOnTap=!!row && row.dataset.key===selectedKey;
+      holdFocus(e);
+    });
+    grid.addEventListener("mousedown",holdFocus);
+    grid.addEventListener("click",e=>{
+      const row=e.target.closest("[data-key]");
+      if(!row || !e.target.closest(".hardware,.label-wrap,.slot-icon") || e.target.closest(".matches"))return;
+      const key=row.dataset.key;
+      const canEdit=editOnTap && key===selectedKey;
+      editOnTap=false;
+      if(key!==selectedKey) {
+        // Commit an open edit in the previous row before the selection moves.
+        if(document.activeElement?.matches?.(fields))document.activeElement.blur();
+        selectKey(key);
+      }
+      const field=e.target.matches(fields) ? e.target :
+        e.target.closest(".slot-icon") && !circuitAt(key) ? row.querySelector(".slot-name") : null;
+      if(!field || field.readOnly)return;
+      if(!canEdit) {e.preventDefault();return;}
+      if(document.activeElement===field)return;
+      const original=field.value;
+      field.focus({preventScroll:true});
+      field.select();
+      // Touch browsers can place a caret after focus selected the text.
+      requestAnimationFrame(()=>{
+        if(document.activeElement===field && field.value===original)field.select();
+      });
+    });
+  }
   function wireMap() {
     const grid = el("panelGrid");
     wireDrag(grid);
+    wireTapSelection(grid);
     el("compareBtn").onclick=showComparison;
     el("compareGrid").onclick=e=>{
       const row=e.target.closest("[data-compare-key]");
@@ -2108,8 +2148,8 @@
       rowFor(key).querySelector(".num").focus({preventScroll:true});
     };
     const hint = ()=>el("dragHint").textContent = el("dragMode").value==="breaker" ?
-      "Tap a handle to edit amps. Hold briefly, then drag to move the entire breaker with its circuits." :
-      "Tap a handle to edit amps. Hold briefly, then drag to swap circuits while ratings stay in place.";
+      "Tap to select, then tap the amp number or circuit name to edit. Hold briefly, then drag to move the entire breaker with its circuits." :
+      "Tap to select, then tap the amp number or circuit name to edit. Hold briefly, then drag to swap circuits while ratings stay in place.";
     hint();
     el("dragMode").addEventListener("change",hint);
     el("undoMove").addEventListener("click",undoMove);
@@ -2161,23 +2201,12 @@
       if (document.visibilityState==="hidden") {closeChoices(e.target);return;}
       commitName(e.target);
     });
-    let firstRatingTap;
     grid.addEventListener("pointerdown",e=>{
       if(e.target.closest(".matches"))e.preventDefault();
-      const rating=e.target.closest(".hardware")?.querySelector(".slot-amps");
-      firstRatingTap=rating!==document.activeElement ? rating : null;
     });
     grid.addEventListener("click",e=>{
       const row=e.target.closest("[data-key]");
       if(!row)return;
-      // Touch browsers can place a caret after the focus event selected the text.
-      if(e.target===firstRatingTap) {
-        const field=firstRatingTap, original=field.value;
-        firstRatingTap=null;
-        requestAnimationFrame(()=>{
-          if(document.activeElement===field && field.value===original)field.select();
-        });
-      }
       if(row.dataset.key!==selectedKey) selectKey(row.dataset.key);
       const option=e.target.closest("[role=option]");
       if(option) {
@@ -2185,9 +2214,7 @@
         commitName(field,option.dataset.id);
         field.blur();
       } else if (e.target.closest(".grip")) openMove();
-
-      else if (e.target.closest(".slot-icon") && !circuitAt(selectedKey)) row.querySelector(".slot-name").focus();
-      else if (e.target.matches(".slot-name") && !e.target.value && e.target.getAttribute("aria-expanded")==="false") showChoices(e.target,true);
+      else if (e.target===document.activeElement && e.target.matches(".slot-name") && !e.target.value && e.target.getAttribute("aria-expanded")==="false") showChoices(e.target,true);
     });
     grid.addEventListener("keydown",e=>{
       const input=e.target;
