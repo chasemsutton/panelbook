@@ -1,3 +1,17 @@
+# Panelbook 0.6.0-beta.6
+
+- Pinch or scroll to zoom in a room, and pan with two fingers, while viewing or
+  editing. It works with every tool, and a pinch takes back anything the first
+  finger had started. **Show all** returns to the whole room.
+- Simpler controls for the selected breaker: number, circuit and key facts in one
+  header, then settings as plain rows. Opening them no longer hides the breaker.
+- The breakers sit in a panel frame with a clear top and bottom.
+- Add a page icon for browser tabs and the Home Screen, and straighten the logo.
+
+Hosted beta image: `ghcr.io/chasemsutton/panelbook:beta`. Redeploy to update.
+
+---
+
 # Panelbook 0.6.0-beta.5
 
 **AI access**

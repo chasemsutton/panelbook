@@ -63,7 +63,7 @@ The app has account passwords, session cookies, roles, and CSRF protection. HTTP
 ## Mapping rooms and outlets in the updated source version
 
 - The **Rooms** tab has a card for each room. **Add room** starts a plan from a rectangle, an L-shape or your own walls. A rough size is fine.
-- In a room, **Edit plan** has five tools. **Select** moves things and shows their exact size: drag a wall to move it, drag an end to stretch it, or type a length. **Wall**, **Door** and **Counter** draw. Select a door and choose **No door** for an open doorway. **Outlet** places outlets the room already has, or adds new outlets, switches and lights wherever you tap. When a wall moves, its doors, outlets and the counters against it move too. Undo works until you close the room.
+- In a room, **Edit plan** has five tools. **Select** moves things and shows their exact size: drag a wall to move it, drag an end to stretch it, or type a length. **Wall**, **Door** and **Counter** draw. Select a door and choose **No door** for an open doorway. **Outlet** places outlets the room already has, or adds new outlets, switches and lights wherever you tap. When a wall moves, its doors, outlets and the counters against it move too. Pinch or scroll to zoom with any tool. Two fingers pan, and so does dragging an empty spot with **Select**. Undo works until you close the room.
 - Names are optional. An outlet without one goes by its room, type and number, such as “Kitchen outlet 3”, and you can search for that.
 - On a finished plan, tap an outlet to highlight the others on its breaker.
 - **Add outlets** still takes several names at once, one per line. **Set rooms** organizes older records under **No room yet**.

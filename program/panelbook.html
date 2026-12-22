@@ -5,6 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, minimum-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
   <meta name="color-scheme" content="light">
   <title>Panelbook · Electrical panel directory</title>
+  <meta name="apple-mobile-web-app-title" content="Panelbook">
+  <link rel="icon" type="image/png" href="icon.png">
+  <link rel="apple-touch-icon" href="apple-touch-icon.png">
   <link rel="stylesheet" href="styles.css">
   <script src="app.js" defer></script>
 </head>
@@ -102,20 +105,16 @@
         <p class="hint table-link"><button id="openCircuitTable" class="detail-link" type="button">Edit circuits as a table</button></p>
       </div>
       <aside class="side-area">
-        <section class="card inspector">
-          <header><span class="breaker-symbol"><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" stroke="none" d="M14.6 1 3 14h7l-1 9L21 9.5h-8z"/></svg></span><div><h2 id="selectionTitle"></h2><p id="selectionHint"></p></div>
+        <section class="card inspector" aria-label="Selected breaker">
+          <header><h2 id="selectionTitle" class="breaker-tag"></h2><div id="selectionInfo"></div>
           <button class="icon-btn" id="previousSlot" aria-label="Previous breaker"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 15 6-6 6 6"/></svg></button>
           <button class="icon-btn" id="nextSlot" aria-label="Next breaker"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button></header>
-          <div id="selectionInfo" class="selection-info"></div>
           <button class="button primary" id="assignOutlets"><span data-icon="outlet"></span>Assign outlets</button>
-          <button id="toggleEditor" aria-expanded="false">Breaker settings ▴</button>
+          <button class="button" id="toggleEditor" aria-expanded="false">Breaker settings<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 15 6-6 6 6"/></svg></button>
           <div class="editor">
-            <label>Breaker type<select id="breakerType"><option value="single">Single pole · 1 space</option><option value="double">Double pole · 2 spaces</option><option value="tandem">Tandem · ½ + ½ space</option><option value="quad">Quad tandem · 2 spaces</option></select></label>
-            <div class="pair">
-              <label>Amperage<div class="amp-entry"><input id="selectedAmps" aria-label="Selected breaker amperage" inputmode="numeric" placeholder="—" autocomplete="off">A</div></label>
-              <label>Wire gauge<select id="selectedGauge"></select></label>
-            </div>
-
+            <label>Type<select id="breakerType"><option value="single">Single pole · 1 space</option><option value="double">Double pole · 2 spaces</option><option value="tandem">Tandem · ½ + ½ space</option><option value="quad">Quad tandem · 2 spaces</option></select></label>
+            <label>Amps<div class="amp-entry"><input id="selectedAmps" aria-label="Selected breaker amperage" inputmode="numeric" placeholder="—" autocomplete="off">A</div></label>
+            <label id="gaugeRow">Wire gauge<select id="selectedGauge"></select></label>
             <div id="linkedPanels" class="linked-panels"></div>
             <div class="pair" id="moveControls"><button class="button" id="moveBtn"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h17l-4-4M21 17H4l4 4"/></svg>Move / swap</button><button id="unassignBtn" class="button">Unassign</button></div>
           </div>
@@ -238,6 +237,7 @@
         <button class="button" id="planEdit">Edit plan</button></header>
       <div class="plan-stage"><svg id="planCanvas" role="img" aria-label="Plan of the room and its outlets"></svg>
         <div id="planEmpty" class="plan-empty"><p>This room has no plan yet.</p><button class="button primary" id="planDraw">Draw this room</button></div>
+        <button class="button" id="planFit" hidden>Show all</button>
         <p id="planMessage" class="plan-message" role="status" aria-live="polite"></p></div>
       <div id="planTools" class="plan-tools" role="toolbar" aria-label="Plan tools">
         <button data-tool="move"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 3 14 8-6 2-3 6z"/></svg>Select</button>

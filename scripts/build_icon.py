@@ -1,7 +1,12 @@
-"""Generate the Windows launcher icon without external image dependencies."""
+"""Generate the Windows launcher icon and the web page icons without external image dependencies.
 
+Run with --web to print the page icons for ICONS in program/server.py.
+"""
+
+from base64 import b64encode
 from pathlib import Path
 import struct
+import sys
 import zlib
 
 
@@ -29,11 +34,35 @@ def color_at(x, y):
     return gold
 
 
+# The logo in the page header: the path in panelbook.html on its 24 unit grid.
+BOLT = ((14.6, 1), (3, 14), (10, 14), (9, 23), (21, 9.5), (13, 9.5))
+
+
+def logo(x, y, rounding, size):
+    if rounding and not rounded(x, y, 0, 0, 1, 1, rounding):
+        return (0, 0, 0, 0)
+    x, y = (x - 0.5) * 24 / size + 12, (y - 0.5) * 24 / size + 12
+    inside = False
+    for (ax, ay), (bx, by) in zip(BOLT, BOLT[1:] + BOLT[:1]):
+        if (ay > y) != (by > y) and x < (bx - ax) * (y - ay) / (by - ay) + ax:
+            inside = not inside
+    return (35, 32, 53, 255) if inside else (187, 245, 205, 255)
+
+
+def tab_icon(x, y):
+    return logo(x, y, 0.28, 0.92)
+
+
+def touch_icon(x, y):
+    # Phones round the corners themselves.
+    return logo(x, y, 0, 0.74)
+
+
 def chunk(kind, data):
     return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
 
 
-def image(size):
+def image(size, color_at=color_at):
     rows = bytearray()
     samples = 4
     for py in range(size):
@@ -69,4 +98,8 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    if "--web" in sys.argv:
+        for picture in (image(64, tab_icon), image(180, touch_icon)):
+            print(b64encode(picture).decode())
+    else:
+        main()

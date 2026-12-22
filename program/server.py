@@ -1,6 +1,7 @@
 """Panelbook's portable and hosted HTTP server. Uses only the Python standard library."""
 
 import argparse
+import base64
 import getpass
 import hashlib
 import hmac
@@ -30,7 +31,7 @@ else:
     import agent_api
 
 
-VERSION = "0.6.0-beta.5"
+VERSION = "0.6.0-beta.6"
 ROOT = Path(sys.executable if getattr(sys, "frozen", False) else __file__).resolve().parent
 PROGRAM_LAYOUT = ROOT.name.lower() == "program"
 APP_ROOT = ROOT.parent if PROGRAM_LAYOUT else ROOT
@@ -38,6 +39,31 @@ STATIC = {"/": ("panelbook.html", "text/html; charset=utf-8"),
           "/panelbook.html": ("panelbook.html", "text/html; charset=utf-8"),
           "/app.js": ("app.js", "text/javascript; charset=utf-8"),
           "/styles.css": ("styles.css", "text/css; charset=utf-8")}
+# The page icons, printed by scripts/build_icon.py --web. Kept here so every kind of install has them.
+TAB_ICON = base64.b64decode(
+    "iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAYAAACqaXHeAAACqElEQVR42u1bLU8DQRTcn9CfcAkWJBgSgiyuIUGBaAJBQmUNAmSDhARVR8CVVIJBYJvzGCyuCn3cNG1zNP"
+    "exe7fv48o1mdTd7cztvje7+54xjr+3n0kQoxdjFCOMEQkjnI8FYwoM1S9+eFcJYRtBuj6Jd2J81YD4KjDmThXirfnUimoOcGiVIR+uAfnksmi5kJ9KDng4eZnB83OnhSJo"
+    "+PLj749ov304+2efCdJrfkF+c2uPNCbkRXvRtXp4ehZtBNvRwdEx9bs6aQKIprqT3sWMPHA5uCZPkWkmR4z8+VV/SR64HQ853ttNCiAW+G4e7/6QBwgyQGpATHp7NeQBxj"
+    "EEZr6JEMn1iPar5BkCYBI9kdSXRR5APOC0yezrH7l+Z7edSh7oPwxYLbKRMDpZ5IH79yfW2cgqANZ3HnnmAMgrQNLoZAGzYy0FsCEPwAqvnQBZuT4NDBaYVwAX8hIBkFQA"
+    "5HoX8gDRGQC/AHlGJwvEZwB8AuArupIXsMA0AtgYnSwgUyAG+AK7AFXI+4bLfsJw53pqYBzsS0AL+TJxpLIA2L1pIF/2KN1wGh0qYHtd1kOUFgCRVgN5pNwqZ4iGy+hoJF"
+    "9KgOfPVxXkASxBViOkKdf7IO8kQF2NjjcBFvd2dTM6qs4EJYyOGgGwhCSMjhoBqviGKkan9gL4yPUqBMCBpzby6gXwletVCOCaRjnIswpgcy0mcUPMJkDejTCl0VEjgNaT"
+    "YaPFBBEWRxYKEEp7AEqjY1MgMZIUgCPXF5XI9KQ8gDD5ZZFUICUAV67PLZPjKJRMM0EKyIdspbKrJoi5FK64VJa6WDppgriNjlWxNHW5vPQVuFW5PFXDxMIESRkd64YJqp"
+    "YZeABBo+PePOW7aYqoAYqmaappm2saJ5vW2aZ5+r+1z/8Cx7y+T4aQ/LQAAAAASUVORK5CYII=")
+TOUCH_ICON = base64.b64decode(
+    "iVBORw0KGgoAAAANSUhEUgAAALQAAAC0CAYAAAA9zQYyAAAEQUlEQVR42u3doW4UexjG4b0UEixIMCQEWWwTFDgIsiBrECAbJCSougYkqQSDwPYGuAJuAL3ka9KEQAeyZX"
+    "dmvnce8csxR8150tP9v//Orj7/OFtLKa08BAEtAS0BLQEtoCWgJaAloCWgBbQEtAS0BLQEtICWgJaAloCWgBbQEtAS0BLQEtACWgJaAloCOrfjs4/rt1/eexZA9+/0+9f1"
+    "vb399YdvnzwPoDMwX792y/MAun/3Hzw8x1z/9DyAbt2j5wfnmKunLw49E6D7VoAvMFevTt54LkD3rPD+irlywgF0DGYfCIFue9Z84+bdPzDXKYfnA3QE5qo+HHpGQLc6a7"
+    "59Z+9SzNXhuyPPCeh+w8lQPhAC3aZ/Ya4KvWcFdKvhZKj6VcSzAjoCc7X/+InnBXTPs+bLenb00jMDOgNz9fr02HMDer5nzZtgrtyBBrrdcDJU/fueHdCzq37KborZHWig"
+    "2w4nQ7kDDXQMZneggW571jxU/d7tOQIdgdkdaKBnU92O+1/M7kAD3XI4GcodaKAnr655bgOzO9BAtxxO3IEGehGY3YEGuu1ZszvQQEdjdgca6MkqeNvG7A400G2HEx8IgZ"
+    "5F9RN0V5jdgQa65XDiDjTQ8ZjdgQa69VmzD4RAR2N2BxroUc6a//beuW3nDjTQ7YYTd6CBnqSLL+wZKx8IgW45nLgDDfSo/f6FPWPlDjTQLc+aTd5Ax2P2gRDorZ81T4nZ"
+    "HWigWw4n7kADvfOz5qkxd6zDicxqiZjHHk4S6vJ/k8WBhvlqL8Dp8ge8iwI9xXACM9Awz6T6nNHt4tQiQG/jvXMwA204aVzXLy6KBr3N984tqc5/cLAynCjpz8EiQV/1C3"
+    "sMJweWQsOJ4QRomJ01A+2sGeYFgYZ5OWfN8aB3/d45mIE2nBhOgN60+o8Cpzc1RYA2nHiPXgxomL0DJAa0s2Z/vxgDGmZnzVGgx37vHMxAG06cNQM91/fOwQy04cRwArTX"
+    "iBlOgPbnXb6ACOjsX4W8PB3omBt+XvwIdMzJy9LOmoEOHnlgBjoG9FLPmoHeQTADDbThBGijiuEE6OBRZenDCdBBo4rhBOiYUcVwAnTMqOKsGeiYM2iYgY4B7awZ6JgzaJ"
+    "iBjgJtOAE6ZlQxnAAdM6oYToCOGVUMJ0DHjCqGE6BjRhVnzUDHnEHDDHQMaGfNQMecQcMMdBRowwnQMaOK4QTomFHFcAJ0zKhiOAE6ZlQxnAAdM6o4awY65gwaZqBjQDtr"
+    "BjrmDBpmoKNAG06AjhlVDCdAx4wqhhOgY0YVwwnQMaOK4QTomFHFWTPQMWfQMAMdA9pZM9AxZ9AwAx0F2nACdMyoYjgBOmZUMZwAHTOqGE6AjhlVDCdAR/2EdtYMtAS0BL"
+    "QEtICWgJaAloCWgBbQEtAS0BLQAloCWgJaAloCWkBLQEtAS0BLQAtoCWgJaAloCWgBLbXrJ8Yg76EAt8iyAAAAAElFTkSuQmCC")
+ICONS = {"/icon.png": TAB_ICON, "/favicon.ico": TAB_ICON,
+         "/apple-touch-icon.png": TOUCH_ICON, "/apple-touch-icon-precomposed.png": TOUCH_ICON}
 SESSION_AGE = 7 * 24 * 60 * 60
 MAX_BODY = 20 * 1024 * 1024
 MAX_PUBLIC_BODY = 64 * 1024
@@ -595,11 +621,11 @@ class PanelbookHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def agent_body(self, body, content_type):
+    def send_body(self, body, content_type, cache="no-store"):
         self.send_response(200)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", "no-store")
+        self.send_header("Cache-Control", cache)
         self.send_header("X-Content-Type-Options", "nosniff")
         self.end_headers()
         self.wfile.write(body)
@@ -746,7 +772,7 @@ class PanelbookHandler(BaseHTTPRequestHandler):
     def agent_route(self, method, parts):
         """Requests from AI agents and scripts. agent_api.GUIDE documents them."""
         if not parts and method == "GET":
-            self.agent_body(agent_api.GUIDE.encode("utf-8"), "text/markdown; charset=utf-8")
+            self.send_body(agent_api.GUIDE.encode("utf-8"), "text/markdown; charset=utf-8")
             return
         query = {key: values[-1] for key, values in parse_qs(urlsplit(self.path).query).items()}
         with database(self.server.db_path) as db:
@@ -773,7 +799,7 @@ class PanelbookHandler(BaseHTTPRequestHandler):
                 if room is None and floor is None:
                     raise ApiError(404, "Add ?floor= or ?room= with a name. Floors: %s. Rooms with a plan: %s." %
                                    (", ".join(item["name"] for item in book.floors) or "none", ", ".join(item["name"] for item in book.rooms) or "none"))
-                self.agent_body(agent_api.draw(book, None if room else floor, room), "image/png")
+                self.send_body(agent_api.draw(book, None if room else floor, room), "image/png")
                 return
             self.json_response({"id": home_id, "revision": row["revision"], "role": row["role"], "can": ["read", *can], **book.describe()})
 
@@ -811,6 +837,9 @@ class PanelbookHandler(BaseHTTPRequestHandler):
             self.send_header("Content-Security-Policy", "default-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; object-src 'none'")
             self.end_headers()
             self.wfile.write(body)
+            return
+        if path in ICONS:
+            self.send_body(ICONS[path], "image/png", "public, max-age=86400")
             return
         with database(self.server.db_path) as db:
             if path == "/api/update/check":

@@ -77,7 +77,7 @@
   const unsavedEdits = () => saveBlocked || workbook.homes.some(h=>h.role!=="viewer" && homeSnapshot(h)!==savedHomes.get(h.id));
   function midEdit(typing=true) {
     const live=["planDialog","houseDialog","apiDialog"],field=document.activeElement;
-    return !!(planView?.drag || houseView?.drag || houseView?.pinch || document.querySelector(".dragging,.drag-ready"))
+    return !!(planView?.drag || planView?.pinch || houseView?.drag || houseView?.pinch || document.querySelector(".dragging,.drag-ready"))
       || [...document.querySelectorAll("dialog[open]")].some(d=>!live.includes(d.id))
       || typing && !!field?.matches?.("input:not([type=checkbox],[type=radio],[readonly]),textarea,select") && !field.closest("#apiDialog");
   }
@@ -395,7 +395,7 @@
     const points=pointsFor(c.id),confirmed=points.filter(p=>verificationOf(p).status==="confirmed").length;
     const protection=protectionOf(c),overrides=points.filter(p=>p.protection);
     el("circuitDetailTitle").textContent=c.name||"Unnamed circuit";
-    el("circuitDetailContext").textContent=`${home().name} · ${state.name} · ${c.assignment?`Breaker ${c.assignment}`:"Unassigned breaker"}`;
+    el("circuitDetailContext").textContent=`${home().name} · ${state.name} · ${c.assignment?`Breaker ${c.assignment} · ${c.assignment.includes("/")?"Legs A + B":"Leg "+leg(breakerNumber(c.assignment))}`:"Unassigned breaker"}`;
     const ancestors=[];
     let cursor=state;
     while(cursor.parentPanelId!==null){
@@ -1075,8 +1075,7 @@
   function renderInspector() {
     const key = selectedKey, c = circuitAt(key), keys = assignments(), idx = keys.indexOf(key);
     const readonly = home().role==="viewer";
-    el("selectionTitle").textContent = `Breaker ${key}`;
-    el("selectionHint").textContent = key.includes("/") ? "240 V · Legs A + B" : `120 V · Leg ${leg(breakerNumber(key))}`;
+    el("selectionTitle").innerHTML = `<span class="sr-only">Breaker </span>${key}`;
     el("previousSlot").disabled = idx<=0;
     el("nextSlot").disabled = idx===keys.length-1;
     el("breakerType").value = kind(selected);
@@ -1084,15 +1083,16 @@
     el("selectedAmps").disabled = readonly;
     el("selectedGauge").innerHTML = gaugeOptions(c);
     el("selectedGauge").disabled = !c || readonly;
-    el("unassignBtn").disabled = !c;
+    el("gaugeRow").hidden = !c;
+    el("unassignBtn").hidden = !c;
     el("assignOutlets").hidden=readonly;
     const points=c?pointsFor(c.id):[];
-    const summary=c?[c.gauge && c.gauge+" AWG",points.length+" linked"].filter(Boolean).join(" · "):"";
-    el("selectionInfo").innerHTML=c?
-      `<button class="circuit-link" data-detail-circuit="${c.id}"><strong>${escapeHTML(c.name||"Unnamed circuit")}</strong><span>${escapeHTML(summary)} · ${readonly?"Details":"Edit details"} →</span></button>`:
-      readonly?"Unassigned":'<button id="focusName">+ Assign a circuit</button>';
-    el("connected").innerHTML=c?`<h3>Connected <span class="count">${points.length}</span></h3>
-      ${groupRooms(points).map(g=>`<h4>${g.name?`<button data-room="${escapeHTML(g.name)}" title="Open room">${escapeHTML(g.name)} →</button>`:"No room"}</h4>${g.items.map(p=>`<button data-point="${p.id}">${icon(symbolOf(p))}<span>${escapeHTML(pointName(p,true))}</span><small>#${p.id}</small></button>`).join("")}`).join("")||"<p>No outlets or switches linked yet.</p>"}`:"";
+    const facts=[state.ratings[key] && state.ratings[key]+" A",(c?.voltage || (key.includes("/")?240:120))+" V",c?.gauge && c.gauge+" AWG"].filter(Boolean).join(" · ");
+    const summary=(name,action)=>`<strong>${escapeHTML(name)}</strong><span>${escapeHTML(facts)}${action?` <b>${action}</b>`:""}</span>`;
+    el("selectionInfo").innerHTML=c?`<button data-detail-circuit="${c.id}">${summary(c.name||"Unnamed circuit","Details")}</button>`:
+      readonly?`<div>${summary("Open position")}</div>`:`<button id="focusName">${summary("Open position","Add circuit")}</button>`;
+    el("connected").innerHTML=!c?"":!points.length?"<p>No outlets or switches linked yet.</p>":`<h3>Outlets &amp; switches <span class="count">${points.length}</span></h3>
+      ${groupRooms(points).map(g=>`<h4>${g.name?`<button data-room="${escapeHTML(g.name)}" title="Open room">${escapeHTML(g.name)} →</button>`:"No room"}</h4>${g.items.map(p=>`<button data-point="${p.id}">${icon(symbolOf(p))}<span>${escapeHTML(pointName(p,true))}</span><small>#${p.id}</small></button>`).join("")}`).join("")}`;
     const linked = c ? feederChildren(state.id,c.id) : [];
     el("linkedPanels").innerHTML = linked.map(p=>`<button class="detail-link" data-open-panel="${p.id}">Feeds ${escapeHTML(p.name || "Untitled subpanel")} →</button>`).join("");
   }
@@ -1865,8 +1865,36 @@
   }
 
   let planView=null;
+  // Pinching, dragging and scrolling move a room and the whole house in the same way.
+  const betweenTouches = ([a,b]) => ({x:(a.x+b.x)/2,y:(a.y+b.y)/2,spread:Math.max(20,Math.hypot(a.x-b.x,a.y-b.y))});
+  function placeIn(canvas,{x,y,scale},at) {
+    const r=canvas.getBoundingClientRect();
+    return {x:x+(at.x-r.left)*scale,y:y+(at.y-r.top)*scale};
+  }
+  // Keep the given spot of the plan under the given place on screen while the zoom changes.
+  function moveView(canvas,view,place,at,scale) {
+    const r=canvas.getBoundingClientRect(),{box}=view;
+    box.scale=Math.max(.05,Math.min(Math.max(8,box.scale),scale));
+    box.x=place.x-(at.x-r.left)*box.scale;box.y=place.y-(at.y-r.top)*box.scale;
+    view.zoomed=true;
+  }
+  function startPinch(canvas,view) {
+    const at=betweenTouches([...view.touches.values()]);
+    view.pinch={place:placeIn(canvas,view.box,at),spread:at.spread,scale:view.box.scale};
+  }
+  function movePinch(canvas,view) {
+    if(view.touches.size<2)return;
+    const at=betweenTouches([...view.touches.values()]),{place,spread,scale}=view.pinch;
+    moveView(canvas,view,place,at,scale*spread/at.spread);
+  }
+  // After a pinch, a finger that is still down does nothing until every finger is up or two are down again.
+  function endPinch(canvas,view) {
+    if(view.touches.size>1)startPinch(canvas,view);
+    else if(!view.touches.size)view.pinch=null;
+  }
+  const wheelZoom = (e,scale) => scale*Math.exp(e.deltaY*(e.ctrlKey?.01:.0015));
   function openRoom(name,key="") {
-    planView={name,edit:false,tool:"move",pick:null,arm:"",history:[],drag:null,box:null};
+    planView={name,edit:false,tool:"move",pick:null,arm:"",history:[],drag:null,box:null,zoomed:false,touches:new Map(),pinch:null};
     el("planDialog").showModal();
     if(key)pickSpot(key);
     renderPlan();
@@ -1874,6 +1902,12 @@
   function pickSpot(key) {
     const entries=roomEntries(planView.name),e=entries.find(e=>e.key===key);
     planView.pick=e?{kind:"spot",id:key,mates:e.c?entries.filter(o=>o!==e&&o.panel===e.panel&&o.c===e.c).map(o=>o.key):[]}:null;
+  }
+  // When zoomed in, bring an outlet chosen from the list into view.
+  function showSpot() {
+    const {box,zoomed}=planView,spot=planItem()?.p.spot;
+    if(!zoomed||!spot||spot.x>box.x&&spot.x<box.x+box.w&&spot.y>box.y&&spot.y<box.y+box.h)return;
+    box.x=spot.x-box.w/2;box.y=spot.y-box.h/2;
   }
   function planSnapshot() {
     return {room:copy(roomPlan(planView.name)),floors:copy(home().floors||[]),spots:roomEntries(planView.name).map(e=>[e.key,e.p.spot&&{...e.p.spot}])};
@@ -1928,13 +1962,15 @@
   function drawPlan(refit=true) {
     const {name,edit,pick,drag}=planView,room=roomPlan(name),canvas=el("planCanvas");
     if(!room)return;
-    const entries=roomEntries(name);
-    if(refit||!planView.box)planView.box=planBox(room,entries.map(e=>e.p),canvas.clientWidth||360,canvas.clientHeight||360,46);
-    const {x,y,w,h,scale}=planView.box;
+    const entries=roomEntries(name),width=canvas.clientWidth||360,height=canvas.clientHeight||360;
+    if(!planView.box||refit&&!planView.zoomed)planView.box=planBox(room,entries.map(e=>e.p),width,height,46);
+    else Object.assign(planView.box,{w:width*planView.box.scale,h:height*planView.box.scale});
+    const {x,y,w,h,scale}=planView.box,square=scale>1.7?120:12;
     canvas.setAttribute("viewBox",[x,y,w,h].join(" "));
-    canvas.innerHTML=`<defs><pattern id="planGrid" width="12" height="12" patternUnits="userSpaceOnUse"><path d="M12 0H0V12" fill="none" stroke-width="${scale}"/></pattern></defs>
+    canvas.innerHTML=`<defs><pattern id="planGrid" width="${square}" height="${square}" patternUnits="userSpaceOnUse"><path d="M${square} 0H0V${square}" fill="none" stroke-width="${scale}"/></pattern></defs>
       ${edit?`<rect class="plan-grid" x="${x}" y="${y}" width="${w}" height="${h}" fill="url(#planGrid)"/>`:""}${planMarkup(room,entries,{scale,edit,pick})}
       ${drag?.ghost?`<circle class="plan-ghost" cx="${drag.ghost.x}" cy="${drag.ghost.y}" r="${11*scale}" stroke-width="${2*scale}"/>`:""}`;
+    el("planFit").hidden=!planView.zoomed;
   }
   const feetFields = (label,field,value) => `<fieldset class="feet"><legend>${label}</legend><label><input inputmode="numeric" data-plan-feet="${field}" aria-label="${label}, feet" value="${Math.floor(value/12)}">ft</label><label><input inputmode="numeric" data-plan-inches="${field}" aria-label="${label}, inches" value="${value%12}">in</label></fieldset>`;
   function planEditor() {
@@ -1957,7 +1993,7 @@
     }
     if(pick?.kind==="counter"&&item)return `<h3>Counter</h3><div class="plan-fields">${feetFields("Width","w",item.w)}${feetFields("Depth","h",item.h)}${remove()}</div>`;
     if(pick?.kind==="spot"&&item)return `<h3>${escapeHTML(pointName(item.p,true))}</h3><p>${escapeHTML(planCircuit(item))}</p><div class="plan-fields"><button class="button" data-plan-act="edit">Edit outlet</button>${item.p.name||item.c?remove("Take off plan"):remove()}</div>`;
-    return `<p>${room.walls.length?"Drag anything to move it, or tap it for its size and options.":"Choose Wall, then drag to draw your first wall."}</p><div class="plan-fields"><button class="button danger-button" data-plan-act="erase">Delete this plan</button></div>`;
+    return `<p>${room.walls.length?"Drag anything to move it, or tap it for its size and options. Pinch or scroll to zoom, and drag an empty spot to move around.":"Choose Wall, then drag to draw your first wall."}</p><div class="plan-fields"><button class="button danger-button" data-plan-act="erase">Delete this plan</button></div>`;
   }
   function planCircuit({c,panel}) {
     if(!c)return "Breaker not known yet";
@@ -1989,6 +2025,7 @@
     el("planTools").hidden=!edit;
     for(const button of el("planTools").querySelectorAll("[data-tool]"))button.setAttribute("aria-pressed",button.dataset.tool===tool);
     el("planPanel").innerHTML=edit?planEditor():planList();
+    el("planFit").hidden=true;
     drawPlan();
   }
   function setTool(tool) {
@@ -2016,9 +2053,10 @@
     const counter=[...room.counters].reverse().find(c=>p.x>=c.x&&p.x<=c.x+c.w&&p.y>=c.y&&p.y<=c.y+c.h);
     return counter?{kind:"counter",id:counter.id}:null;
   }
-  function placeOnPlan(e) {
-    const r=el("planCanvas").getBoundingClientRect(),{x,y,scale}=planView.box;
-    return {x:x+(e.clientX-r.left)*scale,y:y+(e.clientY-r.top)*scale};
+  const placeOnPlan = e => placeIn(el("planCanvas"),planView.box,{x:e.clientX,y:e.clientY});
+  function zoomPlan(place,at,scale) {
+    moveView(el("planCanvas"),planView,place,at,scale);
+    drawPlan(false);
   }
   // Each move starts again from the snapshot, so a drag never accumulates rounding.
   function dragPlan(p) {
@@ -2055,7 +2093,7 @@
   }
   function startDoor(room,p,reach) {
     const hit=nearestWall(room,p,reach);
-    if(!hit||wallLength(hit.wall)<24){notify("Tap on a wall that is at least 2 feet long.");return null;}
+    if(!hit||wallLength(hit.wall)<24)return null;
     const door={id:nextPlanId(room.doors),wall:hit.wall.id,at:snap(hit.at,3),width:Math.min(32,Math.floor(wallLength(hit.wall))),flip:0};
     door.at=fitDoor(hit.wall,door);
     // Swing into the room to begin with.
@@ -2066,33 +2104,62 @@
     return door;
   }
   function planDown(e) {
-    if(!planView||e.button||!e.isPrimary||!roomPlan(planView.name))return;
-    const room=roomPlan(planView.name),p=placeOnPlan(e),{tool,edit,box}=planView,reach=Math.max(6,14*box.scale);
-    if(!edit)return;
+    const view=planView,canvas=el("planCanvas");
+    if(!view?.box||e.button||!roomPlan(view.name))return;
     e.preventDefault();
     if(document.activeElement?.closest?.("#planDialog"))document.activeElement.blur();
-    const before=planSnapshot(),drag={from:p,before};
+    if(e.isPrimary){cancelPlanDrag();view.touches.clear();view.pinch=null;}
+    view.touches.set(e.pointerId,{x:e.clientX,y:e.clientY});
+    canvas.setPointerCapture(e.pointerId);
+    // A second finger zooms and pans with any tool, and takes back what the first one started.
+    if(view.touches.size>1){cancelPlanDrag();startPinch(canvas,view);return;}
+    const room=roomPlan(view.name),p=placeOnPlan(e),{tool,edit,box,pick}=view,reach=Math.max(6,14*box.scale);
+    const before=planSnapshot(),drag={from:p,before,pick},pan={kind:"pan",from:p,at:{x:e.clientX,y:e.clientY}};
+    if(!edit){view.drag=pan;return;}
     if(tool==="move"){
       const hit=planHit(room,p);
-      if(hit?.kind==="spot")pickSpot(hit.id);else planView.pick=hit&&{kind:hit.kind,id:hit.id};
+      if(!hit){view.drag=pan;return;}
+      if(hit.kind==="spot")pickSpot(hit.id);else view.pick={kind:hit.kind,id:hit.id};
       renderPlan();
-      if(!hit)return;
       Object.assign(drag,hit);
     }else if(tool==="wall")Object.assign(drag,{kind:"new-wall",start:snapCorner(room,p,reach)});
     else if(tool==="counter")Object.assign(drag,{kind:"new-counter",start:snapBox(room,{...p,w:0,h:0},reach)});
     else if(tool==="outlet")Object.assign(drag,{kind:"new-spot",ghost:snapSpot(room,p,reach)});
     else if(tool==="door"){
       const door=startDoor(room,p,reach*2);
-      if(!door)return;
+      if(!door){view.drag=pan;return;}
       Object.assign(drag,{kind:"door",id:door.id,before:planSnapshot(),undo:before});
     }
-    planView.drag=drag;
-    el("planCanvas").setPointerCapture(e.pointerId);
+    view.drag=drag;
     drawPlan(false);
   }
+  function planMove(e) {
+    const view=planView;
+    if(!view?.touches.has(e.pointerId))return;
+    const at={x:e.clientX,y:e.clientY},{drag,pinch}=view;
+    view.touches.set(e.pointerId,at);
+    if(pinch){movePinch(el("planCanvas"),view);drawPlan(false);}
+    else if(drag?.kind==="pan"){
+      if(!drag.moved&&Math.hypot(at.x-drag.at.x,at.y-drag.at.y)<6)return;
+      drag.moved=true;
+      zoomPlan(drag.from,at,view.box.scale);
+    }else if(drag)dragPlan(placeOnPlan(e));
+  }
+  // A tap that didn't land on anything the tool can use, or any tap on a finished plan.
+  function tapPlan(p) {
+    const {edit,tool,pick,name}=planView;
+    if(edit&&tool==="door"){notify("Tap on a wall that is at least 2 feet long.");return;}
+    const hit=!edit&&planHit(roomPlan(name),p);
+    if(hit&&hit.id!==pick?.id)pickSpot(hit.id);else planView.pick=null;
+    renderPlan();
+    if(!edit)el("planPanel").querySelector(".picked")?.scrollIntoView({block:"nearest"});
+  }
   function planUp(e) {
-    const drag=planView?.drag;
+    if(!planView?.touches.delete(e.pointerId))return;
+    const {drag,pinch}=planView;
+    if(pinch){endPinch(el("planCanvas"),planView);return;}
     if(!drag)return;
+    if(drag.kind==="pan"){planView.drag=null;if(!drag.moved)tapPlan(drag.from);return;}
     dragPlan(placeOnPlan(e));
     planView.drag=null;
     const room=roomPlan(planView.name);
@@ -2108,9 +2175,12 @@
     renderPlan();
   }
   function cancelPlanDrag() {
-    if(!planView?.drag)return;
-    restorePlan(planView.drag.undo||planView.drag.before);
+    const drag=planView?.drag;
+    if(!drag)return;
     planView.drag=null;
+    if(drag.kind==="pan")return;
+    restorePlan(drag.undo||drag.before);
+    planView.pick=drag.pick;
     renderPlan();
   }
   function placeOutlet(spot) {
@@ -2167,7 +2237,7 @@
       for(const {p} of roomEntries(planView.name))delete p.spot;
       home().rooms=home().rooms.filter(r=>r!==roomPlan(planView.name));
       pruneFloors();
-      Object.assign(planView,{edit:false,pick:null,history:[]});
+      Object.assign(planView,{edit:false,pick:null,history:[],zoomed:false});
       if(!roomEntries(planView.name).length)el("planDialog").close();
       renderAll();
     }
@@ -2615,16 +2685,9 @@
     renderHouse(false);
     el("housePanel").scrollTop=0;
   }
-  function placeInHouse(e) {
-    const r=el("houseCanvas").getBoundingClientRect(),{x,y,scale}=houseView.box;
-    return {x:x+(e.x-r.left)*scale,y:y+(e.y-r.top)*scale};
-  }
-  // Keep the given spot of the plan under the given place on screen while the zoom changes.
+  const placeInHouse = at => placeIn(el("houseCanvas"),houseView.box,at);
   function zoomHouse(place,at,scale) {
-    const r=el("houseCanvas").getBoundingClientRect(),box=houseView.box;
-    box.scale=Math.max(.12,Math.min(8,scale));
-    box.x=place.x-(at.x-r.left)*box.scale;box.y=place.y-(at.y-r.top)*box.scale;
-    houseView.zoomed=true;
+    moveView(el("houseCanvas"),houseView,place,at,scale);
     drawHouse(false);
   }
   function houseDown(e) {
@@ -2632,13 +2695,11 @@
     const view=houseView,at={x:e.clientX,y:e.clientY};
     e.preventDefault();
     if(document.activeElement?.closest?.("#houseDialog"))document.activeElement.blur();
+    if(e.isPrimary){cancelHouseDrag();view.touches.clear();view.pinch=null;}
     view.touches.set(e.pointerId,at);
     el("houseCanvas").setPointerCapture(e.pointerId);
-    if(view.touches.size===2){
-      cancelHouseDrag();
-      const [a,b]=[...view.touches.values()],middle={x:(a.x+b.x)/2,y:(a.y+b.y)/2};
-      view.pinch={place:placeInHouse(middle),spread:Math.hypot(a.x-b.x,a.y-b.y)||1,scale:view.box.scale};
-    }else if(view.touches.size===1){
+    if(view.touches.size>1){cancelHouseDrag();startPinch(el("houseCanvas"),view);}
+    else{
       const place=placeInHouse(at),room=view.edit&&view.tool==="move"?houseAt(place).room:0;
       view.drag={at,place,room,before:copy(houseFloors()),moved:false};
     }
@@ -2648,10 +2709,8 @@
     if(!view?.touches.has(e.pointerId))return;
     const at={x:e.clientX,y:e.clientY},{drag,pinch}=view;
     view.touches.set(e.pointerId,at);
-    if(pinch&&view.touches.size>1){
-      const [a,b]=[...view.touches.values()];
-      zoomHouse(pinch.place,{x:(a.x+b.x)/2,y:(a.y+b.y)/2},pinch.scale*pinch.spread/(Math.hypot(a.x-b.x,a.y-b.y)||1));
-    }else if(drag){
+    if(pinch){movePinch(el("houseCanvas"),view);drawHouse(false);}
+    else if(drag){
       if(!drag.moved&&Math.hypot(at.x-drag.at.x,at.y-drag.at.y)<6)return;
       drag.moved=true;
       if(!drag.room){zoomHouse(drag.place,at,view.box.scale);return;}
@@ -2670,7 +2729,7 @@
   function houseUp(e) {
     const view=houseView;
     if(!view?.touches.delete(e.pointerId))return;
-    if(view.pinch){if(!view.touches.size)view.pinch=null;return;}
+    if(view.pinch){endPinch(el("houseCanvas"),view);return;}
     const {drag}=view;
     view.drag=null;
     if(!drag)return;
@@ -2748,12 +2807,16 @@
     canvas.onpointerdown=houseDown;
     canvas.onpointermove=houseMove;
     canvas.onpointerup=houseUp;
-    canvas.onpointercancel=e=>{houseView?.touches.delete(e.pointerId);if(houseView){cancelHouseDrag();if(!houseView.touches.size)houseView.pinch=null;}};
+    canvas.onpointercancel=e=>{
+      if(!houseView?.touches.delete(e.pointerId))return;
+      cancelHouseDrag();
+      if(houseView.pinch)endPinch(canvas,houseView);
+    };
     canvas.addEventListener("wheel",e=>{
       if(!houseView?.box)return;
       e.preventDefault();
       const at={x:e.clientX,y:e.clientY};
-      zoomHouse(placeInHouse(at),at,houseView.box.scale*Math.exp(e.deltaY*(e.ctrlKey?.01:.0015)));
+      zoomHouse(placeInHouse(at),at,wheelZoom(e,houseView.box.scale));
     },{passive:false});
     dialog.onkeydown=e=>{
       if(houseView?.edit&&!e.target.matches("input,select")&&(e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==="z"){e.preventDefault();el("houseUndo").click();}
@@ -2805,23 +2868,26 @@
       const button=e.target.closest("button");
       if(!button)return;
       const {entry,arm,planAct}=button.dataset;
-      if(entry){if(planView.pick?.id===entry)planView.pick=null;else pickSpot(entry);renderPlan();}
+      if(entry){if(planView.pick?.id===entry)planView.pick=null;else{pickSpot(entry);showSpot();}renderPlan();}
       else if(arm){planView.arm=arm;planView.added="";renderPlan();}
       else if(planAct)planAction(planAct);
     };
     el("planPanel").onchange=e=>changePlanField(e.target);
     el("planPanel").onkeydown=e=>{if(e.key==="Enter"&&e.target.matches("input"))e.target.blur();};
     canvas.onpointerdown=planDown;
-    canvas.onpointermove=e=>{if(planView?.drag)dragPlan(placeOnPlan(e));};
+    canvas.onpointermove=planMove;
     canvas.onpointerup=planUp;
-    canvas.onpointercancel=cancelPlanDrag;
-    canvas.onclick=e=>{
-      if(!planView||planView.edit||!roomPlan(planView.name))return;
-      const hit=planHit(roomPlan(planView.name),placeOnPlan(e));
-      if(hit&&hit.id!==planView.pick?.id)pickSpot(hit.id);else planView.pick=null;
-      renderPlan();
-      el("planPanel").querySelector(".picked")?.scrollIntoView({block:"nearest"});
+    canvas.onpointercancel=e=>{
+      if(!planView?.touches.delete(e.pointerId))return;
+      cancelPlanDrag();
+      if(planView.pinch)endPinch(canvas,planView);
     };
+    canvas.addEventListener("wheel",e=>{
+      if(!planView?.box||!roomPlan(planView.name))return;
+      e.preventDefault();
+      if(!planView.drag)zoomPlan(placeOnPlan(e),{x:e.clientX,y:e.clientY},wheelZoom(e,planView.box.scale));
+    },{passive:false});
+    el("planFit").onclick=()=>{planView.zoomed=false;drawPlan();};
     dialog.onkeydown=e=>{
       if(!planView?.edit||e.target.matches("input,select"))return;
       if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==="z"){e.preventDefault();el("planUndo").click();}
@@ -2836,7 +2902,7 @@
       else el("planEdit").click();
     };
     dialog.onclose=e=>{if(e.target===dialog){planView=null;renderBoard();if(houseView)renderHouse(false);}};
-    new ResizeObserver(()=>{if(planView&&!planView.drag)drawPlan();}).observe(canvas);
+    new ResizeObserver(()=>{if(planView&&!planView.drag&&!planView.pinch)drawPlan();}).observe(canvas);
   }
   function wireWorkspace(){
     for(const b of document.querySelectorAll(".undo-batch"))b.onclick=undoMove;
@@ -2894,10 +2960,14 @@
       el("pointEditor").close();
       finishMove(before,selectedKey,"Outlet deleted.");
     };
-    el("toggleEditor").onclick=e=>{
-      const open=e.target.getAttribute("aria-expanded")!=="true";
-      e.target.setAttribute("aria-expanded",open);
-      e.target.textContent=open?"Hide settings ▾":"Breaker settings ▴";
+    // On a phone the selected breaker's controls cover the bottom of the map. Rows scroll clear of them.
+    const sheet=document.querySelector(".inspector"),measureSheet=()=>document.body.style.setProperty("--sheet",sheet.offsetHeight+"px");
+    new ResizeObserver(measureSheet).observe(sheet);
+    el("toggleEditor").onclick=()=>{
+      const button=el("toggleEditor"),open=button.getAttribute("aria-expanded")!=="true";
+      button.setAttribute("aria-expanded",open);
+      measureSheet();
+      if(open)rowFor(selectedKey).scrollIntoView({block:"nearest"});
     };
     el("assignOutlets").onclick=()=>openPicker();
     el("organizeBtn").onclick=()=>openPicker(true);
@@ -3715,7 +3785,7 @@ Send it with every request as the header "Authorization: Bearer <token>". Also s
     });
     el("unassignBtn").addEventListener("click",()=>assignCircuit(circuitAt(selectedKey),""));
     el("selectionInfo").addEventListener("click",e=>{
-      if (e.target.id==="focusName") {jumpTo(selectedKey);rowFor(selectedKey).querySelector(".slot-name").focus();}
+      if (e.target.closest("#focusName")) {jumpTo(selectedKey);rowFor(selectedKey).querySelector(".slot-name").focus();}
 
     });
     for (const [id,delta] of [["previousSlot",-1],["nextSlot",1]]) {

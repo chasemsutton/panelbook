@@ -95,6 +95,16 @@ class ServerTests(unittest.TestCase):
                          subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP)
         self.assertEqual(popen.call_args.kwargs["env"]["PYINSTALLER_RESET_ENVIRONMENT"], "1")
 
+    def test_page_icons_load_without_signing_in(self):
+        with urllib.request.urlopen(self.base + "/") as response:
+            page = response.read().decode()
+        for path, size, linked in (("/icon.png", 64, True), ("/apple-touch-icon.png", 180, True), ("/favicon.ico", 64, False)):
+            with urllib.request.urlopen(self.base + path) as response:
+                body = response.read()
+                self.assertEqual(response.headers["Content-Type"], "image/png")
+            self.assertEqual((body[:8], int.from_bytes(body[16:20], "big")), (b"\x89PNG\r\n\x1a\n", size))
+            self.assertEqual('href="%s"' % path[1:] in page, linked)
+
     def test_secure_host_requires_https_origin(self):
         self.server.secure_cookies = True
         browser = Client(self.base)
