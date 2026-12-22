@@ -32,6 +32,7 @@ SERVER_FILES = {
     ".env.example": ROOT / ".env.example",
     "nginx/panelbook-site.conf.example": ROOT / "nginx" / "panelbook-site.conf.example",
     "program/server.py": ROOT / "program" / "server.py",
+    "program/agent_api.py": ROOT / "program" / "agent_api.py",
     "program/panelbook.html": ROOT / "program" / "panelbook.html",
     "program/app.js": ROOT / "program" / "app.js",
     "program/styles.css": ROOT / "program" / "styles.css",

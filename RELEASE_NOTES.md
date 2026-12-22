@@ -1,3 +1,39 @@
+# Panelbook 0.6.0-beta.5
+
+**AI access**
+
+- Make an API token under **Files & account > AI access** and choose what it may do:
+  breakers and circuits, outlets / switches / lights, room plans, changing what is
+  already there, and deleting. Tokens can expire and can be revoked at any time.
+- **Copy instructions** gives an AI agent what it needs to set up a home from a panel
+  photo, a walkthrough video and a map view. The API guide is at `/api/v1`.
+- Panelbook keeps a copy of the home from before an agent starts changing it. Restore
+  it from the same screen. Everything an agent adds is marked unverified.
+
+**Rooms and whole house**
+
+- Draw a plan of each room with walls, doors, open doorways and counters, and place
+  outlets, switches and lights on it. Names are optional.
+- Put rooms together by floor. Match walls or corners and the rooms scale to fit each
+  other, including after later changes.
+- Tap an outlet or breaker on the plan to light up everything on that circuit.
+
+**Breaker map**
+
+- The Circuits page is now part of the breaker map. Tap a circuit under its breaker
+  for its details. The table is still available below the map.
+
+**Saving**
+
+- Changes made elsewhere appear within a few seconds. Edits made at the same time in
+  two places are combined instead of stopping with a save conflict.
+
+Reload open Panelbook tabs after updating.
+
+Hosted beta image: `ghcr.io/chasemsutton/panelbook:beta`. Redeploy to update.
+
+---
+
 # Panelbook 0.6.0-beta.4
 
 - The first tap on a breaker only selects it. With it selected, tap the amp number

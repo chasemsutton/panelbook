@@ -28,6 +28,10 @@ function app(runtime = {}) {
       assignCircuit, swapBreakers, undoMove, setRating, setSpaces, totals, newCircuit, commitName,
       applyBatch, groupRooms, makePoints, matchingPoints, reviewItems, finishMove,
       buildGrid, buildSlot, compareRow, halfSpace,
+      shapeWalls, reshape, moveWall, moveCorner, setWallLength, wallLength, snapSpot, snapCorner, floorOutline,
+      assertRooms, assertFloors, setRoom, pointName, numberPoint, hasWords, pointWords, kindOf, changeCircuit, fitFloor, toFloor, addMatch, joinGap, turnRooms, linkedRooms, placeRoom, settleFloor, mergeHomes, planMarkup, tokenRights,
+      homeRooms:()=>workbook.homes[0].rooms,
+      plans(rooms,floors=[]) { workbook.homes[0].rooms=rooms;workbook.homes[0].floors=floors; },
       testTapSelection(grid,onSelect) {
         selectKey=key=>{selectedKey=key;onSelect(key);};
         wireTapSelection(grid);
@@ -611,4 +615,285 @@ test("room edits leave mapping verification intact and viewer batches do nothing
   a.applyBatch(batch,"Garage");
   a.applyBatch({key:"6",circuit:p.circuits[1],chosen:batch.chosen,added:[]},"");
   assert.equal(JSON.stringify(p),before);
+});
+
+// Values made inside the app's own context compare by content only.
+const roomOf = (a,id,w,h,shape="box") => ({id,name:"Room "+id,walls:a.shapeWalls(shape,w,h),doors:[],counters:[]});
+const cornerList = room => room.walls.map(w=>[w.x1,w.y1]);
+
+test("moving a wall stretches the walls it joins and carries its door and outlets", () => {
+  const a = app(), room = roomOf(a,1,144,120);
+  room.doors.push({id:1,wall:2,at:60,width:32,flip:0},{id:2,wall:1,at:30,width:30,flip:0});
+  const onWall = {spot:{x:144,y:24}}, onTop = {spot:{x:96,y:0}}, inside = {spot:{x:60,y:60}};
+  assert.equal(a.reshape(room,[onWall,onTop,inside],()=>a.moveWall(room,room.walls[1],24,18)),true);
+  assert.deepEqual(plain(cornerList(room)),[[0,0],[168,0],[168,120],[0,120]],"a joined wall only moves across itself");
+  assert.deepEqual(plain([onWall.spot,onTop.spot,inside.spot]),[{x:168,y:24},{x:96,y:0},{x:60,y:60}]);
+  assert.deepEqual(plain(room.doors.map(d=>[d.wall,d.at])),[[2,60],[1,30]]);
+  const before = plain(room);
+  assert.equal(a.reshape(room,[],()=>a.moveWall(room,room.walls[1],-168,0)),false,"a wall cannot collapse the room");
+  assert.deepEqual(plain(room),before);
+});
+
+test("typing a wall length keeps corners square and moving a corner keeps the room closed", () => {
+  const a = app(), room = roomOf(a,1,144,120);
+  a.reshape(room,[],()=>a.setWallLength(room,room.walls[0],150));
+  assert.deepEqual(plain(cornerList(room)),[[0,0],[150,0],[150,120],[0,120]]);
+  a.reshape(room,[],()=>a.moveCorner(room,room.walls[0],1,{x:160,y:-12}));
+  assert.deepEqual(plain(cornerList(room)),[[0,-12],[160,-12],[160,120],[0,120]]);
+  const ell = roomOf(a,2,200,180,"ell");
+  assert.equal(a.floorOutline(ell).length,7);
+  assert.equal(a.floorOutline({...ell,walls:ell.walls.slice(1)}).length,0,"an open room has no floor");
+});
+
+test("outlets snap to nearby walls and wall ends snap to corners", () => {
+  const a = app(), room = roomOf(a,1,144,120);
+  assert.deepEqual(plain(a.snapSpot(room,{x:50,y:7},14)),{x:51,y:0});
+  assert.deepEqual(plain(a.snapSpot(room,{x:70,y:58},14)),{x:72,y:60});
+  assert.deepEqual(plain(a.snapCorner(room,{x:140,y:115},14)),{x:144,y:120});
+  assert.deepEqual(plain(a.snapCorner(room,{x:80,y:61},14,{x:0,y:54})),{x:78,y:54},"nearly level walls are drawn level");
+});
+
+test("room plans are validated and outlet positions leave with their room", () => {
+  const a = app(), room = roomOf(a,1,144,120);
+  assert.deepEqual(plain(a.assertRooms([{...room,junk:1}])),plain([room]));
+  assert.throws(()=>a.assertRooms([room,{...room,id:2,name:" room 1 "}]),/duplicate/);
+  assert.throws(()=>a.assertRooms([{...room,doors:[{id:1,wall:9,at:5,width:30,flip:0}]}]),/wall/);
+  assert.throws(()=>a.assertRooms([{...room,walls:[{id:1,x1:0.5,y1:0,x2:9,y2:0}]}]));
+  const p = {room:"Kitchen",spot:{x:1,y:2}};
+  a.setRoom(p,"kitchen");
+  assert.deepEqual(p,{room:"kitchen",spot:{x:1,y:2}});
+  a.setRoom(p,"Hall");
+  assert.deepEqual(p,{room:"Hall"});
+});
+
+const house = (a,sizes,turns=[]) => {
+  const rooms = sizes.map(([w,h],i)=>roomOf(a,i+1,w,h));
+  const floor = {id:1,name:"1st floor",joins:[],rooms:rooms.map((r,i)=>({room:r.id,x:i*400,y:i*37,turn:turns[i]||0}))};
+  a.configure(panel());
+  a.plans(rooms,[floor]);
+  return floor;
+};
+const near = (got,want,by=.6) => assert.ok(Math.abs(got-want)<=by,`${got} is not within ${by} of ${want}`);
+
+test("matching a wall brings two rooms together and splits the difference in size", () => {
+  const a = app(), floor = house(a,[[120,144],[160,132]]);
+  assert.equal(a.addMatch(floor,{room:1,wall:2},{room:2,wall:4}),"");
+  const fits = a.settleFloor(floor), [join] = floor.joins;
+  assert.equal(join.kind,"wall");
+  assert.ok(a.joinGap(floor,fits,join)<.1);
+  const [one,two] = [1,2].map(id=>fits.get(id));
+  near(144*one.y.scale,132*two.y.scale,.1);
+  assert.ok(one.y.scale<1&&two.y.scale>1);
+  near(one.x.scale,1,.001);near(two.x.scale,1,.001);
+  near(two.x.at-one.x.at,140);
+});
+
+test("a new room turns so the shared wall is between the two rooms", () => {
+  const a = app();
+  for(const [wall,turn] of [[1,3],[2,2],[3,1],[4,0]]){
+    const floor = house(a,[[120,144],[144,144]]);
+    assert.equal(a.addMatch(floor,{room:2,wall},{room:1,wall:2}),"");
+    const fits = a.settleFloor(floor);
+    assert.equal(floor.rooms[1].turn,turn);
+    near(fits.get(2).x.at-fits.get(1).x.at,132,1);near(fits.get(2).y.at,fits.get(1).y.at,1);
+  }
+});
+
+test("adding rooms keeps every earlier match and re-fits the whole floor", () => {
+  const a = app(), floor = house(a,[[240,120],[118,100],[128,96],[250,60]]);
+  // Two small rooms under a long one, then a hall under both of them.
+  assert.equal(a.addMatch(floor,{room:2,wall:1},{room:1,wall:3}),"");
+  assert.equal(floor.joins[0].kind,"line","walls of very different length only share a line");
+  assert.equal(a.addMatch(floor,{room:2,wall:4,end:1},{room:1,wall:3,end:1}),"");
+  assert.equal(a.addMatch(floor,{room:3,wall:4},{room:2,wall:2}),"");
+  assert.equal(a.addMatch(floor,{room:3,wall:2,end:0},{room:1,wall:3,end:0}),"");
+  let fits = a.settleFloor(floor);
+  for(const join of floor.joins)assert.ok(a.joinGap(floor,fits,join)<.6,join.kind);
+  near(118*fits.get(2).x.scale+128*fits.get(3).x.scale,240*fits.get(1).x.scale,1);
+  assert.equal(a.addMatch(floor,{room:4,wall:1,end:0},{room:2,wall:3,end:1}),"");
+  assert.equal(a.addMatch(floor,{room:4,wall:1,end:1},{room:3,wall:3,end:0}),"");
+  fits = a.settleFloor(floor);
+  for(const join of floor.joins)assert.ok(a.joinGap(floor,fits,join)<.6,join.kind);
+  const scales = [...fits.values()].flatMap(f=>[f.x.scale,f.y.scale]);
+  assert.ok(scales.every(k=>k>.9&&k<1.1),scales.join());
+  near(250*fits.get(4).x.scale,240*fits.get(1).x.scale,1);
+  const settled = plain(floor.rooms);
+  a.settleFloor(floor);
+  assert.deepEqual(plain(floor.rooms),settled,"settling again changes nothing");
+});
+
+test("linked rooms move and turn together, and only slide along a shared line", () => {
+  const a = app(), floor = house(a,[[300,120],[100,100],[90,90]]);
+  a.addMatch(floor,{room:2,wall:1},{room:1,wall:3});
+  a.settleFloor(floor);
+  assert.deepEqual([...a.linkedRooms(floor,2,"x")],[2]);
+  assert.deepEqual([...a.linkedRooms(floor,2,"y")].sort(),[1,2]);
+  assert.equal(floor.joins.length,1);
+  a.turnRooms(floor,2,1);
+  assert.deepEqual(plain(floor.rooms.map(r=>r.turn)),[1,1,0]);
+  const fits = a.settleFloor(floor);
+  assert.ok(a.joinGap(floor,fits,floor.joins[0])<.6);
+  assert.match(a.addMatch(floor,{room:2,wall:2},{room:1,wall:1}),/different directions/);
+});
+
+test("placed rooms scale their doors, counters and outlets with the walls", () => {
+  const a = app(), plan = roomOf(a,1,100,100);
+  plan.doors.push({id:1,wall:1,at:50,width:48,flip:0});plan.counters.push({id:1,x:0,y:0,w:50,h:20});
+  const room = a.placeRoom(plan,{turn:1,x:{at:0,mid:-50,scale:1},y:{at:0,mid:50,scale:.9}});
+  assert.deepEqual(plain(room.walls[0]),{id:1,x1:50,y1:-45,x2:50,y2:45});
+  near(room.doors[0].width,43.2,.01);
+  assert.equal(room.doors[0].pair,true,"a double door stays double when scaled");
+  assert.deepEqual(plain(room.counters[0]),{id:1,x:30,y:-45,w:20,h:45});
+});
+
+test("floors drop rooms and matches that no longer exist", () => {
+  const a = app(), rooms = [roomOf(a,1,100,100),roomOf(a,2,100,100)];
+  const join = {id:1,kind:"wall",a:1,aw:2,ae:0,b:2,bw:4,be:0}, place = {room:1,x:0,y:0,turn:0};
+  const floor = {id:1,name:"1st floor",rooms:[place,{...place,room:2}],joins:[join]};
+  assert.deepEqual(plain(a.assertFloors([floor],rooms)),[floor]);
+  rooms[1].walls.pop();
+  assert.deepEqual(plain(a.assertFloors([floor],rooms)),[{...floor,joins:[]}]);
+  assert.deepEqual(plain(a.assertFloors([floor],rooms.slice(0,1))),[{...floor,rooms:[place],joins:[]}]);
+  assert.throws(()=>a.assertFloors([{...floor,rooms:[{...place,turn:4}]}],rooms));
+  assert.throws(()=>a.assertFloors([floor,floor],rooms));
+});
+
+test("circuit details edited from the breaker map follow the table's rules", () => {
+  const a = app(), p = panel();
+  a.configure(p);a.stubRendering();
+  const c = p.circuits[0], key = c.assignment;
+  assert.ok(key);
+  assert.equal(a.changeCircuit(c,"name","Kitchen"),true);
+  assert.equal(a.changeCircuit(c,"id",99),false);
+  assert.equal(a.changeCircuit(c,"voltage",c.voltage===120?"240":"120"),true);
+  assert.equal(c.assignment,"","a voltage that does not fit the breaker unassigns it");
+  assert.equal(c.name,"Kitchen");
+});
+
+test("outlets without a name go by room, type and number and can be searched for", () => {
+  const a = app(), p = panel();
+  a.configure(p);
+  const add = extra => {const point = {id:p.nextPointId++,circuitId:null,name:"",location:"",...extra};p.points.push(point);a.numberPoint(point);return point;};
+  const [first,second,sw] = [add({room:"Kitchen",kind:"outlet"}),add({room:"kitchen",kind:"outlet"}),add({room:"Kitchen",kind:"switch"})];
+  assert.equal(a.pointName(first),"Kitchen outlet 1");
+  assert.equal(a.pointName(second),"kitchen outlet 2");
+  assert.equal(a.pointName(sw),"Kitchen switch 1");
+  assert.equal(a.pointName(sw,true),"Switch 1");
+  p.points.splice(p.points.indexOf(first),1);
+  assert.equal(add({room:"Kitchen"}).number,3,"numbers in use are never given out twice");
+  assert.equal(a.pointName(second,true),"Outlet 2","deleting one leaves the others alone");
+  assert.ok(a.hasWords(a.pointWords(second),"kitchen outlet"));
+  assert.ok(a.hasWords(a.pointWords(second),"outlet 2 kitchen"));
+  assert.ok(a.hasWords(a.pointWords({id:9,name:"Counter left",room:"Kitchen"}),"kitchen outlet"),"named outlets are found by type too");
+  assert.ok(!a.hasWords(a.pointWords(sw),"kitchen outlet"));
+  a.setRoom(second,"Bath");
+  assert.equal(a.pointName(second),"Bath outlet 1","a moved outlet is numbered in its new room");
+  second.name = "Vanity";a.numberPoint(second);
+  assert.equal(second.number,undefined);
+  assert.equal(a.pointName(second),"Vanity");
+  assert.equal(a.pointName({id:12,name:"",room:"Hall"}),"Hall outlet #12","older unnamed records still get a usable name");
+  assert.deepEqual(["Entry switch","Ceiling light","Fridge"].map(name=>a.kindOf({name})),["switch","light","outlet"]);
+  const clean = a.assertPanel(plain(p));
+  assert.equal(clean.points.find(o=>o.id===sw.id).kind,"switch");
+  assert.equal(clean.points.find(o=>o.id===sw.id).number,1);
+  assert.throws(()=>a.assertPanel({...plain(p),points:[{...plain(sw),kind:"oven"}]}),/type/);
+});
+
+test("counters stay against the wall they were drawn on, with the outlets on them", () => {
+  const a = app(), room = roomOf(a,1,144,120);
+  room.counters.push({id:1,x:0,y:0,w:60,h:25},{id:2,x:119,y:40,w:25,h:50},{id:3,x:0,y:95,w:144,h:25},{id:4,x:50,y:50,w:36,h:24});
+  const onRight = {spot:{x:130,y:60}}, island = {spot:{x:60,y:60}};
+  assert.equal(a.reshape(room,[onRight,island],()=>a.moveWall(room,room.walls[1],24,0)),true);
+  assert.deepEqual(plain(room.counters.map(c=>[c.x,c.y,c.w,c.h])),[[0,0,60,25],[143,40,25,50],[0,95,168,25],[50,50,36,24]]);
+  assert.deepEqual(plain([onRight.spot,island.spot]),[{x:154,y:60},{x:60,y:60}]);
+  a.reshape(room,[onRight],()=>a.moveWall(room,room.walls[0],0,-12));
+  assert.deepEqual(plain(room.counters.map(c=>c.y)),[-12,40,95,50]);
+});
+
+test("changing a joined room later re-fits the floor around it", () => {
+  const a = app(), floor = house(a,[[120,144],[160,144],[120,100]]), [first] = a.homeRooms();
+  a.addMatch(floor,{room:2,wall:4},{room:1,wall:2});a.addMatch(floor,{room:3,wall:1},{room:1,wall:3});
+  a.settleFloor(floor);
+  a.reshape(first,[],()=>a.moveWall(first,first.walls[1],24,0));
+  a.reshape(first,[],()=>a.moveWall(first,first.walls[2],0,18));
+  const fits = a.settleFloor(floor);
+  for(const join of floor.joins)assert.ok(a.joinGap(floor,fits,join)<.6);
+  near(fits.get(1).x.scale*144,fits.get(3).x.scale*120,.2);
+  near(fits.get(1).y.scale*162,fits.get(2).y.scale*144,.2);
+  near(fits.get(2).x.at-fits.get(1).x.at,(fits.get(1).x.scale*144+160)/2,1);
+});
+
+test("edits made here are combined with an agent's newer ones", () => {
+  const a = app();
+  const circuit = (id, name, assignment) => ({ id, name, assignment, amps: null, gauge: "" });
+  const base = { name: "Home", floors: [], rooms: [], panels: [{ id: 1, name: "Main", types: {}, ratings: { 5: 20 }, nextPointId: 2, nextCircuitId: 2,
+    points: [{ id: 1, name: "Counter", circuitId: 1 }], circuits: [{ ...circuit(1, "Kitchen", "5"), amps: 20 }] }] };
+  const merge = (mine, theirs) => plain(a.mergeHomes(structuredClone(base), structuredClone(mine), structuredClone(theirs)));
+  const mine = structuredClone(base), theirs = structuredClone(base), [ours, agents] = [mine.panels[0], theirs.panels[0]];
+  ours.circuits[0].name = "Kitchen counter";
+  ours.circuits.push(circuit(2, "Sump pump", "7"));
+  ours.points.push({ id: 2, name: "Pump", circuitId: 2, protection: { deviceKind: "point", devicePointId: 2 } });
+  Object.assign(ours, { nextPointId: 3, nextCircuitId: 3 });
+  agents.ratings[9] = 15;
+  agents.circuits.push({ ...circuit(2, "Doorbell", "9"), amps: 15 });
+  agents.points.push({ id: 2, name: "Chime", circuitId: 2 }, { id: 3, name: "Button", circuitId: null });
+  Object.assign(agents, { nextPointId: 4, nextCircuitId: 3 });
+  theirs.rooms.push({ id: 1, name: "Kitchen", walls: [], doors: [], counters: [] });
+  const [panel] = merge(mine, theirs).panels;
+  assert.deepEqual(panel.ratings, { 5: 20, 9: 15 });
+  assert.deepEqual(panel.circuits.map(c => [c.id, c.name, c.assignment, c.amps]), [[1, "Kitchen counter", "5", 20], [2, "Doorbell", "9", 15], [3, "Sump pump", "7", null]]);
+  // The number of a new record may change, but its links follow.
+  assert.deepEqual(panel.points.map(p => [p.id, p.name, p.circuitId]), [[1, "Counter", 1], [2, "Chime", 2], [3, "Button", null], [4, "Pump", 3]]);
+  assert.equal(panel.points[3].protection.devicePointId, 4);
+  assert.deepEqual([panel.nextPointId, panel.nextCircuitId], [5, 4]);
+  assert.deepEqual(merge(base, theirs), theirs);
+  assert.deepEqual(merge(mine, base), mine);
+  // Both on one breaker: the one from here keeps it, and the other is not lost.
+  Object.assign(agents.circuits[1], { assignment: "7", amps: null });
+  assert.deepEqual(merge(mine, theirs).panels[0].circuits.map(c => c.assignment), ["5", "", "7"]);
+  // Removed on one side stays removed, unless the other side changed it.
+  const gone = structuredClone(base);
+  gone.panels[0].points = [];
+  assert.deepEqual(merge(gone, theirs).panels[0].points.map(p => p.name), ["Chime", "Button"]);
+  const renamed = structuredClone(base);
+  renamed.panels[0].points[0].name = "Island";
+  assert.deepEqual(merge(renamed, gone).panels[0].points.map(p => p.name), ["Island"]);
+});
+
+test("rooms added on both sides keep their own walls, doors and matches", () => {
+  const a = app(), box = (id, name) => ({ id, name, walls: a.shapeWalls("box", 120, 96), doors: [], counters: [] });
+  const base = { name: "Home", panels: [], rooms: [box(1, "Hall")], floors: [{ id: 1, name: "1st floor", rooms: [{ room: 1, x: 0, y: 0, turn: 0 }], joins: [] }] };
+  const mine = structuredClone(base), theirs = structuredClone(base);
+  for (const [home, name] of [[mine, "Den"], [theirs, "Bath"]]) {
+    home.rooms.push(box(2, name));
+    home.rooms[0].walls.push({ id: 5, x1: 60, y1: 0, x2: 60, y2: name.length * 10 });
+    home.rooms[0].doors.push({ id: 1, wall: 5, at: 15, width: 20, flip: 0 });
+    home.floors[0].rooms.push({ room: 2, x: name.length * 50, y: 0, turn: 0 });
+    home.floors[0].joins.push({ id: 1, kind: "line", a: 1, aw: 5, ae: 0, b: 2, bw: 4, be: 0 });
+  }
+  const merged = plain(a.mergeHomes(base, mine, theirs)), [floor] = merged.floors;
+  assert.deepEqual(merged.rooms.map(r => [r.id, r.name]), [[1, "Hall"], [2, "Bath"], [3, "Den"]]);
+  assert.deepEqual(merged.rooms[0].doors.map(d => [d.id, d.wall]), [[1, 5], [2, 6]]);
+  assert.deepEqual(floor.rooms.map(r => r.room), [1, 2, 3]);
+  assert.deepEqual(floor.joins.map(j => [j.id, j.a, j.aw, j.b]), [[1, 1, 5, 2], [2, 1, 6, 3]]);
+  assert.deepEqual(plain(a.assertFloors(merged.floors, merged.rooms)), merged.floors);
+});
+
+test("an opening is drawn as a gap without a door", () => {
+  const a = app();
+  const room = { id: 1, name: "Hall", walls: a.shapeWalls("box", 120, 96), doors: [{ id: 1, wall: 1, at: 60, width: 72, flip: 0, open: true }, { id: 2, wall: 2, at: 48, width: 30, flip: 0 }], counters: [] };
+  assert.deepEqual(plain(a.assertRooms([room])[0].doors), room.doors);
+  const drawn = a.planMarkup(room, [], { scale: 1 });
+  assert.equal(drawn.match(/class="gap"/g).length, 2);
+  assert.equal(drawn.match(/A30 30/g).length, 1);
+  assert.doesNotMatch(drawn, /A36 36/);
+  assert.equal(a.assertRooms([{ ...room, doors: [{ ...room.doors[1], open: "yes" }] }])[0].doors[0].open, undefined);
+});
+
+test("token rights read as a sentence", () => {
+  const a = app();
+  assert.equal(a.tokenRights([]), "Read only");
+  assert.equal(a.tokenRights(["change", "delete"]), "Read only");
+  assert.equal(a.tokenRights(["panels"]), "Add breakers");
+  assert.equal(a.tokenRights(["panels", "devices", "rooms", "change", "delete"]), "Add, change and delete breakers, outlets, room plans");
 });

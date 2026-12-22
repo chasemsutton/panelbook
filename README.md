@@ -50,7 +50,7 @@ If you cannot open the old app, open its original `panelbook.html` at the same p
 
 ## Accounts and sharing
 
-The first login is the super admin. In **Admin settings**, they can assign or remove ordinary admins. Admins can create and delete standard users, reset their passwords, and make one-time or unlimited-use setup codes. New users can choose **Create account** on the sign-in page and set their own password without a code by default. The super admin can turn on **Require a setup code for new accounts** in **Admin settings**. One-time codes are consumed after successful registration; unlimited-use codes work until revoked. Local-only workspaces can use these features after choosing **Create login**. Use **Share home** to give a user editor or viewer access. Users can change their passwords with **Password**. Search circuits or outlets / switches above each table; choose **All fields** or a specific column, then choose this panel, its full panel tree, or every panel in the selected home. Searches ignore capitalization and whitespace. Open a matching panel to edit its records. A home's owner can delete it with **Delete home**, and a user it is shared with can choose **Leave home**. An editor can change a shared home's panels; a viewer can read, print, and export them. The owner controls sharing. Each account also starts with its own home. Changes from a different browser can cause a save conflict; export your edits and reload before continuing.
+The first login is the super admin. In **Admin settings**, they can assign or remove ordinary admins. Admins can create and delete standard users, reset their passwords, and make one-time or unlimited-use setup codes. New users can choose **Create account** on the sign-in page and set their own password without a code by default. The super admin can turn on **Require a setup code for new accounts** in **Admin settings**. One-time codes are consumed after successful registration; unlimited-use codes work until revoked. Local-only workspaces can use these features after choosing **Create login**. Use **Share home** to give a user editor or viewer access. Users can change their passwords with **Password**. Search circuits or outlets / switches above each table; choose **All fields** or a specific column, then choose this panel, its full panel tree, or every panel in the selected home. Searches ignore capitalization and whitespace. Open a matching panel to edit its records. A home's owner can delete it with **Delete home**, and a user it is shared with can choose **Leave home**. An editor can change a shared home's panels; a viewer can read, print, and export them. The owner controls sharing. Each account also starts with its own home. Changes made in another browser appear by themselves within a few seconds. If two people edit at once, both sets of changes are kept; where they changed the same detail, the last one saved wins.
 
 If the administrator forgets their password, open a Command Prompt in the `program` folder and run `PanelbookServer.exe --reset-password USERNAME`, then enter a new password. For the hosted server, see [Reset a forgotten password](README-HOSTING.md#reset-a-forgotten-password).
 
@@ -62,11 +62,40 @@ The app has account passwords, session cookies, roles, and CSRF protection. HTTP
 
 ## Mapping rooms and outlets in the updated source version
 
-- In **Outlets → Rooms**, use **Add outlets** to enter several names, one per line. They share the room, location notes and optional circuit. Use **Set rooms in bulk** to organize older records under **No room**. Existing location notes stay separate.
+- The **Rooms** tab has a card for each room. **Add room** starts a plan from a rectangle, an L-shape or your own walls. A rough size is fine.
+- In a room, **Edit plan** has five tools. **Select** moves things and shows their exact size: drag a wall to move it, drag an end to stretch it, or type a length. **Wall**, **Door** and **Counter** draw. Select a door and choose **No door** for an open doorway. **Outlet** places outlets the room already has, or adds new outlets, switches and lights wherever you tap. When a wall moves, its doors, outlets and the counters against it move too. Undo works until you close the room.
+- Names are optional. An outlet without one goes by its room, type and number, such as “Kitchen outlet 3”, and you can search for that.
+- On a finished plan, tap an outlet to highlight the others on its breaker.
+- **Add outlets** still takes several names at once, one per line. **Set rooms** organizes older records under **No room yet**.
 - Select a breaker and choose **Assign outlets**. Tap individual outlets or select all visible matches in a room. Search and filters keep your selections. You can add outlets here too. For a vacant breaker, enter a new circuit name or assign an existing circuit on the map first.
 - **Apply** saves the selection together. If outlets are moving from other circuits, **Review** shows their current assignments first. Deselecting an existing link keeps the outlet in the directory. Cancel discards the entire selection, including new entries. Undo remains available until another change or panel switch.
-- **Find in home** (Ctrl+K or Command+K) jumps from a room, circuit or outlet to its breaker. The review count opens a list of missing information, wire warnings and mappings that need rechecking. Use **Table** in either directory for detailed editing and search across panels.
-- Rooms are names on individual outlets. Room suggestions come from the current home. The assignment picker shows the current panel because outlet numbers and circuits belong to one panel. Run the updated server and interface together so room names and spare breaker ratings persist.
+- **Find in home** (Ctrl+K or Command+K) jumps from a room, circuit or outlet to its breaker. The review count opens a list of missing information, wire warnings and mappings that need rechecking. Every word has to match, in any order, so “kitchen outlet” finds all the outlets in the kitchen. Use **Table** on the Rooms page, or **Edit circuits as a table** under the breaker map, for detailed editing and search across panels.
+- Outlets belong to a room by its name, and plans belong to the home. The assignment picker shows the current panel because outlet numbers and circuits belong to one panel. Run the updated server and interface together so plans, room names and spare breaker ratings persist.
+
+### Whole house
+
+- **Whole house**, at the top of the Rooms page, puts drawn rooms together by floor. Choose **Arrange**, then tap a room to add it.
+- With **Match walls**, tap a wall or corner in one room, then the same one in another. An unattached room turns if needed, moves into place, and both rooms scale so the wall lines up. Every later match re-fits all the connected rooms on that floor.
+- Walls of similar length match as a **Whole wall**. Walls of very different length only share a line, so the room can still slide along it until you match a corner. You can switch a match between the two.
+- You can change a room at any time. Rooms joined to it stay joined and re-fit around the change. Deleting a shared wall removes that match.
+- Room plans keep the sizes you entered. If a room has to stretch more than 8% to fit, or a match can’t meet, the room says so and you can check its measurements.
+- Outside Arrange, tap an outlet or breaker to light up everything on that circuit. A dot marks other floors it reaches. Pinch or scroll to zoom, drag to pan, and tap a room to open it.
+
+## Setting up with an AI agent
+
+An AI agent can fill in the panel, outlets and room plans for you, working from a photo of the panel, a video walkthrough and a map view of the house.
+
+1. Open **Files & account → AI access**. Name the token, choose what it may do, and choose **Make token**.
+2. Choose **Copy instructions** and paste them into your agent, along with your photos, video and map view. The token is only shown once.
+3. Keep Panelbook open if you like. The agent's changes appear within a few seconds.
+
+- A token can always read the home you pick. You choose whether it may edit **breakers and circuits**, **outlets, switches and lights**, and **room plans and floors**. With **Change what is already there** off, it can only add things and fill in blanks. **Delete things** is off unless you turn it on.
+- A token never has more access than you do, stops working on the date you choose, and can be revoked at any time. It can't confirm a circuit, share a home or open your account. Changing your password removes your tokens.
+- Panelbook keeps a copy of the home from before an agent starts changing it. **Restore** in the same screen goes back to it.
+- The agent has to be able to reach your Panelbook address. An agent that runs on a computer in your home can use the same address you do. A cloud agent can't reach a home-only address, and a local-only workspace only answers on its own computer.
+- Everything an agent adds is marked unverified. Treat it as a draft, and check a breaker yourself before relying on it.
+
+The API guide is served at `/api/v1` on your Panelbook address and needs no login. In short, `GET /api/v1/homes/{id}` reads a home, `POST /api/v1/homes/{id}/apply` adds or updates everything in one JSON document (add `?dry_run=1` to only check it), and `GET /api/v1/homes/{id}/image?floor=…` returns a picture of the plan so the agent can check its own work. Send the token as `Authorization: Bearer …`.
 
 ## Working with panels
 
@@ -76,7 +105,7 @@ Select the home or panel name to manage homes, add a main panel, or link a subpa
 - Choose **Full panel** (the expand icon on narrower screens) to compare positions without editing. Select any circuit to see its details below the map. **Open breaker** takes you to that position in the editor.
 - With a breaker selected, tap its circuit name, type, and press Enter to create it or choose an existing circuit from the suggestions. Use the arrow keys and Enter to select a suggestion, or Escape to cancel. On an occupied breaker choose **Rename** to preserve the circuit and its links. **Unassign** keeps the circuit available for later.
 - Hold a grip or breaker handle for a moment (0.4 seconds), then drag. A green outline shows when it is ready to move; quick taps and swipes do not move anything. In **Circuits** mode, moving or swapping assignments leaves the breakers in place. Review any rating changes and wire warnings before confirming. In **Breakers** mode, ratings and circuits move with the hardware. A two-space breaker exchanges both positions with the destination. Use **Move / swap** for the same actions without dragging. The undo arrow reverses the last move until the next edit or panel change.
-- Set wire gauge on the selected circuit. Open **Circuit details** for connected outlets, protection records, upstream feeders, and supplied subpanels. The **Circuits** tab lets you edit records and jump directly to their breakers. Use **Outlets** to document numbered outlets and switches.
+- Set wire gauge on the selected circuit. Tap the circuit under its breaker for **Circuit details**: name, breaker, amps, wire gauge, voltage and printed label, along with connected outlets, protection records, upstream feeders and supplied subpanels. Circuits that are not on a breaker are listed above the map.
 - Existing version 4 records migrate assigned ratings to the corresponding breakers. An unassigned circuit's prior rating is retained for comparison when it is assigned. Use the updated client and server together to preserve ratings on vacant breakers.
 
 In the detail view, record **Protection & reset locations** with GFCI, AFCI, or combined protection, the protective device, and its reset location. Outlets / switches use the circuit record by default. Expand **Record protection for this point** to document a separate protective device, or choose **Use circuit record** to remove that override. All separately recorded reset locations also appear near the top of the circuit detail view. These fields are searchable in the circuit and outlet / switch tables.

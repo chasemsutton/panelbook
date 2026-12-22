@@ -1,0 +1,387 @@
+import copy
+import hashlib
+import json
+import re
+import struct
+import tempfile
+import threading
+import time
+import unittest
+import urllib.error
+import urllib.request
+import zlib
+from pathlib import Path
+
+from program import agent_api
+from program.agent_api import AgentError, Book, Update, length
+from program.server import PanelbookServer, database, initial_panel, initialize_database, validate_home
+
+ALL = agent_api.PERMISSIONS
+ADD_ONLY = ("panels", "devices", "rooms")
+EXAMPLE = json.loads(re.search(r"```json\n(.*?)```", agent_api.GUIDE, re.S)[1])
+
+
+def empty_home():
+    return Book(validate_home({"name": "Home", "panels": [initial_panel(77)]})).home
+
+
+def apply(home, document, can=ALL):
+    """Apply a document the way the server does, and check the result is a valid home."""
+    before = copy.deepcopy(home)
+    update = Update(home, can)
+    result = validate_home(update.run(copy.deepcopy(document)))
+    assert home == before, "the stored home must not be touched"
+    return result, update.result()
+
+
+def refusal(home, document, can=ALL):
+    try:
+        Update(home, can).run(copy.deepcopy(document))
+    except AgentError as error:
+        return error
+    raise AssertionError("This should have been refused.")
+
+
+class DocumentTests(unittest.TestCase):
+    def test_guide_example_works_and_is_safe_to_repeat(self):
+        home, result = apply(empty_home(), EXAMPLE)
+        self.assertEqual(result["warnings"], [])
+        self.assertEqual(result["review"]["problems"], [])
+        self.assertEqual([p["name"] for p in home["panels"]], ["Main panel", "Garage panel"])
+        again, repeat = apply(home, EXAMPLE)
+        self.assertEqual(again, home)
+        self.assertEqual({key for counts in repeat["summary"].values() for key in counts}, {"unchanged"})
+        # What GET returns can be sent straight back, even by a token that may only add.
+        described = json.loads(json.dumps(Book(home).describe()))
+        self.assertEqual(apply(home, described, ADD_ONLY)[0], home)
+        self.assertEqual(apply(home, described, ())[0], home)
+
+    def test_lengths_accept_common_ways_of_writing_them(self):
+        for value, inches in ((150, 150), (12.4, 12), ("150", 150), ("12'", 144), ("12' 6\"", 150), ("12′ 6″", 150), ("12'6", 150), ("12 ft 6 in", 150),
+                              ("12.5 feet", 150), ("6 1/2\"", 7), ("3.81 m", 150), ("381cm", 150), ("-2'", -24)):
+            self.assertEqual(length(value, "x"), inches, value)
+        for value in (None, True, "", "wide", "12 parsecs", [], {}, float("nan"), "5 1/0"):
+            with self.assertRaises(agent_api.Problem):
+                length(value, "x")
+
+    def test_every_mistake_is_listed_with_its_place(self):
+        error = refusal(empty_home(), {
+            "panels": [{"name": "Main panel", "breakers": [{"position": "5/8"}, {"position": "30"}, {"position": "1", "ampss": 20}, {"position": "3", "amps": "lots"}]}],
+            "rooms": [{"name": "Den", "width": 14, "depth": 12}, {"name": "Hall", "width": 120, "depth": 40, "doors": [{"wall": "up", "at": 10}]},
+                      {"name": "Nook", "outline": [[10, 0], [90, 0], [90, 80]]}],
+            "devices": [{"room": "Hall", "kind": "outlet"}, {"name": "Lamp", "room": "Attic", "wall": "north", "at": 5}, {"name": "Fan", "breaker": "9"}]})
+        self.assertEqual(error.status, 400)
+        found = {problem["at"]: problem["message"] for problem in error.problems}
+        self.assertIn("5/7", found["panels[0].breakers[0].position"])
+        self.assertIn("24 spaces", found["panels[0].breakers[1].position"])
+        self.assertIn("Did you mean amps?", found["panels[0].breakers[2].ampss"])
+        self.assertIn("panels[0].breakers[3].amps", found)
+        self.assertIn("write \"14'\"", found["rooms[0]"])
+        self.assertIn("north, east, south, west", found["rooms[1].doors[0].wall"])
+        self.assertIn("subtract", found["rooms[2].outline"])
+        self.assertIn("told apart", found["devices[0]"])
+        self.assertIn("no plan", found["devices[1]"])
+        self.assertIn("has no circuit", found["devices[2].breaker"])
+        self.assertEqual(refusal(empty_home(), {}).status, 400)
+        self.assertEqual(refusal(empty_home(), {"room": []}).status, 400)
+
+    def test_breaker_positions_decide_type_and_voltage(self):
+        home, _ = apply(empty_home(), {"panels": [{"name": "Main panel", "breakers": [
+            {"position": 1, "amps": "20A", "circuit": "Fridge"}, {"position": "4-2", "amps": 30, "circuit": "Dryer", "wire": "10/2"},
+            {"position": "3A", "amps": 15, "circuit": "Hall"}, {"position": "3b", "amps": 15},
+            {"position": "5a", "circuit": "Den"}, {"position": "5b/7a", "amps": 40, "circuit": "Range"}, {"position": "7b", "circuit": ""}]}]})
+        panel = home["panels"][0]
+        self.assertEqual(panel["types"], {"2": "double", "3": "tandem", "5": "quad"})
+        self.assertEqual(panel["ratings"], {"1": 20, "2/4": 30, "3a": 15, "3b": 15, "5b/7a": 40})
+        self.assertEqual({c["assignment"]: (c["name"], c["voltage"], c["gauge"]) for c in panel["circuits"]},
+                         {"1": ("Fridge", 120, ""), "2/4": ("Dryer", 240, "10"), "3a": ("Hall", 120, ""), "5a": ("Den", 120, ""), "5b/7a": ("Range", 240, ""), "7b": ("", 120, "")})
+        self.assertTrue(all(c["verification"]["status"] == "unverified" for c in panel["circuits"]))
+        # Reading one half of a four-circuit breaker again leaves it as it is.
+        again, _ = apply(home, {"panels": [{"breakers": [{"position": "5a", "amps": 20}, {"position": "7b", "circuit": ""}]}]})
+        self.assertEqual(again["panels"][0]["types"], panel["types"])
+
+    def test_correcting_labels_keeps_devices_with_their_circuit(self):
+        home, _ = apply(empty_home(), {"panels": [{"name": "Main panel", "breakers": [{"position": "1", "amps": 20, "circuit": "Dishwasher"}, {"position": "3", "amps": 15, "circuit": "Lights"},
+                                                                                     {"position": "5", "amps": 15, "circuit": "Bedrom"}]}],
+                                       "devices": [{"name": "Dishwasher", "breaker": "1"}, {"name": "Lamp", "breaker": "3"}, {"name": "Bed left", "breaker": "5"}]})
+        home["panels"][0]["points"][0]["verification"] = {"status": "confirmed", "verifiedAt": "2026-12-01T12:00:00.000Z", "verifiedBy": "me"}
+
+        def fed(home):
+            panel = home["panels"][0]
+            return {p["name"]: next((c["assignment"] for c in panel["circuits"] if c["id"] == p["circuitId"]), None) for p in panel["points"]}
+        swapped, _ = apply(home, {"panels": [{"breakers": [{"position": "1", "circuit": "Lights"}, {"position": "3", "circuit": "Dishwasher"}, {"position": "5", "circuit": "Bedroom"}]}]})
+        self.assertEqual(fed(swapped), {"Dishwasher": "3", "Lamp": "1", "Bed left": "5"})
+        self.assertEqual(swapped["panels"][0]["points"][0]["verification"]["status"], "needs-recheck")
+        self.assertEqual(len(swapped["panels"][0]["circuits"]), 3)
+        # A tandem takes the space. The circuit that was there is kept, without a breaker.
+        split, result = apply(home, {"panels": [{"breakers": [{"position": "1a", "circuit": "Hall"}, {"position": "1b", "circuit": "Bath"}]}]})
+        self.assertEqual(fed(split)["Dishwasher"], "")
+        self.assertTrue(any("Dishwasher" in item["message"] for item in result["warnings"]))
+        cleared, _ = apply(home, {"panels": [{"breakers": [{"position": "3", "amps": None, "circuit": None}]}]})
+        self.assertEqual(fed(cleared)["Lamp"], "")
+        self.assertNotIn("3", cleared["panels"][0]["ratings"])
+
+    def test_subpanels_and_devices_on_two_panels(self):
+        home, _ = apply(empty_home(), {"panels": [
+            {"name": "Shed", "spaces": 12, "fed_by": "2/4", "breakers": [{"position": "1", "amps": 15, "circuit": "Shed lights"}]},
+            {"name": "Main panel", "spaces": 40, "breakers": [{"position": "2/4", "amps": 60}, {"position": "1", "amps": 20, "circuit": "Porch"}]}]})
+        main, shed = home["panels"]
+        self.assertEqual((shed["kind"], shed["parentPanelId"], main["name"], main["spaces"]), ("sub", main["id"], "Main panel", 40))
+        self.assertEqual(next(c["name"] for c in main["circuits"] if c["id"] == shed["parentCircuitId"]), "Shed")
+        self.assertIn("panel", refusal(home, {"devices": [{"name": "Bulb", "breaker": "1"}]}).problems[0]["at"])
+        home, _ = apply(home, {"devices": [{"name": "Bulb", "panel": "Main panel", "breaker": "1", "protection": "gfci"}]})
+        moved, result = apply(home, {"devices": [{"name": "Bulb", "panel": "Shed", "breaker": "1"}]})
+        self.assertEqual([len(p["points"]) for p in moved["panels"]], [0, 1])
+        self.assertEqual(moved["panels"][1]["points"][0]["protection"]["devicePointId"], moved["panels"][1]["points"][0]["id"])
+        self.assertEqual(result["devices"][0]["id"], "%d-1" % shed["id"])
+        self.assertIn("feeds another", refusal(moved, {"delete": {"panels": ["Main panel"]}}).problems[0]["message"])
+
+    def test_rooms_join_and_repeat_without_drifting(self):
+        rooms = [{"name": "Kitchen", "floor": "1st floor", "x": 0, "y": 0, "width": "14'", "depth": "12'", "doors": [{"wall": "east", "at": 100, "hinge": "south"}]},
+                 {"name": "Dining", "floor": "1st floor", "x": 173, "y": 2, "width": 130, "depth": 140},
+                 {"name": "Living", "floor": "1st floor", "x": 1, "y": 149, "width": 300, "depth": 200},
+                 {"name": "Bath", "floor": "2nd floor", "x": 0, "y": 0, "width": 60, "depth": 96}]
+        home, result = apply(empty_home(), {"rooms": rooms})
+        self.assertEqual(result["review"]["problems"], [])
+        first, second = home["floors"]
+        self.assertEqual((first["name"], second["name"], len(second["joins"])), ("1st floor", "2nd floor", 0))
+        self.assertEqual(sorted(j["kind"] for j in first["joins"]), ["line", "line", "wall"])
+        self.assertEqual(apply(home, {"rooms": rooms})[0], home)
+        book = Book(home)
+        fits = book.fits(first)
+        self.assertLess(max(agent_api.join_gap(first, join, book.plans(), fits) for join in first["joins"]), 1)
+        self.assertEqual(home["rooms"][0]["doors"], [{"id": 1, "wall": 2, "at": 100, "width": 32, "flip": 1}])
+        # A room placed somewhere else lets go of the walls it shared.
+        apart, _ = apply(home, {"rooms": [{"name": "Living", "x": 1, "y": 400}]})
+        self.assertEqual(len(apart["floors"][0]["joins"]), 1)
+        overlap = apply(home, {"rooms": [{"name": "Dining", "x": 60, "y": 0}]})[1]
+        self.assertTrue(any("overlap" in problem for problem in overlap["review"]["problems"]))
+
+    def test_new_room_size_carries_what_is_in_it(self):
+        home, _ = apply(empty_home(), {"rooms": [{"name": "Kitchen", "width": 120, "depth": 120, "doors": [{"wall": "south", "at": 60, "width": 30}], "counters": [{"x": 0, "y": 0, "width": 60, "depth": 25}]}],
+                                       "devices": [{"room": "Kitchen", "kind": "outlet", "wall": "east", "at": 60}]})
+        wider, result = apply(home, {"rooms": [{"name": "Kitchen", "width": 240}]})
+        room = wider["rooms"][0]
+        self.assertEqual(wider["panels"][0]["points"][0]["spot"], {"x": 240, "y": 60})
+        self.assertEqual((room["doors"][0]["at"], room["counters"][0]["w"], [w["id"] for w in room["walls"]]), (120, 120, [1, 2, 3, 4]))
+        self.assertTrue(result["warnings"])
+        ell, result = apply(home, {"rooms": [{"name": "Kitchen", "outline": [[0, 0], [200, 0], [200, 60], [120, 60], [120, 120], [0, 120]]}]})
+        self.assertEqual(len(ell["rooms"][0]["walls"]), 6)
+        self.assertEqual(ell["rooms"][0]["doors"], [])
+        self.assertTrue(any("doors" in item["message"] for item in result["warnings"]))
+        self.assertIn("2 walls on that side", refusal(ell, {"devices": [{"room": "Kitchen", "kind": "outlet", "wall": "south", "at": 10}]}).problems[0]["message"])
+        placed, _ = apply(ell, {"devices": [{"room": "Kitchen", "kind": "switch", "wall": 3, "at": 10}]})
+        self.assertEqual(placed["panels"][0]["points"][1]["spot"], {"x": 130, "y": 60})
+        self.assertIn("crosses", refusal(home, {"rooms": [{"name": "Star", "outline": [[0, 0], [100, 100], [100, 0], [0, 100]]}]}).problems[0]["message"])
+
+    def test_devices_are_recognised_instead_of_added_twice(self):
+        room = {"rooms": [{"name": "Den", "width": 120, "depth": 120}]}
+        home, _ = apply(empty_home(), {**room, "devices": [{"room": "den", "kind": "outlet", "wall": "north", "at": 30}, {"room": "Den", "kind": "outlet", "wall": "north", "at": 32},
+                                                          {"room": "Den", "kind": "outlet", "wall": "west", "at": "middle"}]})
+        points = home["panels"][0]["points"]
+        self.assertEqual([(p["room"], p["number"], p["name"]) for p in points], [("Den", 1, ""), ("Den", 2, ""), ("Den", 3, "")])
+        # Naming one later fills in the one that is already at that place.
+        named, result = apply(home, {"devices": [{"room": "Den", "kind": "outlet", "name": "By the window", "wall": "west", "at": 62}]}, ADD_ONLY)
+        self.assertEqual([p["name"] for p in named["panels"][0]["points"]], ["", "", "By the window"])
+        self.assertEqual(result["summary"]["devices"], {"changed": 1})
+        by_id, _ = apply(named, {"devices": [{"id": "77-3", "name": "Window", "notes": "Low", "wall": "west", "at": 100}]})
+        self.assertEqual((by_id["panels"][0]["points"][2]["name"], by_id["panels"][0]["points"][2]["spot"]), ("Window", {"x": 0, "y": 100}))
+        self.assertIn("own top-left corner", refusal(home, {"devices": [{"room": "Den", "name": "Lamp", "x": 500, "y": 20}]}).problems[0]["message"])
+
+    def test_privileges(self):
+        home, _ = apply(empty_home(), EXAMPLE)
+        self.assertEqual(refusal(home, {"rooms": [{"name": "Attic", "width": 200, "depth": 200}]}, ("panels", "change")).status, 403)
+        self.assertEqual(refusal(home, {"devices": [{"name": "Lamp"}]}, ("rooms",)).status, 403)
+        self.assertEqual(refusal(home, {"panels": [{"name": "Main panel", "breakers": [{"position": "9", "amps": 20}]}]}, ("devices", "rooms", "change", "delete")).status, 403)
+        # Without the change permission, blanks can be filled in but values stay.
+        apply(home, {"panels": [{"name": "Main panel", "breakers": [{"position": "5", "circuit": "Disposal", "wire": "12"}]}], "devices": [{"id": "77-2", "panel": "Main panel", "breaker": "1"}]}, ADD_ONLY)
+        for document in ({"panels": [{"name": "Main panel", "breakers": [{"position": "1", "amps": 15}]}]}, {"panels": [{"name": "Main panel", "breakers": [{"position": "1", "circuit": "Den"}]}]},
+                         {"panels": [{"name": "Main panel", "breakers": [{"position": "1a", "circuit": "Den"}]}]}, {"rooms": [{"name": "Kitchen", "width": 200}]},
+                         {"rooms": [{"name": "Kitchen", "doors": []}]}, {"devices": [{"id": "77-1", "name": "Other"}]}, {"name": "Cabin"}):
+            self.assertIn("only add", refusal(home, document, ADD_ONLY).problems[0]["message"], document)
+        for document in ({"devices": ["77-1"]}, {"rooms": ["Kitchen"]}, {"circuits": [{"panel": "Main panel", "breaker": "1"}]}, {"floors": ["1st floor"]}, {"panels": ["Garage panel"]}):
+            self.assertEqual(refusal(home, {"delete": document}, (*ADD_ONLY, "change")).status, 403)
+        gone, _ = apply(home, {"delete": {"devices": ["77-1"], "rooms": ["Kitchen"], "circuits": [{"panel": "Main panel", "breaker": "2/4"}], "panels": ["Garage panel"]}})
+        self.assertEqual(([r["name"] for r in gone["rooms"]], len(gone["panels"])), (["Living room"], 1))
+        self.assertNotIn("Range", [c["name"] for c in gone["panels"][0]["circuits"]])
+        kitchen = [p for p in gone["panels"][0]["points"] if p.get("room") == "Kitchen"]
+        self.assertEqual((len(kitchen), any("spot" in p for p in kitchen)), (2, False))
+
+    def test_review_points_out_what_is_missing(self):
+        home, result = apply(empty_home(), {"panels": [{"name": "Main panel", "breakers": [{"position": "1", "amps": 30, "circuit": "Den", "wire": 14}, {"position": "3", "amps": 20}]}],
+                                            "rooms": [{"name": "Den", "width": 120, "depth": 120}], "devices": [{"room": "Hall", "name": "Lamp"}]})
+        review = result["review"]
+        self.assertIn("14 AWG", review["problems"][0])
+        self.assertEqual(review["to_do"], {"breakers_without_a_circuit": ["breaker 3"], "circuits_without_devices": ["breaker 1, Den"], "devices_without_a_breaker": ["Hall: Lamp"],
+                                           "devices_not_on_a_plan": ["Hall: Lamp"], "rooms_without_a_plan": ["Hall"], "rooms_not_on_a_floor": ["Den"]})
+
+    def test_pictures_are_valid(self):
+        home, _ = apply(empty_home(), EXAMPLE)
+        book = Book(home)
+        for image in (agent_api.draw(book, book.floors[0]), agent_api.draw(book, None, book.plan("living room"))):
+            self.assertEqual(image[:8], b"\x89PNG\r\n\x1a\n")
+            width, height = struct.unpack(">II", image[16:24])
+            size = struct.unpack(">I", image[33:37])[0]
+            self.assertEqual(len(zlib.decompress(image[41:41 + size])), height * (width * 3 + 1))
+            self.assertLess(max(width, height), 1600)
+
+
+class TokenTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.db = Path(self.temp.name) / "data" / "panelbook.sqlite3"
+        initialize_database(self.db)
+        self.server = PanelbookServer(("127.0.0.1", 0), self.db, local_mode=True)
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+        self.base = "http://127.0.0.1:%d" % self.server.server_address[1]
+        # Password hashing is slow on purpose, so accounts are made with sessions only.
+        from program.server import create_home
+        with database(self.db) as db:
+            for user, name in ((1, "owner"), (2, "friend")):
+                db.execute("INSERT INTO users(id,username,password_hash,is_admin,is_super_admin) VALUES(?,?,'x',?,?)", (user, name, user == 1, user == 1))
+                db.execute("INSERT INTO sessions(token_hash,csrf,user_id,expires_at) VALUES(?,?,?,?)", (hashlib.sha256(name.encode()).hexdigest(), name + "-csrf", user, int(time.time()) + 999))
+            self.home = create_home(db, 1)["id"]
+            self.other = create_home(db, 1, "Cabin")["id"]
+            self.theirs = create_home(db, 2, "Friend's")["id"]
+
+    def tearDown(self):
+        self.server.shutdown()
+        self.server.server_close()
+        self.thread.join(timeout=5)
+        self.temp.cleanup()
+
+    def request(self, path, method="GET", body=None, headers=None):
+        data = None if body is None else json.dumps(body).encode()
+        request = urllib.request.Request(self.base + path, data=data, method=method, headers={"Content-Type": "application/json", **(headers or {})})
+        try:
+            with urllib.request.urlopen(request) as response:
+                raw = response.read()
+                return response.status, json.loads(raw) if "json" in response.headers["Content-Type"] else raw
+        except urllib.error.HTTPError as error:
+            return error.code, json.load(error)
+
+    def as_user(self, path, method="GET", body=None, user="owner"):
+        return self.request(path, method, body if method == "GET" else body or {}, {"Cookie": "panelbook_session=" + user, "Origin": self.base, "X-Panelbook-CSRF": user + "-csrf"})
+
+    def token(self, can=ALL, home=None, days=7, user="owner"):
+        status, result = self.as_user("/api/tokens", "POST", {"name": "Setup agent", "homeId": home, "can": list(can), "days": days}, user)
+        self.assertEqual(status, 201, result)
+        return result
+
+    def agent(self, token, path, method="GET", body=None):
+        return self.request("/api/v1" + path, method, body, {"Authorization": "Bearer " + token})
+
+    def test_guide_is_open_and_everything_else_needs_a_token(self):
+        status, guide = self.request("/api/v1")
+        self.assertEqual((status, guide.decode()), (200, agent_api.GUIDE))
+        cookie = {"Cookie": "panelbook_session=owner", "Origin": self.base, "X-Panelbook-CSRF": "owner-csrf"}
+        for headers in ({}, cookie, {"Authorization": "Bearer pb_wrong"}, {"Authorization": "Basic abc"}, {"Authorization": "Bearer "}):
+            for path, method in (("/api/v1/homes", "GET"), ("/api/v1/homes/%d" % self.home, "GET"), ("/api/v1/homes/%d/apply" % self.home, "POST")):
+                status, result = self.request(path, method, {"name": "Mine"} if method == "POST" else None, headers)
+                self.assertEqual(status, 401, (headers, path))
+        # And a token opens nothing but the agent API.
+        token = self.token()["token"]
+        for path in ("/api/workspace", "/api/tokens", "/api/users", "/api/homes/%d/backups" % self.home):
+            self.assertEqual(self.request(path, headers={"Authorization": "Bearer " + token})[0], 401)
+        self.assertEqual(self.request("/api/homes/%d" % self.home, "PUT", {}, {"Authorization": "Bearer " + token, "Origin": self.base})[0], 401)
+
+    def test_agent_sets_up_a_home_and_the_owner_can_undo_it(self):
+        made = self.token(home=self.home)
+        status, homes = self.agent(made["token"], "/homes")
+        self.assertEqual([(h["id"], h["can"]) for h in homes["homes"]], [(self.home, ["read", *ALL])])
+        status, dry = self.agent(made["token"], "/homes/%d/apply?dry_run=1" % self.home, "POST", EXAMPLE)
+        self.assertEqual((status, dry["saved"], dry["revision"]), (200, False, 1))
+        self.assertEqual(self.as_user("/api/homes/%d/backups" % self.home)[1]["backups"], [])
+        status, result = self.agent(made["token"], "/homes/%d/apply" % self.home, "POST", EXAMPLE)
+        self.assertEqual((status, result["saved"], result["revision"]), (200, True, 2))
+        self.assertEqual(self.agent(made["token"], "/homes/%d/apply" % self.home, "POST", EXAMPLE)[1]["saved"], False)
+        self.agent(made["token"], "/homes/%d/apply" % self.home, "POST", {"devices": [{"name": "Lamp"}]})
+        status, home = self.agent(made["token"], "/homes/%d" % self.home)
+        self.assertEqual((home["revision"], len(home["devices"]), len(home["rooms"])), (3, 5, 2))
+        for query in ("floor=1st%20floor", "room=kitchen"):
+            status, image = self.agent(made["token"], "/homes/%d/image?%s" % (self.home, query))
+            self.assertEqual((status, image[:4]), (200, b"\x89PNG"))
+        self.assertIn("1st floor", self.agent(made["token"], "/homes/%d/image?room=Attic" % self.home)[1]["error"])
+        self.assertEqual(self.as_user("/api/revisions")[1]["homes"], {str(self.home): 3, str(self.other): 1})
+        # Both runs of changes share one restore point.
+        backups = self.as_user("/api/homes/%d/backups" % self.home)[1]["backups"]
+        self.assertEqual([b["label"] for b in backups], ["Before changes by Setup agent"])
+        self.assertEqual(self.as_user("/api/homes/%d/restore" % self.other, "POST", {"backupId": backups[0]["id"]})[0], 404)
+        self.assertEqual(self.as_user("/api/homes/%d/restore" % self.home, "POST", {"backupId": backups[0]["id"]}, "friend")[0], 403)
+        self.assertEqual(self.as_user("/api/homes/%d/restore" % self.home, "POST", {"backupId": backups[0]["id"]})[0], 200)
+        home = self.agent(made["token"], "/homes/%d" % self.home)[1]
+        self.assertEqual((home["revision"], home["rooms"], home["devices"]), (4, [], []))
+        self.assertEqual(len(self.as_user("/api/homes/%d/backups" % self.home)[1]["backups"]), 2)
+
+    def test_tokens_stay_within_their_home_role_and_time(self):
+        one, everything, reader = self.token(home=self.home), self.token(), self.token(can=())
+        self.assertEqual(self.agent(one["token"], "/homes/%d" % self.other)[0], 404)
+        self.assertEqual(self.agent(one["token"], "/homes/%d/apply" % self.other, "POST", {"name": "X"})[0], 404)
+        self.assertEqual(self.agent(everything["token"], "/homes/%d" % self.theirs)[0], 404)
+        self.assertEqual(len(self.agent(everything["token"], "/homes")[1]["homes"]), 2)
+        self.assertEqual(self.agent(reader["token"], "/homes/%d" % self.home)[0], 200)
+        self.assertEqual(self.agent(reader["token"], "/homes/%d/apply" % self.home, "POST", {"devices": [{"name": "Lamp"}]})[0], 403)
+        # Sharing a home as a viewer gives the friend's token no more than that.
+        self.assertEqual(self.as_user("/api/homes/%d/members/2" % self.home, "PUT", {"role": "viewer"})[0], 200)
+        friend = self.token(user="friend")
+        self.assertEqual({h["id"]: h["can"] for h in self.agent(friend["token"], "/homes")[1]["homes"]}, {self.home: ["read"], self.theirs: ["read", *ALL]})
+        self.assertEqual(self.agent(friend["token"], "/homes/%d/apply" % self.home, "POST", {"devices": [{"name": "Lamp"}]})[0], 403)
+        self.as_user("/api/homes/%d/members/2" % self.home, "DELETE")
+        self.assertEqual(self.agent(friend["token"], "/homes/%d" % self.home)[0], 404)
+        with database(self.db) as db:
+            db.execute("UPDATE api_tokens SET expires_at=? WHERE id=?", (int(time.time()) - 5, one["id"]))
+        self.assertIn("expired", self.agent(one["token"], "/homes")[1]["error"])
+        self.assertEqual(self.as_user("/api/tokens/%d" % everything["id"], "DELETE", user="friend")[0], 404)
+        self.assertEqual(self.as_user("/api/tokens/%d" % everything["id"], "DELETE")[0], 200)
+        self.assertEqual(self.agent(everything["token"], "/homes")[0], 401)
+
+    def test_token_settings_are_checked_and_the_secret_is_never_kept(self):
+        for body in ({"name": "", "can": []}, {"name": "A", "can": ["admin"]}, {"name": "A", "can": "panels"}, {"name": "A", "can": [], "days": 0}, {"name": "A", "can": [], "days": True}):
+            self.assertEqual(self.as_user("/api/tokens", "POST", body)[0], 400, body)
+        self.assertEqual(self.as_user("/api/tokens", "POST", {"name": "A", "can": [], "homeId": self.theirs})[0], 403)
+        self.assertEqual(self.request("/api/tokens", "POST", {"name": "A", "can": []}, {"Cookie": "panelbook_session=owner", "Origin": self.base})[0], 403)
+        made = self.token(can=("rooms", "panels"), home=self.other, days=None)
+        listed = self.as_user("/api/tokens")[1]["tokens"]
+        self.assertEqual([(t["name"], t["can"], t["homeName"], t["expiresAt"], t["lastUsedAt"], t["hint"]) for t in listed],
+                         [("Setup agent", ["panels", "rooms"], "Cabin", None, None, made["token"][-4:])])
+        self.assertNotIn(made["token"], json.dumps(listed))
+        with database(self.db) as db:
+            self.assertNotIn(made["token"], json.dumps([tuple(row) for row in db.execute("SELECT * FROM api_tokens")]))
+        self.assertEqual(self.as_user("/api/tokens", user="friend")[1]["tokens"], [])
+
+    def test_bad_requests_get_a_helpful_answer(self):
+        token = self.token()["token"]
+        apply_path = "/homes/%d/apply" % self.home
+        status, result = self.agent(token, apply_path, "POST", {"rooms": [{"name": "Den", "width": 12, "depth": 14}]})
+        self.assertEqual((status, result["problems"][0]["at"]), (400, "rooms[0]"))
+        self.assertEqual(self.agent(token, "/homes/%d" % self.home)[1]["revision"], 1)
+        self.assertEqual(self.agent(token, "/nothing")[0], 404)
+        self.assertEqual(self.agent(token, apply_path)[0], 404)
+        self.assertEqual(self.agent(token, "/homes/%d" % self.home, "PUT", {})[0], 404)
+        self.assertEqual(self.agent(token, "/homes/x")[0], 404)
+        request = urllib.request.Request(self.base + "/api/v1" + apply_path, data=b"{oops", method="POST", headers={"Content-Type": "application/json", "Authorization": "Bearer " + token})
+        with self.assertRaises(urllib.error.HTTPError) as caught:
+            urllib.request.urlopen(request)
+        self.assertEqual(json.load(caught.exception)["error"], "Invalid JSON.")
+
+    def test_agents_writing_at_the_same_time_lose_nothing(self):
+        token, failures = self.token()["token"], []
+
+        def add(n):
+            for i in range(5):
+                status, result = self.agent(token, "/homes/%d/apply" % self.home, "POST", {"devices": [{"name": "Lamp %d-%d" % (n, i)}]})
+                if status != 200:
+                    failures.append(result)
+        threads = [threading.Thread(target=add, args=(n,)) for n in range(4)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        self.assertEqual(failures, [])
+        home = self.agent(token, "/homes/%d" % self.home)[1]
+        self.assertEqual((len(home["devices"]), home["revision"]), (20, 21))
+
+
+if __name__ == "__main__":
+    unittest.main()

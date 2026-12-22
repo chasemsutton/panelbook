@@ -730,29 +730,7 @@ body:has(#compareDialog[open]) { overflow:hidden }
 #connected p { margin-top:12px }
 
 /* Directories, room assignment and home search */
-#circuitBoard { padding:0 24px 12px }
-.summary-view :is(.directory-search,.table-scroll,#emptyCircuits),#circuitDirectory:not(.summary-view) #circuitBoard,
-body[data-role=viewer] [data-edit-id] { display:none }
-#circuitCards { margin-top:16px }
-.circuit-card { display:grid; grid-template-columns:minmax(0,1.15fr) 95px minmax(0,1fr) 110px auto; gap:12px; align-items:center; padding:16px 0; border-top:1px solid var(--line) }
-.circuit-card button:not(.button) { display:flex; gap:10px; align-items:center; text-align:left; font-weight:600; overflow-wrap:anywhere }
-.circuit-card button:hover { color:var(--focus) }
-.circuit-card .glyph { width:39px; height:39px }
-.circuit-card small { display:block; color:var(--muted); font-size:12px; font-weight:400; margin-top:3px }
-.circuit-card .verification-badge,.map-link { justify-self:start }
-.circuit-card .map-link { color:var(--focus); background:var(--tint); padding:7px 9px; border-radius:9px; font-size:13px }
-.outlet-link svg { color:var(--muted) }
 .room-tools { flex-wrap:wrap }
-@media screen and (max-width:700px) {
-  #circuitBoard { padding:0 }
-  .circuit-card { grid-template-columns:minmax(0,1fr) auto auto; gap:12px 6px; background:white; padding:12px; border:1px solid var(--line); border-radius:14px; margin-bottom:9px }
-  .circuit-card button:first-child { grid-column:span 2 }
-  .circuit-card .glyph { width:28px; height:30px }
-  .circuit-card .map-link { justify-self:end; font-size:11px }
-  .circuit-card .button { padding:6px 10px; min-height:33px }
-  .circuit-card .outlet-link { font-size:12px }
-  .circuit-card .verification-badge { font-size:9px }
-}
 
 .directory-heading h2 { font-size:24px }
 .directory-heading .eyebrow { display:none }
@@ -760,7 +738,9 @@ body[data-role=viewer] [data-edit-id] { display:none }
 .directory-search { background:none }
 .point-location-cell input { margin-bottom:4px }
 .room-tools,.segments,.filters,#picker footer,.room-group h3,#findResults button { display:flex; align-items:center; gap:10px }
-.room-tools { justify-content:space-between; margin:0 24px 18px }
+.room-tools { gap:8px; margin:0 24px 18px }
+.room-tools .segments { margin-right:auto }
+dialog:focus { outline:none }
 .segments { background:#eeedf4; padding:4px; gap:2px; border-radius:10px }
 .segments button { padding:7px 15px; color:var(--muted); font-weight:600; font-size:13px; border-radius:7px }
 .segments [aria-pressed=true] { color:var(--focus); background:white; box-shadow:0 1px 4px #2522471a }
@@ -772,6 +752,7 @@ body[data-role=viewer] [data-edit-id] { display:none }
 .room-group h3 { font-size:16px; margin:24px 0 12px; letter-spacing:-.02em }
 .room-group h3 span { min-width:0; overflow-wrap:anywhere }
 .room-group h3 b { font-size:12px; color:var(--muted); padding:2px 7px; background:#edeaf4; border-radius:20px }
+#connected h4 button { font:inherit; letter-spacing:inherit; text-transform:inherit; color:var(--focus); padding:4px 0 }
 .room-group h3 button { font-weight:600; font-size:13px; color:var(--focus); margin-left:auto; padding:6px; flex:none }
 .tiles { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(242px,100%),1fr)); gap:10px }
 .point-tile { position:relative; display:flex; gap:10px; text-align:left; align-items:start; background:white; padding:14px; border-radius:13px; border:1px solid var(--line); overflow-wrap:anywhere }
@@ -871,7 +852,7 @@ body[data-role=viewer] [data-edit-id] { display:none }
   .page { padding:14px 9px }
   .topbar { height:54px; padding:0 13px }
   .brand-mark { width:29px; height:29px }
-  .mobile-tabs { margin:0; gap:0; grid-template-columns:repeat(3,1fr) }
+  .mobile-tabs { margin:0; gap:0; grid-template-columns:repeat(2,1fr) }
   .mobile-tabs button { font-size:11px; padding:0; gap:1px }
   .mobile-tabs button.active,.mobile-tabs button:hover { color:var(--focus) }
   .mobile-tabs button.active svg { color:var(--focus); background:var(--tint) }
@@ -966,4 +947,175 @@ body[data-role=viewer] [data-edit-id] { display:none }
   .panel-grid .slot-name { font-size:16px }
 }
 @media screen and (max-height:500px) { .inspector { position:static; max-height:none } }
+/* Rooms and their plans */
+#roomGroups { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(210px,100%),1fr)); gap:14px; margin-top:18px }
+#roomGroups .empty { grid-column:1/-1 }
+.room-card { display:flex; flex-direction:column; align-items:stretch; gap:4px; text-align:left; background:white; border:1px solid var(--line); border-radius:16px; padding:8px 8px 13px; overflow-wrap:anywhere }
+.room-card:not(:disabled):hover { border-color:#ac97f4 }
+.room-card>:not(.room-thumb) { margin-inline:6px }
+.room-card strong { font-size:16px; letter-spacing:-.02em; margin-top:7px }
+.room-card small { color:var(--muted); font-size:12.5px }
+.room-card small b,.plan-row b { color:#8a5200; font-weight:600 }
+.room-thumb { display:grid; place-content:center; justify-items:center; gap:6px; aspect-ratio:20/13; border-radius:10px; background:var(--paper); color:var(--focus); font-weight:600 }
+.room-thumb>.plan { width:100%; height:100%; stroke-width:initial }
+.room-thumb small { color:inherit }
+.room-breakers { display:flex; flex-wrap:wrap; gap:4px; margin-top:5px }
+.room-breakers i,.breaker-tag { background:#1d1c20; color:white; font-style:normal; font-weight:700; border-radius:6px; font-size:12px; padding:2px 7px }
+.breaker-tag { flex:none; display:inline-grid; place-content:center; justify-items:center; min-width:46px; min-height:38px; line-height:1.15; font-size:14px; padding:3px 6px; border-radius:7px }
+.breaker-tag i { font-style:normal; font-weight:500; font-size:11px; color:#cbc8d4 }
+.breaker-tag.none { background:white; color:#8a5200; border:1.5px dashed #cf9a45 }
+.room-shapes { border:0; padding:0; margin:0 0 14px; display:grid; grid-template-columns:repeat(3,1fr); gap:8px }
+.room-shapes legend { font-size:12px; font-weight:700; color:#53687d; margin-bottom:7px }
+.room-shapes label { display:grid; justify-items:center; gap:5px; padding:11px 4px; border:1px solid var(--line); border-radius:11px; font-size:13px; font-weight:600; cursor:pointer; text-align:center }
+.room-shapes svg { width:44px; height:33px }
+.room-shapes input { position:absolute; opacity:0 }
+.room-shapes label:has(:checked) { border-color:var(--focus); background:var(--tint); color:var(--focus) }
+.room-shapes label:has(:focus-visible) { outline:3px solid var(--focus); outline-offset:1px }
+.plan-dialog { width:min(1240px,96vw); height:min(860px,94dvh); max-width:none; max-height:none; margin:auto; padding:0; border:0; border-radius:19px; color:var(--ink); background:white; overflow:hidden }
+.plan-dialog::backdrop { background:#19152e88; backdrop-filter:blur(4px) }
+.plan-dialog[open] { display:grid; grid-template:auto minmax(0,1fr) auto / minmax(0,1fr) 340px }
+.plan-dialog header { grid-column:1/-1; display:flex; align-items:center; gap:9px; padding:12px 14px; border-bottom:1px solid var(--line) }
+.plan-dialog header .icon-btn { width:39px; min-height:39px }
+#planName { flex:1; min-width:0; font-size:20px; font-weight:700; letter-spacing:-.03em; border:1px solid transparent; border-radius:9px; background:none; padding:4px 8px; text-overflow:ellipsis }
+#planName:read-write { border-color:#dcd8e6; background:var(--paper) }
+.plan-stage { position:relative; min-width:0; min-height:0; background:var(--paper) }
+.plan-stage>svg { position:absolute; inset:0; width:100%; height:100%; stroke-width:initial; user-select:none; -webkit-user-select:none }
+.editing .plan-stage>svg,#houseCanvas { touch-action:none }
+.editing #planCanvas { cursor:crosshair }
+.plan-empty { display:none; position:absolute; inset:0; place-content:center; justify-items:center; gap:12px; color:var(--muted) }
+.no-plan .plan-empty { display:grid }
+.no-plan .plan-stage>svg { display:none }
+.plan-message { position:absolute; top:10px; left:50%; transform:translateX(-50%); width:max-content; max-width:92%; background:var(--ink); color:white; border-radius:9px; padding:9px 14px; font-size:13px; pointer-events:none }
+.plan-message:empty { display:none }
+.plan-tools { grid-area:3/1; display:grid; grid-auto-flow:column; grid-auto-columns:1fr; gap:4px; padding:7px; border-top:1px solid var(--line) }
+.plan-tools button { display:grid; justify-items:center; gap:3px; padding:7px 2px; border-radius:10px; font-size:12px; font-weight:600; color:var(--muted) }
+.plan-tools [aria-pressed=true] { background:var(--tint); color:var(--focus) }
+.plan-dialog>div:last-child { grid-area:2/2/4/3; overflow:auto; overscroll-behavior:contain; padding:14px; border-left:1px solid var(--line) }
+.plan-dialog h3 { font-size:16px; margin:0 0 8px; overflow-wrap:anywhere }
+.plan-dialog p { color:var(--muted); font-size:13px }
+.plan-row { border-radius:11px }
+.plan-row>button { display:flex; align-items:center; gap:11px; width:100%; text-align:left; padding:8px; border-radius:11px }
+.plan-row strong { display:block; font-size:14px; font-weight:650; overflow-wrap:anywhere }
+.plan-row small { display:block; color:var(--muted); font-size:12.5px }
+.plan-row.picked,.plan-row.mate { background:var(--tint) }
+.plan-row.mate { background:#f8f6ff }
+.plan-row .plan-fields { padding:2px 8px 11px 65px }
+#planPanel>.button { margin-top:10px }
+.plan-fields { display:flex; flex-wrap:wrap; align-items:end; gap:9px; margin:4px 0 }
+.plan-fields p { flex-basis:100% }
+.plan-fields+p { margin-top:9px }
+.feet { border:0; margin:0; padding:0; display:flex; gap:8px; align-items:center; font-size:13px; color:var(--muted) }
+.feet legend,.plan-select { font-size:12px; font-weight:600; color:var(--muted) }
+.feet legend { margin-bottom:4px }
+.feet input,.plan-select select { width:54px; min-height:39px; font-size:16px; border:1px solid #dcd8e6; border-radius:9px; padding:5px 8px; margin-right:4px; color:var(--ink); background:white }
+.plan-select { display:grid; gap:4px }
+.plan-select select { width:84px }
+.plan-tray { display:flex; flex-wrap:wrap; gap:7px; margin-top:9px }
+.plan-tray+p { margin-top:10px }
+.plan-tray button { display:flex; align-items:center; gap:8px; min-height:42px; border:1px solid var(--line); border-radius:10px; padding:4px 12px 4px 5px; font-weight:600; font-size:13px; text-align:left }
+.plan-tray .kind { padding-inline:12px; color:var(--focus) }
+.plan-added button { display:inline; padding:6px 0 }
+.plan-tray [aria-pressed=true] { background:var(--tint); border-color:var(--focus) }
+.plan-tray .breaker-tag { min-width:32px; min-height:30px; font-size:13px }
+.plan-tray .breaker-tag i { display:none }
+.plan-grid { stroke:none }
+#planGrid path { stroke:#dfdbea }
+.plan-floor { fill:white; stroke:none }
+.plan-wall { stroke:#2b2839; stroke-linecap:square; fill:none }
+.plan-counter { fill:#e6e1ee; stroke:#a49cb8 }
+.plan-door path { stroke:#6f6885; fill:none }
+.plan-door .gap { stroke:white; stroke-linecap:butt }
+.plan-wall.picked,.plan-door.picked path:not(.gap) { stroke:var(--focus) }
+.plan-counter.picked { fill:#e2d9ff; stroke:var(--focus) }
+.plan-dot { fill:var(--focus); stroke:none }
+.plan-dot.loose { fill:#cf8a1f }
+.plan-spot rect { fill:#1d1c20; stroke:white; stroke-width:1.5 }
+.plan-spot text { fill:white; stroke:none; font:700 13px/1 "Segoe UI",system-ui,sans-serif; text-anchor:middle; dominant-baseline:central }
+.plan-spot.light rect { fill:#ffdf87; stroke:#7a5400 }
+.plan-spot.light text:not(.plan-name) { fill:#3d2a00 }
+.plan-spot.switch rect { fill:#d6e6ff; stroke:#2f5fae }
+.plan-spot.switch text:not(.plan-name) { fill:#17366d }
+.plan-spot.other rect { fill:#5d566f }
+.plan-spot.loose rect { fill:white; stroke:#b97514; stroke-dasharray:3 2 }
+.plan-spot.loose text:not(.plan-name) { fill:#8a5200 }
+.plan-spot path { fill:none; stroke:#8a5200; stroke-width:2.2; stroke-linejoin:round; stroke-linecap:round }
+.plan-spot:is(.picked,.mate) path { stroke:white }
+.plan-spot:is(.picked,.mate) rect { fill:var(--focus); stroke:white }
+.plan-spot:is(.picked,.mate) text:not(.plan-name) { fill:white }
+.plan-spot.picked rect { stroke:#2b1a70; stroke-width:2.5 }
+.plan-spot.faded { opacity:.32 }
+.plan-spot .plan-name,.plan-size { fill:var(--ink); stroke:var(--paper); stroke-width:4; stroke-linejoin:round; paint-order:stroke; font:600 12px/1 "Segoe UI",system-ui,sans-serif; text-anchor:middle; dominant-baseline:central }
+.plan-size { fill:#625c78 }
+.plan-size.picked { fill:var(--focus) }
+.plan-grip { fill:white; stroke:var(--focus) }
+.plan-floor.picked { fill:#e9e2ff }
+.plan-room { fill:#8a84a0; stroke:none; font:600 12px/1 "Segoe UI",system-ui,sans-serif; text-anchor:middle; dominant-baseline:central }
+.plan-corner { fill:white; stroke:var(--focus) }
+.plan-join { stroke:#2f9e78; fill:none; stroke-linecap:round }
+circle.plan-join { fill:#2f9e78; stroke:white }
+.plan-join.off { stroke:#cf8a1f }
+circle.plan-join.off { fill:#cf8a1f }
+.plan-first { stroke:var(--focus); fill:var(--focus); stroke-linecap:round }
+#houseFloors { flex:1; min-width:0; display:flex; gap:4px; overflow:auto; scrollbar-width:none }
+#houseFloors span { font-size:20px; font-weight:700; letter-spacing:-.03em; padding:4px 8px }
+#houseFloors button { flex:none; position:relative; padding:8px 13px; min-height:39px; border-radius:10px; font-weight:600; font-size:14px; color:var(--muted) }
+#houseFloors [aria-pressed=true] { background:var(--tint); color:var(--focus) }
+#houseFloors i { position:absolute; top:5px; right:5px; width:8px; height:8px; border-radius:50%; background:var(--focus) }
+#houseFit { position:absolute; right:12px; bottom:12px }
+#housePanel input { min-height:39px; width:150px; font-size:16px; border:1px solid #dcd8e6; border-radius:9px; padding:5px 10px; color:var(--ink) }
+.house-breaker { display:flex; align-items:center; gap:11px; margin-bottom:8px }
+.house-breaker h3,.house-breaker p { margin:0 }
+.house-breaker .button { margin-left:auto; flex:none }
+.join-row { display:flex; align-items:center; gap:9px; padding:7px 0; font-size:14px; border-top:1px solid var(--line) }
+.join-row>span { flex:1; min-width:0; overflow-wrap:anywhere }
+.join-row small { color:var(--muted); font-size:12.5px }
+.join-row b,.plan-dialog p b { color:#8a5200 }
+.join-row span small { display:block }
+.join-row select { min-height:39px; border:1px solid #dcd8e6; border-radius:9px; padding:5px 8px; font-size:16px; color:var(--ink); background:white }
+.join-row .icon-btn { width:38px; min-height:38px; font-size:20px }
+.house-card { grid-column:1/-1; flex-direction:row; align-items:center; gap:14px }
+.house-card .room-thumb { width:min(46%,300px); flex:none; margin:0 }
+.house-card .room-thumb>svg:not(.plan) { width:30px; height:30px }
+.house-card strong,.house-card small { display:block }
+.plan-ghost { fill:#6945db55; stroke:var(--focus) }
+#looseCircuits:not(:empty) { display:flex; flex-wrap:wrap; align-items:center; gap:7px; padding:0 4px 12px; font-size:13px; color:#8a5200; font-weight:600 }
+#looseCircuits button { border:1.5px dashed #cf9a45; background:#fffaf0; border-radius:9px; padding:7px 11px; font-weight:600; font-size:13px; overflow-wrap:anywhere; text-align:left }
+.hint.table-link { padding-top:0 }
+.circuit-form { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:0 12px; margin-top:18px }
+.circuit-form .detail-wide { grid-column:1/-1 }
+.detail-section h3 small { font-weight:500; color:var(--muted); font-size:12px }
+[data-remove-circuit] { margin-top:18px }
+#deletePoint { margin-right:auto }
+@media screen and (max-width:700px) {
+  #roomGroups { grid-template-columns:1fr 1fr; gap:9px; margin-top:10px }
+  .room-card { padding:6px 6px 11px; border-radius:14px }
+  .room-card strong { font-size:15px }
+  .room-tools .button { font-size:12px; padding:7px 9px }
+  .circuit-form { grid-template-columns:1fr 1fr }
+  .circuit-form input,.circuit-form select { font-size:16px!important }
+  .plan-dialog { width:100vw; height:100dvh; border-radius:0 }
+  .plan-dialog[open] { grid-template:auto minmax(0,1fr) auto fit-content(42dvh) / minmax(0,1fr) }
+  .plan-dialog header { padding:9px }
+  .plan-dialog>div:last-child { grid-area:4/1; border-left:0; border-top:1px solid var(--line); padding:10px 12px calc(12px + env(safe-area-inset-bottom)); max-height:42dvh }
+  .editing>div:last-child { height:196px }
+  #houseDialog:not(.editing):not(.no-plan)>div:last-child { height:34dvh }
+}
 @media print { body>.topbar,body>.page,.message { display:none!important } }
+
+/* AI access */
+#apiDialog { width:min(520px,calc(100vw - 28px)) }
+#apiDialog h3 { margin:22px 0 8px; font-size:15px }
+#apiDialog p { font-size:13px }
+#agentText { width:100%; resize:vertical; border:1px solid #dcd8e6; border-radius:10px; padding:11px; font:12px/1.5 ui-monospace,Consolas,monospace; color:var(--ink); background:#faf9fc }
+#tokenReach { margin-top:8px }
+.token-rights legend { margin-bottom:7px; font-size:12px; font-weight:600; color:var(--muted) }
+.token-rights label { min-height:44px }
+.token-rights small { display:block; margin-top:2px; font-size:12px; font-weight:400; color:var(--muted) }
+.token-pair { display:grid; grid-template-columns:1fr 1fr; gap:10px }
+.token-list span { min-width:0; line-height:1.5; overflow-wrap:anywhere }
+.token-list small { color:var(--muted) }
+@media screen and (max-width:860px) {
+  #apiDialog { width:100% }
+  #apiDialog .dialog-actions { flex-wrap:wrap }
+  #copyAgentText { order:-1; flex:1 0 100% }
+}

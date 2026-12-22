@@ -17,15 +17,20 @@ import time
 import webbrowser
 import urllib.request
 from contextlib import contextmanager
-from datetime import datetime
+from datetime import datetime, timezone
 from http import HTTPStatus
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
+
+if __package__:
+    from . import agent_api
+else:
+    import agent_api
 
 
-VERSION = "0.6.0-beta.4"
+VERSION = "0.6.0-beta.5"
 ROOT = Path(sys.executable if getattr(sys, "frozen", False) else __file__).resolve().parent
 PROGRAM_LAYOUT = ROOT.name.lower() == "program"
 APP_ROOT = ROOT.parent if PROGRAM_LAYOUT else ROOT
@@ -36,6 +41,11 @@ STATIC = {"/": ("panelbook.html", "text/html; charset=utf-8"),
 SESSION_AGE = 7 * 24 * 60 * 60
 MAX_BODY = 20 * 1024 * 1024
 MAX_PUBLIC_BODY = 64 * 1024
+MAX_AGENT_BODY = 2 * 1024 * 1024
+MAX_TOKENS = 50
+# Changes an agent makes within an hour of each other share one restore point.
+AGENT_RUN = 60 * 60
+KEPT_BACKUPS = 10
 PUBLIC_POSTS = ("/api/setup", "/api/setup/local", "/api/login", "/api/register")
 REQUEST_TIMEOUT = 30
 MAX_ID = 2**53 - 1
@@ -131,6 +141,98 @@ def validate_protection(value):
         raise ApiError(400, "Invalid protective device selection.")
     return {"type": value.get("type", "unknown"), "deviceKind": kind, "devicePointId": point_id,
             "device": device, "resetLocation": location}
+
+
+PLAN_LIMIT = 2400
+
+
+def validate_spot(value):
+    """An outlet's place on its room plan, in inches from that room's origin."""
+    if not isinstance(value, dict) or any(type(value.get(key)) is not int or abs(value[key]) > PLAN_LIMIT for key in ("x", "y")):
+        raise ApiError(400, "Invalid outlet position.")
+    return {"x": value["x"], "y": value["y"]}
+
+
+def validate_rooms(rooms):
+    """Room plans use whole inches. Outlets refer to a room by its name."""
+    def clean_items(items, limit, fields):
+        if not isinstance(items, list) or len(items) > limit:
+            raise ApiError(400, "Invalid room plan.")
+        ids, result = set(), []
+        for item in items:
+            if not isinstance(item, dict) or not valid_id(item.get("id")) or item["id"] in ids:
+                raise ApiError(400, "Invalid room plan.")
+            ids.add(item["id"])
+            for key, (low, high) in fields.items():
+                if type(item.get(key)) is not int or not low <= item[key] <= high:
+                    raise ApiError(400, "Invalid room plan measurement.")
+            result.append({"id": item["id"], **{key: item[key] for key in fields}})
+        return result
+
+    if not isinstance(rooms, list) or len(rooms) > 200:
+        raise ApiError(400, "Invalid room plans.")
+    place, size = (-PLAN_LIMIT, PLAN_LIMIT), (1, PLAN_LIMIT * 2)
+    names, room_ids, clean = set(), set(), []
+    for room in rooms:
+        if not isinstance(room, dict) or not valid_id(room.get("id")) or room["id"] in room_ids:
+            raise ApiError(400, "Invalid room plan.")
+        name = room.get("name")
+        if not isinstance(name, str) or not 1 <= len(name.strip()) <= 80 or name.strip().lower() in names:
+            raise ApiError(400, "Room plans need different names, up to 80 characters each.")
+        room_ids.add(room["id"])
+        names.add(name.strip().lower())
+        walls = clean_items(room.get("walls"), 200, {"x1": place, "y1": place, "x2": place, "y2": place})
+        doors = clean_items(room.get("doors"), 100, {"wall": (1, MAX_ID), "at": (0, PLAN_LIMIT * 4), "width": size, "flip": (0, 3)})
+        if any(door["wall"] not in {wall["id"] for wall in walls} for door in doors):
+            raise ApiError(400, "A door needs a wall.")
+        # An opening is a doorway without a door.
+        for door, source in zip(doors, room["doors"]):
+            if source.get("open") is True:
+                door["open"] = True
+        counters = clean_items(room.get("counters"), 100, {"x": place, "y": place, "w": size, "h": size})
+        clean.append({"id": room["id"], "name": name.strip(), "walls": walls, "doors": doors, "counters": counters})
+    return clean
+
+
+def validate_floors(floors, rooms):
+    """Where each room sits on a floor, and which walls or corners rooms share.
+
+    Entries whose room or wall was deleted are dropped rather than refused."""
+    walls = {room["id"]: {wall["id"] for wall in room["walls"]} for room in rooms}
+    if not isinstance(floors, list) or len(floors) > 20:
+        raise ApiError(400, "Invalid floors.")
+    floor_ids, placed, clean = set(), set(), []
+    for floor in floors:
+        if not isinstance(floor, dict) or not valid_id(floor.get("id")) or floor["id"] in floor_ids:
+            raise ApiError(400, "Invalid floor.")
+        name, items, joins = floor.get("name"), floor.get("rooms"), floor.get("joins")
+        if not isinstance(name, str) or not 1 <= len(name.strip()) <= 40:
+            raise ApiError(400, "Floor names must be 1-40 characters.")
+        if not isinstance(items, list) or len(items) > 200 or not isinstance(joins, list) or len(joins) > 1000:
+            raise ApiError(400, "Invalid floor.")
+        floor_ids.add(floor["id"])
+        here, join_ids, clean_items, clean_joins = set(), set(), [], []
+        for item in items:
+            if (not isinstance(item, dict) or not valid_id(item.get("room")) or
+                    any(type(item.get(key)) is not int or abs(item[key]) > 20000 for key in ("x", "y")) or
+                    type(item.get("turn")) is not int or not 0 <= item["turn"] <= 3):
+                raise ApiError(400, "Invalid room placement.")
+            if item["room"] in walls and item["room"] not in placed:
+                placed.add(item["room"])
+                here.add(item["room"])
+                clean_items.append({key: item[key] for key in ("room", "x", "y", "turn")})
+        for join in joins:
+            if (not isinstance(join, dict) or not valid_id(join.get("id")) or join["id"] in join_ids or
+                    join.get("kind") not in ("wall", "line", "corner") or
+                    not all(valid_id(join.get(key)) for key in ("a", "aw", "b", "bw")) or
+                    any(type(join.get(key)) is not int or join[key] not in (0, 1) for key in ("ae", "be"))):
+                raise ApiError(400, "Invalid shared wall.")
+            join_ids.add(join["id"])
+            if (join["a"] != join["b"] and join["a"] in here and join["b"] in here and
+                    join["aw"] in walls[join["a"]] and join["bw"] in walls[join["b"]]):
+                clean_joins.append({key: join[key] for key in ("id", "kind", "a", "aw", "ae", "b", "bw", "be")})
+        clean.append({"id": floor["id"], "name": name.strip(), "rooms": clean_items, "joins": clean_joins})
+    return clean
 
 
 def breaker_keys(spaces, types):
@@ -242,7 +344,18 @@ def validate_home(home):
             room = point.get("room", "")
             if not isinstance(room, str) or len(room) > 80:
                 raise ApiError(400, "Invalid room name.")
-            clean_points.append({**({"room": room.strip()} if room.strip() else {}), "id": point["id"], "circuitId": circuit_id, "name": point["name"], "location": point["location"],
+            # Outlets don't need a name. One without a name goes by its room, kind and number.
+            extra = {}
+            if point.get("kind") is not None:
+                if point["kind"] not in ("outlet", "switch", "light", "other"):
+                    raise ApiError(400, "Invalid outlet type.")
+                extra["kind"] = point["kind"]
+            if point.get("number") is not None:
+                if type(point["number"]) is not int or not 1 <= point["number"] <= 9999:
+                    raise ApiError(400, "Invalid outlet number.")
+                extra["number"] = point["number"]
+            spot = {"spot": validate_spot(point["spot"])} if room.strip() and point.get("spot") is not None else {}
+            clean_points.append({**({"room": room.strip()} if room.strip() else {}), **extra, **spot, "id": point["id"], "circuitId": circuit_id, "name": point["name"], "location": point["location"],
                                  "verification": validate_verification(point.get("verification", {}), circuit_id is not None),
                                  "protection": validate_protection(point["protection"]) if point.get("protection") is not None else None})
         points_by_id = {point["id"]: point for point in clean_points}
@@ -281,7 +394,8 @@ def validate_home(home):
                 raise ApiError(400, "Circular subpanel link.")
             seen.add(cursor["id"])
             cursor = by_id.get(cursor["parentPanelId"])
-    return {"name": home["name"].strip(), "panels": clean_panels}
+    rooms = validate_rooms(home.get("rooms", []))
+    return {"name": home["name"].strip(), "panels": clean_panels, "rooms": rooms, "floors": validate_floors(home.get("floors", []), rooms)}
 
 
 def connect_db(path):
@@ -339,6 +453,18 @@ def initialize_database(path):
                 id INTEGER PRIMARY KEY CHECK(id=1),
                 require_setup_code INTEGER NOT NULL DEFAULT 0 CHECK(require_setup_code IN (0,1))
             );
+            CREATE TABLE IF NOT EXISTS api_tokens (
+                id INTEGER PRIMARY KEY, token_hash TEXT NOT NULL UNIQUE,
+                user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                home_id INTEGER REFERENCES homes(id) ON DELETE CASCADE,
+                name TEXT NOT NULL, hint TEXT NOT NULL, can TEXT NOT NULL,
+                created_at INTEGER NOT NULL, expires_at INTEGER, last_used_at INTEGER
+            );
+            CREATE TABLE IF NOT EXISTS home_backups (
+                id INTEGER PRIMARY KEY, home_id INTEGER NOT NULL REFERENCES homes(id) ON DELETE CASCADE,
+                token_id INTEGER, label TEXT NOT NULL, created_at INTEGER NOT NULL, used_at INTEGER NOT NULL,
+                content TEXT NOT NULL
+            );
         """)
         db.execute("INSERT OR IGNORE INTO registration_settings(id,require_setup_code) VALUES(1,0)")
         if "is_super_admin" not in {row["name"] for row in db.execute("PRAGMA table_info(users)")}:
@@ -358,13 +484,28 @@ def initialize_database(path):
             db.execute("PRAGMA user_version=1")
 
 
-def create_home(db, user_id, name="Home", panels=None):
+def create_home(db, user_id, name="Home", panels=None, rooms=(), floors=()):
     panels = panels or [initial_panel(secrets.randbelow(2**45) + 1)]
-    clean = validate_home({"name": name, "panels": panels})
+    clean = validate_home({"name": name, "panels": panels, "rooms": list(rooms), "floors": list(floors)})
     cursor = db.execute("INSERT INTO homes(name,content) VALUES(?,?)", (clean["name"], json.dumps(clean, separators=(",", ":"))))
     home_id = cursor.lastrowid
     db.execute("INSERT INTO memberships(home_id,user_id,role) VALUES(?,?,'owner')", (home_id, user_id))
     return {"id": home_id, **clean, "revision": 1, "role": "owner"}
+
+
+def keep_backup(db, home_id, label, token_id=None):
+    """Keep the home as it is now, so changes made by an agent can be undone."""
+    now = int(time.time())
+    if token_id is not None:
+        recent = db.execute("SELECT id FROM home_backups WHERE home_id=? AND token_id=? AND used_at>? ORDER BY id DESC LIMIT 1",
+                            (home_id, token_id, now - AGENT_RUN)).fetchone()
+        if recent:
+            db.execute("UPDATE home_backups SET used_at=? WHERE id=?", (now, recent["id"]))
+            return
+    db.execute("""INSERT INTO home_backups(home_id,token_id,label,created_at,used_at,content)
+                  SELECT id,?,?,?,?,content FROM homes WHERE id=?""", (token_id, label, now, now, home_id))
+    db.execute("""DELETE FROM home_backups WHERE home_id=? AND id NOT IN
+                  (SELECT id FROM home_backups WHERE home_id=? ORDER BY id DESC LIMIT ?)""", (home_id, home_id, KEPT_BACKUPS))
 
 
 class PanelbookServer(ThreadingHTTPServer):
@@ -449,6 +590,17 @@ class PanelbookHandler(BaseHTTPRequestHandler):
         self.send_header("Referrer-Policy", "same-origin")
         if cookie:
             self.send_header("Set-Cookie", cookie)
+        if status == 401 and self.path.startswith("/api/v1"):
+            self.send_header("WWW-Authenticate", "Bearer")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def agent_body(self, body, content_type):
+        self.send_response(200)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
         self.end_headers()
         self.wfile.write(body)
 
@@ -531,9 +683,13 @@ class PanelbookHandler(BaseHTTPRequestHandler):
 
     def dispatch(self, method):
         try:
+            path = urlsplit(self.path).path
+            if path == "/api/v1" or path.startswith("/api/v1/"):
+                # Only a token counts here, never a cookie, so another site can't act for a signed-in user.
+                self.agent_route(method, path.strip("/").split("/")[2:])
+                return
             if method != "GET" and not self.same_origin():
                 raise ApiError(403, "Request origin is not allowed.")
-            path = urlsplit(self.path).path
             if method == "GET":
                 self.get_route(path)
             elif method == "POST":
@@ -544,6 +700,8 @@ class PanelbookHandler(BaseHTTPRequestHandler):
                 self.delete_route(path)
         except ApiError as error:
             self.json_response({"error": str(error)}, error.status)
+        except agent_api.AgentError as error:
+            self.json_response({"error": str(error), **({"problems": error.problems} if error.problems else {})}, error.status)
         except (BrokenPipeError, ConnectionResetError):
             pass
         except Exception as error:
@@ -561,6 +719,83 @@ class PanelbookHandler(BaseHTTPRequestHandler):
 
     def do_DELETE(self):
         self.dispatch("DELETE")
+
+    def require_token(self, db):
+        """The API token on this request, with its user. Its rights never exceed the user's own role in a home."""
+        scheme, _, value = self.headers.get("Authorization", "").partition(" ")
+        if scheme.lower() != "bearer" or not value.strip():
+            raise ApiError(401, "Send your Panelbook token in the header \"Authorization: Bearer pb_...\". The user makes one in Panelbook under Files & account, AI access.")
+        token = db.execute("""SELECT t.id,t.name,t.home_id,t.can,t.expires_at,t.last_used_at,t.user_id,u.is_local FROM api_tokens t
+                              JOIN users u ON u.id=t.user_id WHERE t.token_hash=?""", (hashlib.sha256(value.strip().encode("utf-8")).hexdigest(),)).fetchone()
+        now = int(time.time())
+        if token is None or token["is_local"] and not self.is_local_request():
+            raise ApiError(401, "This token is not valid. It may have been revoked. Ask the user for a new one.")
+        if token["expires_at"] is not None and token["expires_at"] <= now:
+            raise ApiError(401, "This token has expired. Ask the user for a new one.")
+        if token["last_used_at"] is None or token["last_used_at"] < now - 60:
+            db.execute("UPDATE api_tokens SET last_used_at=? WHERE id=?", (now, token["id"]))
+            db.commit()
+        return token
+
+    def agent_homes(self, db, token):
+        rows = db.execute("""SELECT h.id,h.name,h.content,h.revision,m.role FROM homes h JOIN memberships m ON m.home_id=h.id
+                             WHERE m.user_id=? AND (? IS NULL OR h.id=?) ORDER BY h.id""", (token["user_id"], token["home_id"], token["home_id"])).fetchall()
+        can = [name for name in token["can"].split() if name in agent_api.PERMISSIONS]
+        return {row["id"]: (row, can if row["role"] in ("owner", "editor") else []) for row in rows}
+
+    def agent_route(self, method, parts):
+        """Requests from AI agents and scripts. agent_api.GUIDE documents them."""
+        if not parts and method == "GET":
+            self.agent_body(agent_api.GUIDE.encode("utf-8"), "text/markdown; charset=utf-8")
+            return
+        query = {key: values[-1] for key, values in parse_qs(urlsplit(self.path).query).items()}
+        with database(self.server.db_path) as db:
+            token = self.require_token(db)
+            homes = self.agent_homes(db, token)
+            if parts == ["homes"] and method == "GET":
+                self.json_response({"token": {"name": token["name"], "expires": None if token["expires_at"] is None else datetime.fromtimestamp(token["expires_at"], timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")},
+                                    "homes": [{"id": row["id"], "name": row["name"], "revision": row["revision"], "role": row["role"], "can": ["read", *can]} for row, can in homes.values()]})
+                return
+            action = parts[2] if len(parts) == 3 else ""
+            if len(parts) not in (2, 3) or parts[0] != "homes" or (method, action) not in (("GET", ""), ("GET", "image"), ("POST", "apply")):
+                raise ApiError(404, "Not found. GET /api/v1 lists what there is.")
+            home_id = int(parts[1]) if parts[1].isdecimal() and len(parts[1]) < 16 else 0
+            if home_id not in homes:
+                raise ApiError(404, "This token can't open that home. It can open: %s." % (", ".join("%d (%s)" % (key, row["name"]) for key, (row, _) in homes.items()) or "none"))
+            row, can = homes[home_id]
+            if method == "POST":
+                self.agent_apply(db, token, home_id, can, query)
+                return
+            book = agent_api.Book(json.loads(row["content"]))
+            if action == "image":
+                room = book.plan(query["room"]) if query.get("room") else None
+                floor = next((item for item in book.floors if agent_api.norm(item["name"]) == agent_api.norm(query.get("floor"))), None)
+                if room is None and floor is None:
+                    raise ApiError(404, "Add ?floor= or ?room= with a name. Floors: %s. Rooms with a plan: %s." %
+                                   (", ".join(item["name"] for item in book.floors) or "none", ", ".join(item["name"] for item in book.rooms) or "none"))
+                self.agent_body(agent_api.draw(book, None if room else floor, room), "image/png")
+                return
+            self.json_response({"id": home_id, "revision": row["revision"], "role": row["role"], "can": ["read", *can], **book.describe()})
+
+    def agent_apply(self, db, token, home_id, can, query):
+        if not can:
+            raise ApiError(403, "This token can only read this home.")
+        document = self.request_json(MAX_AGENT_BODY)
+        dry_run = document.get("dry_run") is True or query.get("dry_run", "") in ("1", "true", "yes")
+        # Everything from reading to saving happens in one transaction, so nobody else's changes are lost.
+        db.execute("BEGIN IMMEDIATE")
+        row = db.execute("SELECT content,revision FROM homes WHERE id=?", (home_id,)).fetchone()
+        update = agent_api.Update(json.loads(row["content"]), can)
+        original = agent_api.Book(json.loads(row["content"])).home
+        changed = update.run(document) != original
+        clean = validate_home(update.home)
+        revision = row["revision"]
+        if changed and not dry_run:
+            keep_backup(db, home_id, "Before changes by %s" % token["name"], token["id"])
+            revision += 1
+            db.execute("UPDATE homes SET name=?,content=?,revision=? WHERE id=?", (clean["name"], json.dumps(clean, separators=(",", ":")), revision, home_id))
+        db.commit()
+        self.json_response({"saved": bool(changed and not dry_run), "dry_run": dry_run, "revision": revision, **update.result()})
 
     def get_route(self, path):
         if path in STATIC:
@@ -620,6 +855,17 @@ class PanelbookHandler(BaseHTTPRequestHandler):
                 homes = [{"id": row["id"], **json.loads(row["content"]), "revision": row["revision"], "role": row["role"]} for row in rows]
                 self.json_response({"homes": homes})
                 return
+            if path == "/api/revisions":
+                rows = db.execute("SELECT h.id,h.revision FROM homes h JOIN memberships m ON m.home_id=h.id WHERE m.user_id=?", (user["id"],)).fetchall()
+                self.json_response({"homes": {str(row["id"]): row["revision"] for row in rows}})
+                return
+            if path == "/api/tokens":
+                db.execute("DELETE FROM api_tokens WHERE expires_at<?", (int(time.time()) - 30 * 86400,))
+                rows = db.execute("""SELECT t.id,t.name,t.hint,t.can,t.home_id,t.created_at,t.expires_at,t.last_used_at,h.name AS home FROM api_tokens t
+                                     LEFT JOIN homes h ON h.id=t.home_id WHERE t.user_id=? ORDER BY t.id DESC""", (user["id"],)).fetchall()
+                self.json_response({"tokens": [{"id": row["id"], "name": row["name"], "hint": row["hint"], "can": row["can"].split(), "homeId": row["home_id"], "homeName": row["home"],
+                                                "createdAt": row["created_at"], "expiresAt": row["expires_at"], "lastUsedAt": row["last_used_at"]} for row in rows]})
+                return
             if path == "/api/users":
                 users = db.execute("SELECT id,username,is_admin,is_super_admin FROM users ORDER BY username COLLATE NOCASE").fetchall()
                 self.json_response({"users": [{"id": row["id"], "username": row["username"], "isAdmin": bool(row["is_admin"]), "isSuperAdmin": bool(row["is_super_admin"])}
@@ -638,6 +884,12 @@ class PanelbookHandler(BaseHTTPRequestHandler):
                 rows = db.execute("""SELECT u.id,u.username,m.role FROM memberships m JOIN users u ON u.id=m.user_id
                                      WHERE m.home_id=? ORDER BY u.username COLLATE NOCASE""", (home_id,)).fetchall()
                 self.json_response({"members": [dict(row) for row in rows]})
+                return
+            if len(parts) == 4 and parts[0] == "api" and parts[1] == "homes" and parts[3] == "backups":
+                home_id = int(parts[2]) if parts[2].isdecimal() else 0
+                self.require_role(db, home_id, user["id"], ("owner", "editor"))
+                rows = db.execute("SELECT id,label,created_at FROM home_backups WHERE home_id=? ORDER BY id DESC", (home_id,)).fetchall()
+                self.json_response({"backups": [{"id": row["id"], "label": row["label"], "createdAt": row["created_at"]} for row in rows]})
                 return
         raise ApiError(404, "Not found.")
 
@@ -774,6 +1026,7 @@ class PanelbookHandler(BaseHTTPRequestHandler):
                 new_hash = password_hash(data.get("newPassword"))
                 db.execute("UPDATE users SET password_hash=? WHERE id=?", (new_hash, user["id"]))
                 db.execute("DELETE FROM sessions WHERE user_id=? AND token_hash<>?", (user["id"], user["token_hash"]))
+                db.execute("DELETE FROM api_tokens WHERE user_id=?", (user["id"],))
                 db.commit()
                 self.json_response({"ok": True})
                 return
@@ -841,6 +1094,24 @@ class PanelbookHandler(BaseHTTPRequestHandler):
                 new_hash = password_hash(data.get("password"))
                 db.execute("UPDATE users SET password_hash=? WHERE id=?", (new_hash, target["id"]))
                 db.execute("DELETE FROM sessions WHERE user_id=?", (target["id"],))
+                db.execute("DELETE FROM api_tokens WHERE user_id=?", (target["id"],))
+                db.commit()
+                self.json_response({"ok": True})
+                return
+            if path == "/api/tokens":
+                self.json_response(self.create_token(db, user, data), 201)
+                return
+            if len(parts) == 4 and parts[:2] == ["api", "homes"] and parts[3] == "restore":
+                home_id = int(parts[2]) if parts[2].isdecimal() else 0
+                self.require_role(db, home_id, user["id"], ("owner", "editor"))
+                db.execute("BEGIN IMMEDIATE")
+                backup = db.execute("SELECT content,created_at FROM home_backups WHERE id=? AND home_id=?",
+                                    (data.get("backupId") if valid_id(data.get("backupId")) else 0, home_id)).fetchone()
+                if backup is None:
+                    raise ApiError(404, "That restore point is no longer available.")
+                clean = validate_home(json.loads(backup["content"]))
+                keep_backup(db, home_id, "Before restoring an earlier version")
+                db.execute("UPDATE homes SET name=?,content=?,revision=revision+1 WHERE id=?", (clean["name"], json.dumps(clean, separators=(",", ":")), home_id))
                 db.commit()
                 self.json_response({"ok": True})
                 return
@@ -891,6 +1162,11 @@ class PanelbookHandler(BaseHTTPRequestHandler):
                 if type(revision) is not int:
                     raise ApiError(400, "Missing home revision.")
                 db.execute("BEGIN IMMEDIATE")
+                if "rooms" not in data:
+                    # A tab opened before room plans existed must not erase them.
+                    stored = db.execute("SELECT content FROM homes WHERE id=?", (home_id,)).fetchone()
+                    previous = json.loads(stored["content"]) if stored else {}
+                    clean["rooms"], clean["floors"] = previous.get("rooms", []), previous.get("floors", [])
                 result = db.execute("UPDATE homes SET name=?,content=?,revision=revision+1 WHERE id=? AND revision=?",
                                     (clean["name"], json.dumps(clean, separators=(",", ":")), home_id, revision))
                 if result.rowcount != 1:
@@ -955,6 +1231,13 @@ class PanelbookHandler(BaseHTTPRequestHandler):
                 db.commit()
                 self.json_response({"ok": True})
                 return
+            if len(parts) == 3 and parts[:2] == ["api", "tokens"]:
+                token_id = int(parts[2]) if parts[2].isdecimal() else 0
+                if not db.execute("DELETE FROM api_tokens WHERE id=? AND user_id=?", (token_id, user["id"])).rowcount:
+                    raise ApiError(404, "Token not found.")
+                db.commit()
+                self.json_response({"ok": True})
+                return
             if len(parts) == 3 and parts[:2] == ["api", "setup-codes"]:
                 if not user["is_admin"] or user["is_local"]:
                     raise ApiError(403, "Only an administrator can manage setup codes.")
@@ -965,6 +1248,26 @@ class PanelbookHandler(BaseHTTPRequestHandler):
                 self.json_response({"ok": True})
                 return
         raise ApiError(404, "Not found.")
+
+    def create_token(self, db, user, data):
+        name, can, home_id, days = data.get("name"), data.get("can"), data.get("homeId"), data.get("days")
+        if not isinstance(name, str) or not 1 <= len(name.strip()) <= 60:
+            raise ApiError(400, "Give the token a name of up to 60 characters.")
+        if not isinstance(can, list) or any(item not in agent_api.PERMISSIONS for item in can):
+            raise ApiError(400, "Choose what the token may do.")
+        if days is not None and (type(days) is not int or not 1 <= days <= 365):
+            raise ApiError(400, "Choose when the token expires.")
+        if home_id is not None and (not valid_id(home_id) or not db.execute("SELECT 1 FROM memberships WHERE home_id=? AND user_id=?", (home_id, user["id"])).fetchone()):
+            raise ApiError(403, "Choose one of your homes.")
+        if db.execute("SELECT COUNT(*) FROM api_tokens WHERE user_id=?", (user["id"],)).fetchone()[0] >= MAX_TOKENS:
+            raise ApiError(409, "You have %d tokens. Revoke one first." % MAX_TOKENS)
+        # The token itself is never stored, so it can only be shown now.
+        token, now = "pb_" + secrets.token_urlsafe(32), int(time.time())
+        cursor = db.execute("INSERT INTO api_tokens(token_hash,user_id,home_id,name,hint,can,created_at,expires_at) VALUES(?,?,?,?,?,?,?,?)",
+                            (hashlib.sha256(token.encode()).hexdigest(), user["id"], home_id, name.strip(), token[-4:], " ".join(item for item in agent_api.PERMISSIONS if item in can),
+                             now, None if days is None else now + days * 86400))
+        db.commit()
+        return {"id": cursor.lastrowid, "token": token}
 
     def require_admin_target(self, db, user, raw_id):
         if not user["is_admin"] or user["is_local"]:
@@ -1023,8 +1326,8 @@ class PanelbookHandler(BaseHTTPRequestHandler):
                 copy["id"] = id_map[panel["id"]]
                 copy["parentPanelId"] = None if panel.get("parentPanelId") is None else id_map.get(panel["parentPanelId"])
                 mapped.append(copy)
-            clean = validate_home({"name": source.get("name"), "panels": mapped})
-            imported.append(create_home(db, user_id, clean["name"], clean["panels"]))
+            clean = validate_home({"name": source.get("name"), "panels": mapped, "rooms": source.get("rooms", []), "floors": source.get("floors", [])})
+            imported.append(create_home(db, user_id, clean["name"], clean["panels"], clean["rooms"], clean["floors"]))
         return imported
 
 
@@ -1049,7 +1352,8 @@ def reset_password(db_path, username):
     with database(db_path) as db:
         db.execute("UPDATE users SET password_hash=? WHERE id=?", (new_hash, user["id"]))
         db.execute("DELETE FROM sessions WHERE user_id=?", (user["id"],))
-    print("Password changed for %s. Existing sign-ins for this user were ended." % username)
+        db.execute("DELETE FROM api_tokens WHERE user_id=?", (user["id"],))
+    print("Password changed for %s. Existing sign-ins and API tokens for this user were ended." % username)
 
 
 def main():

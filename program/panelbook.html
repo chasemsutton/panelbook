@@ -16,8 +16,7 @@
     <div class="nav-caption">Workspace</div>
     <nav id="mobileTabs" class="mobile-tabs" aria-label="Sections">
         <button type="button" data-mobile-tab="layout"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3h14v18H5zM12 3v18M5 8h14M5 13h14M5 18h14"/></svg>Breaker map</button>
-    <button type="button" data-mobile-tab="circuits"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M13 2 5 14h6l-1 8 8-12h-6z"/></svg>Circuits <span id="tabCircuitCount"></span></button>
-    <button type="button" data-mobile-tab="points"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h12v18H6zM10 9v2M14 9v2M10 15h4"/></svg>Outlets <span id="tabPointCount"></span></button>
+    <button type="button" data-mobile-tab="points"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3h18v18h-7M10 21H3V3M3 12h7M14 12h7M14 21a7 7 0 0 0-4-6"/></svg>Rooms <span id="tabPointCount"></span></button>
   </nav>
 
     <div class="nav-caption panels-caption">Panels<button data-dialog="panelsDialog" aria-label="Manage homes and panels">+</button></div>
@@ -29,7 +28,7 @@
       <div id="updateActions" class="update-actions" hidden><button id="checkUpdatesBtn" class="button subtle" type="button">Check for updates</button></div>
       <button id="exportBtn" class="button subtle" type="button">Export JSON</button>
       <button id="importBtn" class="button" type="button">Import JSON</button>
-      <span id="signedInAs" class="signed-in-as"></span><label id="autoCloseControl" class="auto-close-control" hidden><input id="autoCloseCheckbox" type="checkbox"> Close server when all tabs close</label><button id="convertLoginBtn" class="button subtle" type="button" hidden>Create login</button><button id="manageUsersBtn" class="button subtle" type="button" hidden>Admin settings</button><button id="changePasswordBtn" class="button subtle" type="button">Password</button><button id="logoutBtn" class="button subtle" type="button">Sign out</button>
+      <span id="signedInAs" class="signed-in-as"></span><label id="autoCloseControl" class="auto-close-control" hidden><input id="autoCloseCheckbox" type="checkbox"> Close server when all tabs close</label><button id="apiAccessBtn" class="button subtle" type="button">AI access</button><button id="convertLoginBtn" class="button subtle" type="button" hidden>Create login</button><button id="manageUsersBtn" class="button subtle" type="button" hidden>Admin settings</button><button id="changePasswordBtn" class="button subtle" type="button">Password</button><button id="logoutBtn" class="button subtle" type="button">Sign out</button>
       <input id="importFile" type="file" accept="application/json,.json" hidden>
 <span id="brandSubtitle"></span>
     </nav>
@@ -97,8 +96,10 @@
             </symbol>
           </defs>
         </svg>
+        <div id="looseCircuits"></div>
         <div id="panelGrid" class="panel-grid" aria-label="Breaker positions"></div>
         <p id="dragHint" class="hint"></p>
+        <p class="hint table-link"><button id="openCircuitTable" class="detail-link" type="button">Edit circuits as a table</button></p>
       </div>
       <aside class="side-area">
         <section class="card inspector">
@@ -176,30 +177,22 @@
         <div class="dialog-actions"><button class="button" value="cancel">Cancel</button><button class="button primary" value="move">Move / swap</button></div>
       </form>
     </dialog>
-    <section class="directory card summary-view" id="circuitDirectory" data-mobile="circuits">
-      <div class="directory-heading"><div><div class="eyebrow">CIRCUIT RECORDS</div><h2>Circuits <span id="circuitCount" class="count">0</span></h2><p>Open a circuit for protection and verification records, or select its breaker to see it on the map.</p></div><button id="addCircuitBtn" class="button primary" type="button">+ Add circuit</button></div>
-      <div class="room-tools">
-        <div class="segments"><button id="summaryView" aria-pressed="true">Overview</button><button id="circuitListView" aria-pressed="false">Table</button></div>
-        <button class="button undo-batch" hidden>↶ Undo</button>
-      </div>
-      <div id="circuitBoard">
-        <div class="filters"><input type="search" id="circuitQuery" placeholder="Find a circuit, room or outlet" aria-label="Search circuit overview"><select id="circuitFilter" aria-label="Filter circuits"><option value="all">All circuits</option><option value="free">No breaker</option><option value="empty">No outlets</option><option value="recheck">Needs rechecking</option></select></div>
-        <div id="circuitCards"></div>
-      </div>
+    <section class="directory card" id="circuitDirectory" data-mobile="circuits">
+      <div class="directory-heading"><div><h2>Circuit table <span id="circuitCount" class="count">0</span></h2><p>Edit many circuits at once, or search across panels.</p></div><button id="closeCircuitTable" class="button" type="button">← Breaker map</button><button id="addCircuitBtn" class="button primary" type="button">+ Add circuit</button></div>
       <div class="directory-search"><label>Search circuits<input id="circuitSearch" type="search" placeholder="Search circuits" autocomplete="off"></label><label>Search in<select id="circuitSearchColumn"><option value="all">All fields</option><option value="assignment">Breaker</option><option value="name">Friendly name</option><option value="voltage">Voltage</option><option value="amps">Amps</option><option value="gauge">Wire</option><option value="labelMode">Breaker label</option><option value="verification">Verification</option><option value="protection">Protection / reset location</option></select></label><label>Search scope<select id="circuitSearchScope"><option value="panel">This panel</option><option value="tree">All panels in this tree</option><option value="home">All panels in this location / home</option></select></label><p id="circuitSearchStatus" class="search-status" role="status" aria-live="polite" hidden></p></div>
       <div id="circuitTableScroll" class="table-scroll"><table id="circuitTable" class="circuits-table"><thead><tr><th><button type="button" data-sort-table="circuits" data-sort-key="assignment">Breaker</button></th><th><button type="button" data-sort-table="circuits" data-sort-key="name">Friendly name</button></th><th><button type="button" data-sort-table="circuits" data-sort-key="voltage">Voltage</button></th><th><button type="button" data-sort-table="circuits" data-sort-key="amps">Amps</button></th><th><button type="button" data-sort-table="circuits" data-sort-key="gauge">Wire</button></th><th><button type="button" data-sort-table="circuits" data-sort-key="labelMode">Breaker label</button></th><th><span class="sr-only">Delete</span></th></tr></thead><tbody id="circuitRows"></tbody></table></div>
       <div id="circuitSearchResults" class="table-scroll search-results" hidden><table><thead><tr><th>Panel</th><th>Breaker</th><th>Friendly name</th><th>Voltage</th><th>Amps</th><th>Wire</th><th>Breaker label</th><th>Open</th></tr></thead><tbody id="circuitSearchRows"></tbody></table></div>
       <div id="emptyCircuits" class="empty">No circuits yet. Add a circuit to begin documenting your panel.</div>
     </section>
     <section class="directory card points-section rooms-view" data-mobile="points">
-      <div class="directory-heading"><div><h2>Outlets &amp; switches <span id="pointCount" class="count">0</span></h2><p>Group outlets and switches by room. Open a card to edit its details.</p></div><button id="addPointBtn" class="button primary" type="button">+ Add outlets</button></div>
+      <div class="directory-heading"><div><h2>Rooms</h2><p>Draw each room and place its outlets, switches and lights. <span id="pointCount">0</span> recorded in this panel.</p></div><button id="addRoomBtn" class="button primary" type="button">+ Add room</button></div>
       <div class="room-tools">
         <div class="segments"><button id="roomView" aria-pressed="true">Rooms</button><button id="listView" aria-pressed="false">Table</button></div>
         <button class="button undo-batch" hidden>↶ Undo</button>
-        <button class="button" id="organizeBtn">Set rooms in bulk</button>
+        <button id="addPointBtn" class="button" type="button">+ Add outlets</button><button class="button" id="organizeBtn">Set rooms</button>
       </div>
       <div id="roomBoard">
-        <div class="filters"><input type="search" id="roomSearch" placeholder="Find a room, outlet or circuit" aria-label="Search rooms and outlets"><select id="roomFilter" aria-label="Filter outlets"><option value="all">All outlets</option><option value="free">Unassigned</option><option value="missing">No room</option><option value="recheck">Needs rechecking</option></select></div>
+        <div class="filters"><input type="search" id="roomSearch" placeholder="Find a room, outlet or circuit" aria-label="Search rooms and outlets"></div>
         <div id="roomGroups"></div>
       </div>
       <div class="directory-search"><label>Search outlets / switches<input id="pointSearch" type="search" placeholder="Search outlets / switches" autocomplete="off"></label><label>Search in<select id="pointSearchColumn"><option value="all">All fields</option><option value="circuitId">Circuit</option><option value="name">Friendly name</option><option value="room">Room</option><option value="location">Location / description</option><option value="id">No.</option><option value="verification">Verification</option><option value="protection">Protection / reset location</option></select></label><label>Search scope<select id="pointSearchScope"><option value="panel">This panel</option><option value="tree">All panels in this tree</option><option value="home">All panels in this location / home</option></select></label><p id="pointSearchStatus" class="search-status" role="status" aria-live="polite" hidden></p></div>
@@ -208,6 +201,53 @@
       <div id="emptyPoints" class="empty">No points yet. Add a point and link it to a circuit.</div>
     </section>
     <datalist id="roomNames"></datalist>
+    <dialog id="houseDialog" class="plan-dialog" tabindex="-1" autofocus aria-label="Whole house">
+      <header><button class="icon-btn" data-close aria-label="Back to rooms"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 5-7 7 7 7"/></svg></button>
+        <div id="houseFloors" aria-label="Floors"></div>
+        <button class="icon-btn" id="houseUndo" aria-label="Undo"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5 3 11l6 6M3 11h11q7 0 7 8"/></svg></button>
+        <button class="button" id="houseEdit">Arrange</button></header>
+      <div class="plan-stage"><svg id="houseCanvas" role="img" aria-label="Plan of this floor"></svg>
+        <div class="plan-empty"><p id="houseEmptyText"></p><button class="button primary" id="houseStart">Put rooms together</button></div>
+        <button class="button" id="houseFit">Show all</button>
+        <p id="houseMessage" class="plan-message" role="status" aria-live="polite"></p></div>
+      <div id="houseTools" class="plan-tools" role="toolbar" aria-label="Arrange tools">
+        <button data-tool="move"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2v20M2 12h20M9 5l3-3 3 3M9 19l3 3 3-3M5 9l-3 3 3 3M19 9l3 3-3 3"/></svg>Move rooms</button>
+        <button data-tool="match"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 4H3v16h7M14 4h7v16h-7M12 3v18" /></svg>Match walls</button>
+      </div>
+      <div id="housePanel"></div>
+    </dialog>
+    <dialog id="roomDialog" class="app-dialog" tabindex="-1" autofocus aria-labelledby="roomFormTitle">
+      <form id="roomForm">
+        <div class="modal-heading"><h2 id="roomFormTitle">Add a room</h2><button type="button" class="icon-btn" data-close aria-label="Cancel">×</button></div>
+        <label class="dialog-field" id="roomNameField">Room name<input id="roomName" list="roomNames" maxlength="80" placeholder="e.g. Kitchen" autocomplete="off"></label>
+        <fieldset class="room-shapes"><legend>Start with</legend>
+          <label><input type="radio" name="roomShape" value="box" checked><svg viewBox="0 0 40 30" aria-hidden="true"><path d="M4 4h32v22H4z"/></svg>Rectangle</label>
+          <label><input type="radio" name="roomShape" value="ell"><svg viewBox="0 0 40 30" aria-hidden="true"><path d="M4 4h17v10h15v12H4z"/></svg>L-shape</label>
+          <label><input type="radio" name="roomShape" value="blank"><svg viewBox="0 0 40 30" aria-hidden="true"><path d="M5 25 24 6l8 8-19 19M20 10l8 8" transform="translate(2 -4)"/></svg>My own walls</label>
+        </fieldset>
+        <div class="pair" id="roomSizes"><label class="dialog-field">Width, feet<input id="roomWidth" inputmode="decimal" value="12" autocomplete="off"></label><label class="dialog-field">Depth, feet<input id="roomDepth" inputmode="decimal" value="10" autocomplete="off"></label></div>
+        <p>A rough size is fine. You can drag walls or type exact lengths afterward.</p>
+        <p id="roomError" class="dialog-warning" role="alert"></p>
+        <div class="dialog-actions"><button type="button" class="button" data-close>Cancel</button><button class="button primary">Draw room</button></div>
+      </form>
+    </dialog>
+    <dialog id="planDialog" class="plan-dialog" tabindex="-1" autofocus aria-label="Room plan">
+      <header><button class="icon-btn" data-close aria-label="Back to rooms"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 5-7 7 7 7"/></svg></button>
+        <input id="planName" maxlength="80" aria-label="Room name" autocomplete="off">
+        <button class="icon-btn" id="planUndo" aria-label="Undo"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5 3 11l6 6M3 11h11q7 0 7 8"/></svg></button>
+        <button class="button" id="planEdit">Edit plan</button></header>
+      <div class="plan-stage"><svg id="planCanvas" role="img" aria-label="Plan of the room and its outlets"></svg>
+        <div id="planEmpty" class="plan-empty"><p>This room has no plan yet.</p><button class="button primary" id="planDraw">Draw this room</button></div>
+        <p id="planMessage" class="plan-message" role="status" aria-live="polite"></p></div>
+      <div id="planTools" class="plan-tools" role="toolbar" aria-label="Plan tools">
+        <button data-tool="move"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 3 14 8-6 2-3 6z"/></svg>Select</button>
+        <button data-tool="wall"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20V5h16" stroke-width="3.4"/></svg>Wall</button>
+        <button data-tool="door"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 20V5M5 20h15A15 15 0 0 0 5 5"/></svg>Door</button>
+        <button data-tool="counter"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h18v10H3zM14 7v10"/></svg>Counter</button>
+        <button data-tool="outlet"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 2h14v20H5zM9 8v3m6-3v3m-5 5q2-3 4 0"/></svg>Outlet</button>
+      </div>
+      <div id="planPanel"></div>
+    </dialog>
     <dialog id="picker" class="app-dialog" aria-labelledby="pickerTitle">
       <header>
         <div class="modal-heading"><div><div class="eyebrow" id="pickerContext"></div><h2 id="pickerTitle">Assign outlets</h2></div><button class="icon-btn" data-close aria-label="Cancel">×</button></div>
@@ -232,10 +272,11 @@
         <div class="modal-heading"><h2 id="pointTitle">Add outlets</h2><button type="button" class="icon-btn" data-close aria-label="Cancel">×</button></div>
         <label class="dialog-field">Room<input id="editRoom" list="roomNames" maxlength="80" placeholder="e.g. Kitchen"></label>
         <label class="dialog-field"><span id="nameLabel">Outlet or switch names · one per line</span><textarea rows="4" id="pointNames" placeholder="Counter left&#10;Counter right&#10;Overhead switch"></textarea></label>
+        <label class="dialog-field">Type<select id="editKind"><option value="">Work it out from the name</option><option value="outlet">Outlet</option><option value="switch">Switch</option><option value="light">Light</option><option value="other">Something else</option></select></label>
         <label class="dialog-field">Location notes<textarea id="pointNotes" rows="2" maxlength="500" placeholder="e.g. Left of sink"></textarea></label>
         <label class="dialog-field" id="editLink">Circuit<select id="editCircuit"></select></label>
         <p id="pointError" class="dialog-warning" role="alert"></p>
-        <button type="button" id="locatePoint" class="detail-link"></button><div class="dialog-actions"><button type="button" class="button" data-close>Cancel</button><button class="button primary" id="savePoint">Add outlets</button></div>
+        <button type="button" id="locatePoint" class="detail-link"></button><div class="dialog-actions"><button type="button" class="button danger-button" id="deletePoint">Delete</button><button type="button" class="button" data-close>Cancel</button><button class="button primary" id="savePoint">Add outlets</button></div>
       </form>
     </dialog>
     <dialog class="app-dialog" id="finder" aria-labelledby="findTitle">
@@ -256,6 +297,37 @@
   <dialog id="convertDialog" class="app-dialog" aria-labelledby="convertTitle"><form method="dialog"><h2 id="convertTitle">Make this a subpanel</h2><p>Choose an unused, assigned 240 V feeder with an amp rating at least as high as every breaker in this panel.</p><label class="dialog-field">Source panel<select id="convertParent"></select></label><label class="dialog-field">Feeder circuit<select id="convertFeeder" required></select></label><div class="dialog-actions"><button class="button" type="submit" value="cancel" formnovalidate>Cancel</button><button class="button primary" type="submit" value="confirm">Make subpanel</button></div></form></dialog>
   <dialog id="panelImportDialog" class="app-dialog" aria-labelledby="panelImportTitle"><form method="dialog"><h2 id="panelImportTitle">Import panel</h2><p>Choose where to put the imported panel.</p><fieldset class="dialog-choices" id="panelImportChoices"><label><input type="radio" name="panelImportMode" value="overwrite">Replace an existing panel</label><label><input type="radio" name="panelImportMode" value="main" checked>Add as a new main panel</label><label><input type="radio" name="panelImportMode" value="sub">Add as a new subpanel</label></fieldset><div id="importOverwriteFields"><label class="dialog-field">Panel to replace<select id="importTargetPanel"></select></label><p id="importImpact" class="dialog-warning"></p></div><div id="importSubFields"><label class="dialog-field">Source panel<select id="importParent"></select></label><label class="dialog-field">Feeder circuit<select id="importFeeder"></select></label></div><div class="dialog-actions"><button class="button" type="submit" value="cancel" formnovalidate>Cancel</button><button class="button primary" type="submit" value="confirm">Import panel</button></div></form></dialog>
   <dialog id="updateDialog" class="app-dialog" aria-labelledby="updateTitle"><h2 id="updateTitle">Panelbook updates</h2><p id="updateMessage" role="status" aria-live="polite"></p><div class="dialog-actions"><button id="updateCancelBtn" class="button" type="button">Close</button><button id="updateInstallBtn" class="button primary" type="button" hidden>Install update</button></div></dialog>
+  <dialog id="apiDialog" class="app-dialog" tabindex="-1" autofocus aria-labelledby="apiTitle">
+    <div class="modal-heading"><h2 id="apiTitle">AI access</h2><button class="icon-btn" type="button" data-close aria-label="Close">×</button></div>
+    <p>Let an AI agent fill in your home for you. Make a token, then give the agent the instructions along with photos of your panel, a video walkthrough or a map view.</p>
+    <p id="tokenError" class="dialog-warning" role="alert"></p>
+    <div id="tokenResult" hidden>
+      <h3>Give this to your agent</h3>
+      <p>It holds the token, which is only shown now. Treat it like a password.</p>
+      <textarea id="agentText" rows="9" readonly aria-label="Instructions for your agent"></textarea>
+      <p id="tokenReach"></p>
+      <div class="dialog-actions"><button id="tokenAnother" class="button" type="button">New token</button><button id="copyToken" class="button" type="button">Copy token only</button><button id="copyAgentText" class="button primary" type="button">Copy instructions</button></div>
+    </div>
+    <form id="tokenForm">
+      <h3>New token</h3>
+      <label class="dialog-field">Name<input id="tokenName" type="text" maxlength="60" required value="Setup agent" autocomplete="off"></label>
+      <fieldset class="dialog-choices token-rights"><legend>What it may edit</legend>
+        <label><input type="checkbox" name="tokenCan" value="panels" checked><span>Breakers and circuits</span></label>
+        <label><input type="checkbox" name="tokenCan" value="devices" checked><span>Outlets, switches and lights</span></label>
+        <label><input type="checkbox" name="tokenCan" value="rooms" checked><span>Room plans and floors</span></label>
+      </fieldset>
+      <fieldset class="dialog-choices token-rights"><legend>How far it may go</legend>
+        <label><input type="checkbox" name="tokenCan" value="change" checked><span>Change what is already there<small>When off, it can only add things and fill in blanks.</small></span></label>
+        <label><input type="checkbox" name="tokenCan" value="delete"><span>Delete things</span></label>
+      </fieldset>
+      <p>It can always read the home. It can never confirm a circuit, share a home or see your account.</p>
+      <div class="token-pair"><label class="dialog-field">Home<select id="tokenHome"></select></label>
+        <label class="dialog-field">Works for<select id="tokenDays"><option value="1">1 day</option><option value="7" selected>7 days</option><option value="30">30 days</option><option value="365">1 year</option><option value="">Until I revoke it</option></select></label></div>
+      <div class="dialog-actions"><button class="button primary">Make token</button></div>
+    </form>
+    <section id="tokenSection" hidden><h3>Your tokens</h3><div id="tokenList" class="share-members token-list"></div></section>
+    <section id="backupSection" hidden><h3>Restore points</h3><p>Panelbook keeps a copy of this home from before an agent starts changing it.</p><div id="backupList" class="share-members token-list"></div></section>
+  </dialog>
   <dialog id="shareDialog" class="app-dialog" aria-labelledby="shareTitle"><h2 id="shareTitle">Share home</h2><p>Editors can change panels. Viewers can read and export.</p><label class="dialog-field">User<select id="shareUser"></select></label><label class="dialog-field">Access<select id="shareRole"><option value="editor">Editor</option><option value="viewer">Viewer</option></select></label><div id="shareMembers" class="share-members"></div><div class="dialog-actions"><button id="shareCloseBtn" class="button" type="button">Close</button><button id="shareSaveBtn" class="button primary" type="button">Share</button></div></dialog>
   <dialog id="usersDialog" class="app-dialog" aria-labelledby="usersTitle"><h2 id="usersTitle">Admin settings</h2><p>Manage users and setup codes. Deleting a user moves the homes they own to you.</p><section id="registrationSettings" hidden><h3>New account registration</h3><label class="registration-control"><input id="requireSetupCode" type="checkbox"> Require a setup code for new accounts</label><p>When off, anyone who can reach the sign-in page can create an account.</p></section><div id="userList" class="share-members"></div><h3>Add user</h3><p>Create a login, then share a home with that user.</p><label class="dialog-field">Username<input id="newUsername" type="text" maxlength="40" autocomplete="off"></label><label class="dialog-field">Temporary password<input id="newUserPassword" type="password" autocomplete="new-password"></label><button id="usersSaveBtn" class="button primary" type="button">Create user</button><h3>Setup codes</h3><p>Share a code privately. A one-time code expires when used; an unlimited-use code works until revoked.</p><div id="setupCodeList" class="share-members"></div><label class="dialog-field">Code type<select id="setupCodeType"><option value="one">One-time</option><option value="unlimited">Unlimited use</option></select></label><button id="createSetupCodeBtn" class="button primary" type="button">Create setup code</button><p id="newSetupCodeMessage" hidden>Copy this code now. It will not be shown again.</p><input id="newSetupCode" class="code-output" type="text" readonly hidden aria-label="New setup code"><div class="dialog-actions"><button id="usersCloseBtn" class="button" type="button">Close</button></div></dialog>
   <dialog id="resetPasswordDialog" class="app-dialog" aria-labelledby="resetPasswordTitle"><h2 id="resetPasswordTitle">Reset password</h2><p>The user's current sign-ins will end. Give them the new password privately.</p><label class="dialog-field">New temporary password<input id="resetPassword" type="password" minlength="12" autocomplete="new-password"></label><div class="dialog-actions"><button id="resetPasswordCloseBtn" class="button" type="button">Cancel</button><button id="resetPasswordSaveBtn" class="button primary" type="button">Reset password</button></div></dialog>

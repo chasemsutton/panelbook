@@ -1,7 +1,7 @@
 FROM python:3.11-slim
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PANELBOOK_PUBLIC_SCHEME=http
 WORKDIR /app
-COPY program/server.py program/panelbook.html program/app.js program/styles.css /app/program/
+COPY program/server.py program/agent_api.py program/panelbook.html program/app.js program/styles.css /app/program/
 # A fixed UID lets host-side backups and migrations set ownership without
 # looking it up. A new named volume copies /data's ownership from the image.
 RUN groupadd -r -g 10001 panelbook && useradd -r -u 10001 -g panelbook panelbook && mkdir /data && chown panelbook:panelbook /data

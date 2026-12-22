@@ -597,6 +597,85 @@ class ServerTests(unittest.TestCase):
             stored["ratings"] = bad
             self.assertEqual(owner.request(url, "PUT", saved)[0], 400)
 
+    def test_room_plans_and_outlet_positions_survive_save_import_and_older_tabs(self):
+        owner = self.setup_owner()
+        home = self.documented_home(owner)
+        url = f"/api/homes/{home['id']}"
+        room = {"id": 1, "name": "Kitchen", "walls": [{"id": 1, "x1": 0, "y1": 0, "x2": 144, "y2": 0}],
+                "doors": [{"id": 1, "wall": 1, "at": 60, "width": 32, "flip": 1}],
+                "counters": [{"id": 1, "x": 0, "y": 0, "w": 72, "h": 24}]}
+        home["rooms"] = [{**room, "junk": True}]
+        home["panels"][0]["points"][0]["spot"] = {"x": 24, "y": 0, "junk": 1}
+        home["panels"][0]["points"][1]["spot"] = {"x": 1, "y": 1}
+        self.assertEqual(owner.request(url, "PUT", home)[0], 200)
+        saved = owner.request("/api/workspace")[1]["homes"][0]
+        self.assertEqual(saved["rooms"], [room])
+        self.assertEqual(saved["panels"][0]["points"][0]["spot"], {"x": 24, "y": 0})
+        self.assertNotIn("spot", saved["panels"][0]["points"][1], "an outlet without a room has no place on a plan")
+        code, result = owner.request("/api/import", "POST", {"version": 4, "scope": "home", "home": saved})
+        self.assertEqual(code, 201)
+        self.assertEqual(result["homes"][0]["rooms"], [room])
+        older = {key: value for key, value in saved.items() if key != "rooms"}
+        self.assertEqual(owner.request(url, "PUT", older)[0], 200)
+        saved = next(item for item in owner.request("/api/workspace")[1]["homes"] if item["id"] == home["id"])
+        self.assertEqual(saved["rooms"], [room])
+        wall = room["walls"][0]
+        for bad in [None, {}, [None], [room, {**room, "id": 2, "name": " kitchen "}], [{**room, "name": " "}],
+                    [{**room, "walls": [wall, wall]}], [{**room, "walls": [{**wall, "x1": 0.5}]}],
+                    [{**room, "walls": [{**wall, "x2": 9999}]}], [{**room, "walls": []}],
+                    [{**room, "doors": [{**room["doors"][0], "flip": True}]}], [{**room, "counters": None}]]:
+            self.assertEqual(owner.request(url, "PUT", {**saved, "rooms": bad})[0], 400, bad)
+        point = saved["panels"][0]["points"][1]
+        point.update({"name": "", "kind": "switch", "number": 3})
+        self.assertEqual(owner.request(url, "PUT", saved)[0], 200)
+        saved = next(item for item in owner.request("/api/workspace")[1]["homes"] if item["id"] == home["id"])
+        point = saved["panels"][0]["points"][1]
+        self.assertEqual((point["name"], point["kind"], point["number"]), ("", "switch", 3))
+        for key, bad in [("kind", "oven"), ("kind", 1), ("number", 0), ("number", True), ("number", 10000)]:
+            keep = point[key]
+            point[key] = bad
+            self.assertEqual(owner.request(url, "PUT", saved)[0], 400, bad)
+            point[key] = keep
+        for bad in [{"x": 1}, {"x": True, "y": 1}, {"x": 1, "y": 2401}, [1, 2]]:
+            saved["panels"][0]["points"][0]["spot"] = bad
+            self.assertEqual(owner.request(url, "PUT", saved)[0], 400, bad)
+
+    def test_floors_keep_placements_and_drop_matches_whose_walls_are_gone(self):
+        owner = self.setup_owner()
+        home = self.documented_home(owner)
+        url = f"/api/homes/{home['id']}"
+        wall = {"id": 1, "x1": 0, "y1": 0, "x2": 144, "y2": 0}
+        plan = {"doors": [], "counters": []}
+        home["rooms"] = [{**plan, "id": 1, "name": "Kitchen", "walls": [wall, {**wall, "id": 2, "y2": 90}]},
+                         {**plan, "id": 2, "name": "Hall", "walls": [wall]}]
+        join = {"id": 1, "kind": "wall", "a": 1, "aw": 1, "ae": 0, "b": 2, "bw": 1, "be": 0}
+        corner = {**join, "id": 2, "kind": "corner", "aw": 2, "be": 1}
+        place = {"room": 1, "x": 0, "y": -40, "turn": 0}
+        floor = {"id": 1, "name": "1st floor", "rooms": [place, {**place, "room": 2, "turn": 2}], "joins": [join, corner]}
+        home["floors"] = [{**floor, "junk": 1}, {"id": 2, "name": "2nd floor", "rooms": [], "joins": []}]
+        self.assertEqual(owner.request(url, "PUT", home)[0], 200)
+        saved = owner.request("/api/workspace")[1]["homes"][0]
+        self.assertEqual(saved["floors"], [floor, home["floors"][1]])
+        code, result = owner.request("/api/import", "POST", {"version": 4, "scope": "home", "home": saved})
+        self.assertEqual(code, 201)
+        self.assertEqual(result["homes"][0]["floors"], saved["floors"])
+        older = {key: value for key, value in saved.items() if key not in ("rooms", "floors")}
+        self.assertEqual(owner.request(url, "PUT", older)[0], 200)
+        again = lambda: next(item for item in owner.request("/api/workspace")[1]["homes"] if item["id"] == home["id"])
+        saved = again()
+        self.assertEqual(saved["floors"][0], floor)
+        for bad in [None, [None], [floor, floor], [{**floor, "name": " "}], [{**floor, "rooms": [{**place, "turn": 4}]}],
+                    [{**floor, "rooms": [{**place, "x": 0.5}]}], [{**floor, "joins": [{**join, "kind": "other"}]}],
+                    [{**floor, "joins": [{**join, "ae": True}]}], [{**floor, "joins": [join, join]}], [{**floor, "joins": None}]]:
+            self.assertEqual(owner.request(url, "PUT", {**saved, "floors": bad})[0], 400, bad)
+        saved["rooms"][0]["walls"].pop()
+        self.assertEqual(owner.request(url, "PUT", saved)[0], 200)
+        saved = again()
+        self.assertEqual(saved["floors"][0]["joins"], [join])
+        saved["rooms"].pop()
+        self.assertEqual(owner.request(url, "PUT", saved)[0], 200)
+        self.assertEqual(again()["floors"][0], {**floor, "rooms": [place], "joins": []})
+
     def test_circuit_documentation_save_reload_import_and_viewer(self):
         owner = self.setup_owner()
         home = self.documented_home(owner)

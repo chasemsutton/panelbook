@@ -3,7 +3,8 @@
   const STORAGE_KEY = "panelbook-workspace-v4";
   const SORT_KEY = "panelbook-sort-preference-v1";
   const MOBILE_VIEW_KEY = "panelbook-mobile-view-v1";
-  const MOBILE_VIEWS = ["layout","circuits","points"];
+  // The circuit table opens from the breaker map; it has no tab of its own.
+  const MOBILE_VIEWS = ["layout","points","circuits"];
   const phone = window.matchMedia("(max-width:700px)");
   const SORT_FIELDS = {circuits:["assignment","name","voltage","amps","gauge","labelMode"],points:["circuitId","name","location","id"]};
   const GAUGES = {"14":15,"12":20,"10":30,"8":40,"6":55,"4":70,"2":95,"1/0":125};
@@ -48,7 +49,7 @@
     return result;
   }
 
-  function homeSnapshot(h) { return JSON.stringify({name:h.name,panels:h.panels}); }
+  function homeSnapshot(h) { return JSON.stringify({name:h.name,panels:h.panels,rooms:h.rooms||[],floors:h.floors||[]}); }
   function allocatePanelId() {
     let id;
     do {const bytes=crypto.getRandomValues(new Uint8Array(6));id=bytes.reduce((value,byte)=>value*256+byte,0)+1;}
@@ -57,8 +58,9 @@
     return id;
   }
 
-  async function loadWorkspace() {
+  async function loadWorkspace(ready=()=>true) {
     const response=await api("/api/workspace");
+    if(!ready())return false;
     const homes=response.homes;
     for(const h of homes) for(const panel of h.panels) normalizeRatings(panel);
     if(!homes.length)throw Error("No homes are available for this account.");
@@ -68,6 +70,141 @@
     state=selectedPanel;
     savedHomes=new Map(homes.map(h=>[h.id,homeSnapshot(h)]));
     saveBlocked=false;
+    return true;
+  }
+
+  // An AI agent, another person or another tab may be working on the same home.
+  const unsavedEdits = () => saveBlocked || workbook.homes.some(h=>h.role!=="viewer" && homeSnapshot(h)!==savedHomes.get(h.id));
+  function midEdit(typing=true) {
+    const live=["planDialog","houseDialog","apiDialog"],field=document.activeElement;
+    return !!(planView?.drag || houseView?.drag || houseView?.pinch || document.querySelector(".dragging,.drag-ready"))
+      || [...document.querySelectorAll("dialog[open]")].some(d=>!live.includes(d.id))
+      || typing && !!field?.matches?.("input:not([type=checkbox],[type=radio],[readonly]),textarea,select") && !field.closest("#apiDialog");
+  }
+  // Redraw after the records were replaced by newer ones.
+  function showLatest() {
+    selected=selected<=state.spaces?owner(selected):1;
+    if(planView){planView.history=[];if(planView.pick&&!planItem())planView.pick=null;}
+    if(houseView)Object.assign(houseView,{history:[],pick:null,first:null});
+    renderAll();
+  }
+  let pulling=false;
+  async function pullChanges() {
+    if(pulling || !currentUser || document.hidden || document.body.classList.contains("locked") || unsavedEdits() || midEdit())return;
+    pulling=true;
+    try {
+      const {homes}=await api("/api/revisions");
+      await saveQueue;
+      if(workbook.homes.length===Object.keys(homes).length && workbook.homes.every(h=>h.revision>=homes[h.id]))return;
+      if(await loadWorkspace(()=>!unsavedEdits()&&!midEdit())){showLatest();notify("Updated with changes made elsewhere.",true);}
+    } catch { /* The next check tries again. */ }
+    finally { pulling=false; }
+  }
+  // New records from both sides may have the same number. The ones made here get a new one, along with every link to them.
+  function renumberNew(base,mine,theirs) {
+    const text=JSON.stringify,find=(list,id)=>list.find(item=>item.id===id);
+    const renumber=(b,m,t)=>{
+      const ids=new Map();
+      let last=Math.max(0,...m.map(item=>item.id),...t.map(item=>item.id));
+      for(const item of m){
+        const other=find(t,item.id);
+        if(other&&!find(b,item.id)&&text(other)!==text(item))ids.set(item.id,++last);
+      }
+      for(const item of m)swap(item,"id",ids);
+      return ids;
+    };
+    const swap=(item,key,ids)=>{if(item&&ids.has(item[key]))item[key]=ids.get(item[key]);};
+    for(const panel of mine.panels){
+      const b=find(base.panels,panel.id),t=find(theirs.panels,panel.id);
+      if(!b||!t)continue;
+      // Links first, so records are compared with the numbers they will be saved with.
+      const circuits=renumber(b.circuits,panel.circuits,t.circuits);
+      for(const p of panel.points)swap(p,"circuitId",circuits);
+      const points=renumber(b.points,panel.points,t.points);
+      for(const record of [...panel.circuits,...panel.points])swap(record.protection,"devicePointId",points);
+      for(const child of mine.panels)if(child.parentPanelId===panel.id)swap(child,"parentCircuitId",circuits);
+      for(const list of [panel.circuits,panel.points]){
+        const key=list===panel.points?"nextPointId":"nextCircuitId";
+        panel[key]=Math.max(panel[key],nextPlanId(list));
+      }
+    }
+    const joins=mine.floors.flatMap(f=>f.joins);
+    for(const room of mine.rooms){
+      const b=find(base.rooms,room.id),t=find(theirs.rooms,room.id);
+      if(!b||!t)continue;
+      const walls=renumber(b.walls,room.walls,t.walls);
+      for(const d of room.doors)swap(d,"wall",walls);
+      for(const key of ["doors","counters"])renumber(b[key],room[key],t[key]);
+      for(const j of joins){if(j.a===room.id)swap(j,"aw",walls);if(j.b===room.id)swap(j,"bw",walls);}
+    }
+    const rooms=renumber(base.rooms,mine.rooms,theirs.rooms);
+    for(const f of mine.floors)for(const r of f.rooms)swap(r,"room",rooms);
+    for(const j of joins){swap(j,"a",rooms);swap(j,"b",rooms);}
+    for(const floor of mine.floors){
+      const b=find(base.floors,floor.id),t=find(theirs.floors,floor.id);
+      if(b&&t)renumber(b.joins,floor.joins,t.joins);
+    }
+    renumber(base.floors,mine.floors,theirs.floors);
+  }
+  // Combine edits made here with newer ones from elsewhere. Edits made here win.
+  function mergeEdits(base,mine,theirs,key="") {
+    const text=JSON.stringify;
+    if(text(mine)===text(base))return theirs;
+    if(text(theirs)===text(base) || text(mine)===text(theirs))return mine;
+    if(/^next/.test(key))return Math.max(mine,theirs);
+    const sides=[base,mine,theirs];
+    if(sides.every(Array.isArray)){
+      const name=["id","room"].find(name=>sides.every(list=>list.every(item=>Number.isSafeInteger(item?.[name]))));
+      if(!name)return mine;
+      const [b,m,t]=sides.map(list=>new Map(list.map(item=>[item[name],item])));
+      return [...new Set([...t.keys(),...m.keys()])].flatMap(id=>{
+        if(!m.has(id))return b.has(id)?[]:[t.get(id)];
+        if(!t.has(id))return b.has(id)&&text(m.get(id))===text(b.get(id))?[]:[m.get(id)];
+        return [b.has(id)?mergeEdits(b.get(id),m.get(id),t.get(id)):m.get(id)];
+      });
+    }
+    if(sides.every(value=>value&&typeof value==="object"&&!Array.isArray(value))){
+      const result={};
+      for(const name of new Set([...Object.keys(theirs),...Object.keys(mine)])){
+        const value=mergeEdits(base[name],mine[name],theirs[name],name);
+        if(value!==undefined)result[name]=value;
+      }
+      return result;
+    }
+    return mine;
+  }
+  function mergeHomes(base,mine,theirs) {
+    renumberNew(base,mine,theirs);
+    const merged=mergeEdits(base,mine,theirs);
+    for(const panel of merged.panels){
+      // Both sides may have put a circuit on the same breaker. The one from here stays there.
+      const ours=mine.panels.find(p=>p.id===panel.id);
+      for(const c of panel.circuits){
+        if(c.assignment&&panel.circuits.some(o=>o!==c&&o.assignment===c.assignment)&&ours?.circuits.find(o=>o.id===c.id)?.assignment!==c.assignment)c.assignment="";
+      }
+      normalizeRatings(panel);
+    }
+    return merged;
+  }
+  // Someone else saved first. Take their version, put this page's edits on top, and save again.
+  async function mergeHome(homeId) {
+    const calm=async()=>{for(let wait=0;midEdit(wait<12);wait++)await new Promise(resolve=>setTimeout(resolve,250));};
+    await calm();
+    const {homes}=await api("/api/workspace");
+    await calm();
+    const theirs=homes.find(h=>h.id===homeId),mine=workbook.homes.find(h=>h.id===homeId);
+    if(!theirs || !mine || theirs.role==="viewer")throw Error("You can no longer change this home.");
+    for(const panel of theirs.panels)normalizeRatings(panel);
+    const snapshot=homeSnapshot(theirs);
+    const merged=mergeHomes(JSON.parse(savedHomes.get(homeId)),JSON.parse(homeSnapshot(mine)),JSON.parse(snapshot));
+    if(!merged.panels.length)throw Error("This home changed elsewhere.");
+    Object.assign(mine,merged,{revision:theirs.revision,role:theirs.role});
+    savedHomes.set(homeId,snapshot);
+    if(home()===mine){
+      state=mine.panels.find(p=>p.id===workbook.selectedPanelId)||mine.panels[0];
+      workbook.selectedPanelId=state.id;
+      showLatest();
+    }
   }
 
   async function checkPortableUpdate() {
@@ -159,7 +296,7 @@
       location=device;
     }else if(record.deviceKind==="point"){
       const point=panel.points.find(p=>p.id===record.devicePointId && p.circuitId===circuit?.id);
-      device=point?`#${point.id} · ${point.name || "Unnamed point"}`:`Endpoint #${record.devicePointId} no longer on this circuit`;
+      device=point?`#${point.id} · ${pointName(point)}`:`Endpoint #${record.devicePointId} no longer on this circuit`;
       location=[point?.room,point?.location].filter(Boolean).join(" · ");
     }
     return {device,resetLocation:record.resetLocation || location};
@@ -232,7 +369,7 @@
       <label class="dialog-field">Protective device<select id="${prefix}Device" ${attributes} data-protection-field="deviceChoice"${disabled}>
         <option value="custom"${choice==="custom"?" selected":""}>Custom / endpoint group</option>
         <option value="breaker"${choice==="breaker"?" selected":""}>Breaker itself (${escapeHTML(circuit.assignment || "unassigned")})</option>
-        ${pointsFor(circuit.id).map(p=>`<option value="point:${p.id}"${choice===`point:${p.id}`?" selected":""}>#${p.id} · ${escapeHTML(p.name || "Unnamed point")}${p.location?` · ${escapeHTML(p.location)}`:""}</option>`).join("")}</select></label>
+        ${pointsFor(circuit.id).map(p=>`<option value="point:${p.id}"${choice===`point:${p.id}`?" selected":""}>#${p.id} · ${escapeHTML(pointName(p))}${p.location?` · ${escapeHTML(p.location)}`:""}</option>`).join("")}</select></label>
       ${choice==="custom"?`<label class="dialog-field detail-wide">Custom protective device / endpoint group<input id="${prefix}CustomDevice" ${attributes} data-protection-field="device" maxlength="160" placeholder="e.g. Hall bathroom outlet group" value="${escapeHTML(values.device)}"${disabled}></label>`:""}
       <label class="dialog-field detail-wide">Reset location${choice!=="custom"?" (optional override)":""}<textarea id="${prefix}Reset" ${attributes} data-protection-field="resetLocation" maxlength="500" rows="2" placeholder="${escapeHTML(automatic || "e.g. Hall bathroom, left of the sink")}"${disabled}>${escapeHTML(values.resetLocation)}</textarea></label>
       ${choice!=="custom"?`<p class="detail-hint detail-wide">Leave the reset location blank to use ${choice==="breaker"?"the panel and breaker position":"the selected endpoint’s location"}. Selected devices follow name and location changes. Moved or deleted endpoints are preserved as custom records.</p>`:""}</div>`;
@@ -270,11 +407,20 @@
     }
     const children=feederChildren(state.id,c.id);
     el("circuitDetailBody").innerHTML=`
-      <dl class="circuit-facts"><div><dt>Voltage</dt><dd>${c.voltage} V</dd></div><div><dt>Breaker rating</dt><dd>${c.amps==null?"Not recorded":`${c.amps} A`}</dd></div><div><dt>Wire gauge</dt><dd>${c.gauge?`${escapeHTML(c.gauge)} AWG`:"Not recorded"}</dd></div><div><dt>Points confirmed</dt><dd>${confirmed} / ${points.length}</dd></div></dl>
-      <section class="detail-section protection-section" aria-labelledby="detailProtectionTitle"><h3 id="detailProtectionTitle">Protection &amp; reset locations</h3><p class="detail-hint">Points use the circuit record unless their protection is recorded separately.</p><div class="reset-overview"><div><h4>Circuit record</h4>${protectionSummary(protection,c)}</div>${overrides.map(p=>`<div><h4>#${p.id} · ${escapeHTML(p.name||"Unnamed point")}</h4>${protectionSummary(p.protection,c)}</div>`).join("")}</div><details class="circuit-protection-editor"><summary>Edit circuit protection record</summary>${protectionFields(protection,c,"circuitProtection","data-circuit-protection")}</details></section>
-      <section class="detail-section" aria-labelledby="detailMappingTitle"><h3 id="detailMappingTitle">Breaker mapping ${verificationBadge(c)}</h3><label class="dialog-field">Verification status${verificationSelect(c,"circuitVerification","data-circuit-verification",!!c.assignment)}</label><p class="verification-note">${escapeHTML(verificationNote(c))}</p>${!c.assignment?`<p class="detail-hint">Assign a breaker in the circuits table before confirming this mapping.</p>`:""}</section>
+      <section class="circuit-form" aria-label="Circuit">
+        <label class="dialog-field detail-wide">Circuit name<input id="detailName" data-circuit-field="name" maxlength="100" placeholder="e.g. Kitchen lights" value="${escapeHTML(c.name)}"></label>
+        <label class="dialog-field">Breaker<select id="detailBreaker" data-circuit-field="assignment">${breakerOptions(c)}</select></label>
+        <label class="dialog-field">Breaker amps<input id="detailAmps" data-circuit-field="amps" inputmode="numeric" placeholder="${c.assignment?"Unknown":"Choose a breaker"}" value="${c.amps??""}"${c.assignment?"":" disabled"}></label>
+        <label class="dialog-field">Wire gauge<select id="detailGauge" data-circuit-field="gauge">${gaugeOptions(c)}</select></label>
+        <label class="dialog-field">Voltage<select id="detailVoltage" data-circuit-field="voltage">${[120,240].map(v=>`<option value="${v}"${v===c.voltage?" selected":""}>${v} V</option>`).join("")}</select></label>
+        <label class="dialog-field detail-wide">On the printed directory, show<select id="detailLabel" data-circuit-field="labelMode"><option value="circuits">The circuit name</option><option value="points"${c.labelMode==="points"?" selected":""}>The names of its outlets</option></select></label>
+        ${wireAlert(c,c.amps)?`<p class="detail-wide dialog-warning">${escapeHTML(wireAlert(c,c.amps))}</p>`:""}
+      </section>
+      <section class="detail-section" aria-labelledby="detailMappingTitle"><h3 id="detailMappingTitle">Breaker mapping ${verificationBadge(c)}</h3><label class="dialog-field">Verification status${verificationSelect(c,"circuitVerification","data-circuit-verification",!!c.assignment)}</label><p class="verification-note">${escapeHTML(verificationNote(c))}</p>${!c.assignment?`<p class="detail-hint">Choose a breaker above before confirming this mapping.</p>`:""}</section>
+      <section class="detail-section protection-section" aria-labelledby="detailProtectionTitle"><h3 id="detailProtectionTitle">Protection &amp; reset locations</h3><p class="detail-hint">Points use the circuit record unless their protection is recorded separately.</p><div class="reset-overview"><div><h4>Circuit record</h4>${protectionSummary(protection,c)}</div>${overrides.map(p=>`<div><h4>#${p.id} · ${escapeHTML(pointName(p))}</h4>${protectionSummary(p.protection,c)}</div>`).join("")}</div><details class="circuit-protection-editor"><summary>Edit circuit protection record</summary>${protectionFields(protection,c,"circuitProtection","data-circuit-protection")}</details></section>
       ${ancestors.length||children.length?`<section class="detail-section"><h3>Panel connections</h3>${ancestors.length?`<h4>Upstream feeders</h4><ol class="feeder-path">${ancestors.join("")}</ol>`:""}${children.length?`<h4>Supplied subpanels</h4><div class="detail-panel-links">${children.map(p=>`<button type="button" class="button" data-detail-open-panel="${p.id}">${escapeHTML(p.name)} →</button>`).join("")}</div>`:""}</section>`:""}
-      <section class="detail-section" aria-labelledby="detailPointsTitle"><h3 id="detailPointsTitle">Connected outlets / switches <span class="count">${points.length}</span></h3><p class="detail-hint">Confirmation records the date and person. Changed breaker or circuit assignments flag confirmed mappings for rechecking.</p><div class="detail-points">${points.map(p=>`<article class="detail-point"><div class="detail-point-heading"><h4>#${p.id} · ${escapeHTML(p.name||"Unnamed point")}</h4>${verificationBadge(p)}</div><p class="point-description">${escapeHTML([p.room,p.location].filter(Boolean).join(" · ")||"Location not recorded")}</p><div class="point-reset">${protectionSummary(protectionOf(c,p),c)}<small>${p.protection?"Recorded for this point":"Uses circuit record"}</small></div><label class="dialog-field">Mapping verification${verificationSelect(p,`pointVerification${p.id}`,`data-point-verification="${p.id}"`)}</label><p class="verification-note">${escapeHTML(verificationNote(p))}</p><details class="point-protection-editor"><summary>Record protection for this point</summary>${protectionFields(p.protection,c,`pointProtection${p.id}`,`data-protection-point="${p.id}"`,true)}</details></article>`).join("")||`<p class="detail-empty">No points are linked yet. Assign outlets / switches to this circuit to document what it supplies.</p>`}</div></section>`;
+      <section class="detail-section" aria-labelledby="detailPointsTitle"><h3 id="detailPointsTitle">Connected outlets / switches <span class="count">${points.length}</span>${points.length?`<small>${confirmed} confirmed</small>`:""}</h3><p class="detail-hint">Confirmation records the date and person. Changed breaker or circuit assignments flag confirmed mappings for rechecking.</p><div class="detail-points">${points.map(p=>`<article class="detail-point"><div class="detail-point-heading"><h4>#${p.id} · ${escapeHTML(pointName(p))}</h4>${verificationBadge(p)}</div><p class="point-description">${escapeHTML([p.room,p.location].filter(Boolean).join(" · ")||"Location not recorded")}</p><div class="point-reset">${protectionSummary(protectionOf(c,p),c)}<small>${p.protection?"Recorded for this point":"Uses circuit record"}</small></div><label class="dialog-field">Mapping verification${verificationSelect(p,`pointVerification${p.id}`,`data-point-verification="${p.id}"`)}</label><p class="verification-note">${escapeHTML(verificationNote(p))}</p><details class="point-protection-editor"><summary>Record protection for this point</summary>${protectionFields(p.protection,c,`pointProtection${p.id}`,`data-protection-point="${p.id}"`,true)}</details></article>`).join("")||`<p class="detail-empty">No points are linked yet. Assign outlets / switches to this circuit to document what it supplies.</p>`}</div></section>
+      ${home().role==="viewer"?"":`<button class="button danger-button" type="button" data-remove-circuit>Delete circuit</button>`}`;
     if(home().role==="viewer")for(const field of el("circuitDetailBody").querySelectorAll("input,select,textarea"))field.disabled=true;
     el("detailSaveStatus").textContent=home().role==="viewer"?"View-only access":el("saveStatus").textContent;
     for(const id of openEditors){const select=el(id);if(select)select.closest("details").open=true;}
@@ -284,6 +430,14 @@
     if(home().role==="viewer")return;
     const c=circuitFor(detailCircuitId);
     if(!c)return;
+    const circuitField=target.dataset?.circuitField;
+    if(circuitField){
+      if(circuitField==="assignment")assignCircuit(c,target.value);
+      else if(circuitField==="amps")setRating(c.assignment,target.value);
+      else changeCircuit(c,circuitField,target.value);
+      renderAll();
+      return;
+    }
     if(target.hasAttribute("data-circuit-verification"))setVerification(c,target.value,!!c.assignment);
     else if(target.hasAttribute("data-point-verification")){
       const p=pointsFor(c.id).find(item=>item.id===Number(target.dataset.pointVerification));
@@ -334,11 +488,20 @@
       if(!latest || latest.role==="viewer")return;
       const snapshot=homeSnapshot(latest);
       if(snapshot===savedHomes.get(h.id))return;
-      const response=await api(`/api/homes/${h.id}`,"PUT",{name:latest.name,panels:latest.panels,revision:latest.revision});
+      const put=()=>api(`/api/homes/${h.id}`,"PUT",{name:latest.name,panels:latest.panels,rooms:latest.rooms||[],floors:latest.floors||[],revision:latest.revision});
+      let response,sent=snapshot;
+      for(let tries=0;!response;tries++){
+        try{response=await put();}
+        catch(error){
+          if(error.status!==409 || tries>3)throw error;
+          try{await mergeHome(h.id);}catch{throw error;}
+          sent=homeSnapshot(latest);
+        }
+      }
       latest.revision=response.revision;
-      savedHomes.set(h.id,snapshot);
+      savedHomes.set(h.id,sent);
       setSaveStatus("Saved");
-      if(homeSnapshot(latest)!==snapshot)queueHomeSave(latest.id);
+      if(homeSnapshot(latest)!==sent)queueHomeSave(latest.id);
     }).catch(error=>{
       setSaveStatus("Not saved · export a backup");
       if(error.status===409)saveBlocked=true;
@@ -352,10 +515,12 @@
     }
     const node = el("message"); node.textContent = message; node.classList.toggle("ok", ok);
     el("detailMessage").textContent=el("circuitDetailDialog").open?message:"";
+    el("planMessage").textContent=el("planDialog").open?message:"";
+    el("houseMessage").textContent=el("houseDialog").open?message:"";
     clearTimeout(messageTimer);
     messageTimer = setTimeout(() => {
       node.textContent = "";
-      el("detailMessage").textContent = "";
+      el("detailMessage").textContent = el("planMessage").textContent = "";
     }, ok ? 2400 : 7000);
   }
   function assertVerification(value,assigned) {
@@ -411,8 +576,10 @@
     const points=data.points.map(p=>{
       if (!p || !Number.isSafeInteger(p.id) || p.id < 1 || p.id >= data.nextPointId || ids.has(p.id) || typeof p.name !== "string" || p.name.length > 160 || typeof p.location !== "string" || p.location.length > 500 || !(p.circuitId === null || Number.isSafeInteger(p.circuitId) && usedIds.has(p.circuitId))) throw Error("Invalid or duplicate point of consumption.");
       if(p.room!==undefined && (typeof p.room!=="string"||p.room.length>80))throw Error("Invalid room name.");
+      if(p.spot!=null && ![p.spot.x,p.spot.y].every(v=>Number.isInteger(v)&&Math.abs(v)<=PLAN_LIMIT))throw Error("Invalid outlet position.");
+      if(p.kind!==undefined&&!Object.hasOwn(KINDS,p.kind)||p.number!==undefined&&!(Number.isInteger(p.number)&&p.number>0&&p.number<=9999))throw Error("Invalid outlet type or number.");
       ids.add(p.id);
-      return {id:p.id,circuitId:p.circuitId,name:p.name,location:p.location,...(p.room?.trim()?{room:p.room.trim()}:{}),
+      return {id:p.id,circuitId:p.circuitId,name:p.name,location:p.location,...(p.kind?{kind:p.kind}:{}),...(p.number?{number:p.number}:{}),...(p.room?.trim()?{room:p.room.trim(),...(p.spot?{spot:{x:p.spot.x,y:p.spot.y}}:{})}:{}),
         verification:assertVerification(p.verification===undefined?{}:p.verification,p.circuitId!==null),protection:p.protection==null?null:assertProtection(p.protection)};
     });
     for(const record of [...circuits,...points]){
@@ -444,7 +611,8 @@
           while(cursor){if(seen.has(cursor.id)) throw Error("Circular panel link.");seen.add(cursor.id);cursor=byId.get(cursor.parentPanelId);}
         }
       }
-      return {id:h.id,name:h.name,panels};
+      const rooms=assertRooms(h.rooms);
+      return {id:h.id,name:h.name,panels,rooms,floors:assertFloors(h.floors,rooms)};
     });
     if(!homeIds.has(data.selectedHomeId) || !homes.find(h=>h.id===data.selectedHomeId).panels.some(p=>p.id===data.selectedPanelId)) throw Error("Invalid selected panel.");
     return {version:4,homes,nextHomeId:data.nextHomeId,nextPanelId:data.nextPanelId,selectedHomeId:data.selectedHomeId,selectedPanelId:data.selectedPanelId};
@@ -508,7 +676,7 @@
     };
     const circuit=panel.circuits.find(c=>c.id===item.circuitId);
     return {circuitId:circuit?`${circuit.assignment||"Unassigned"} · ${circuit.name||"Unnamed circuit"}`:"Unassigned",
-      name:item.name||"",room:item.room||"",location:item.location||"",id:String(item.id),verification:VERIFICATION_LABELS[verificationOf(item).status],
+      name:pointName(item),room:item.room||"",location:item.location||"",id:String(item.id),verification:VERIFICATION_LABELS[verificationOf(item).status],
       protection:protectionSearch(protectionOf(circuit,item),circuit,panel)};
   }
   function searchPanels(scope) {
@@ -524,6 +692,11 @@
     return home().panels.filter(panel=>ids.has(panel.id));
   }
   function normalizeSearch(value) { return String(value).toLocaleLowerCase().replace(/\s+/gu,""); }
+  // Every word has to appear somewhere, in any order.
+  function hasWords(text,query) {
+    const all=normalizeSearch(text);
+    return query.trim().split(/\s+/).every(word=>all.includes(normalizeSearch(word)));
+  }
   function matchesSearch(fields,column,query) {
     return !query || (column==="all"?Object.values(fields):[fields[column]??""]).some(value=>normalizeSearch(value).includes(query));
   }
@@ -876,14 +1049,15 @@
       name.readOnly = rating.readOnly = readonly;
       row.querySelector(".grip").disabled = readonly;
       const meta = row.querySelector("small");
-      const points = c?.labelMode==="points" ? pointsFor(c.id).map(p=>p.name||"Unnamed point").join(", ") || "No points linked" : c ? pointsFor(c.id).length+" linked" : "";
+      const points = c?.labelMode==="points" ? pointsFor(c.id).map(p=>pointName(p)).join(", ") || "No points linked" : c ? pointsFor(c.id).length+" linked" : "";
       meta.textContent = [warning?"⚠ Check wire":"",c?.gauge?c.gauge+" AWG":"",key.includes("/")?"240 V":"",points].filter(Boolean).join(" · ");
       meta.title = warning || meta.textContent;
     }
     el("panelCaption").textContent = state.name.trim() || "Untitled panel";
     el("panelCapacity").textContent = `${state.spaces} spaces`;
-    el("tabCircuitCount").textContent = state.circuits.length;
-    el("tabPointCount").textContent = state.points.length;
+    el("tabPointCount").textContent = roomNames().length || "";
+    const loose = state.circuits.filter(c=>!c.assignment);
+    el("looseCircuits").innerHTML = loose.length ? `<span>Not on a breaker</span>${loose.map(c=>`<button data-detail-circuit="${c.id}">${escapeHTML(c.name||"Unnamed circuit")}</button>`).join("")}` : "";
     updateUndo();
     const keys = assignments(), mapped = keys.filter(key=>circuitAt(key)).length;
     el("nextOpen").disabled=mapped===keys.length;
@@ -915,10 +1089,10 @@
     const points=c?pointsFor(c.id):[];
     const summary=c?[c.gauge && c.gauge+" AWG",points.length+" linked"].filter(Boolean).join(" · "):"";
     el("selectionInfo").innerHTML=c?
-      `<button class="circuit-link" data-detail-circuit="${c.id}"><strong>${escapeHTML(c.name||"Unnamed circuit")}</strong><span>${escapeHTML(summary)} · Details →</span></button>`:
+      `<button class="circuit-link" data-detail-circuit="${c.id}"><strong>${escapeHTML(c.name||"Unnamed circuit")}</strong><span>${escapeHTML(summary)} · ${readonly?"Details":"Edit details"} →</span></button>`:
       readonly?"Unassigned":'<button id="focusName">+ Assign a circuit</button>';
     el("connected").innerHTML=c?`<h3>Connected <span class="count">${points.length}</span></h3>
-      ${groupRooms(points).map(g=>`<h4>${escapeHTML(g.name||"No room")}</h4>${g.items.map(p=>`<button data-point="${p.id}">${icon(symbolFor(p.name))}<span>${escapeHTML(p.name||"Unnamed outlet")}</span><small>#${p.id}</small></button>`).join("")}`).join("")||"<p>No outlets or switches linked yet.</p>"}`:"";
+      ${groupRooms(points).map(g=>`<h4>${g.name?`<button data-room="${escapeHTML(g.name)}" title="Open room">${escapeHTML(g.name)} →</button>`:"No room"}</h4>${g.items.map(p=>`<button data-point="${p.id}">${icon(symbolOf(p))}<span>${escapeHTML(pointName(p,true))}</span><small>#${p.id}</small></button>`).join("")}`).join("")||"<p>No outlets or switches linked yet.</p>"}`:"";
     const linked = c ? feederChildren(state.id,c.id) : [];
     el("linkedPanels").innerHTML = linked.map(p=>`<button class="detail-link" data-open-panel="${p.id}">Feeds ${escapeHTML(p.name || "Untitled subpanel")} →</button>`).join("");
   }
@@ -973,7 +1147,7 @@
   function pointSummary(p) {
     const c=p.circuitId===null?null:circuitFor(p.circuitId);
     const chips=[`<span class="chip number">#${p.id}</span>`,p.room?`<span class="chip">${escapeHTML(p.room)}</span>`:"",c?`<span class="chip breaker">${c.assignment?`Brk ${escapeHTML(c.assignment)}`:"Unassigned"} · ${escapeHTML(c.name||"Unnamed circuit")}</span>`:`<span class="chip unassigned">No circuit</span>`,verificationBadge(p)];
-    return `<strong class="compact-name${p.name?"":" untitled"}">${escapeHTML(p.name||"Unnamed point")}</strong><div class="chips">${chips.join("")}</div>${p.location?`<p class="compact-location">${escapeHTML(p.location)}</p>`:""}`;
+    return `<strong class="compact-name${p.name?"":" untitled"}">${escapeHTML(pointName(p,true))}</strong><div class="chips">${chips.join("")}</div>${p.location?`<p class="compact-location">${escapeHTML(p.location)}</p>`:""}`;
   }
   function toggleRowEditing(table,row) {
     const key=rowKey(Number(table==="circuits"?row.dataset.circuitId:row.dataset.pointId));
@@ -989,20 +1163,22 @@
     if(!openLocations.delete(key))openLocations.add(key);
     row.classList.toggle("location-open",openLocations.has(key));
   }
+  function breakerOptions(c) {
+    const keys = assignments();
+    return [`<option value="">Unassigned</option>`,...keys.filter(k => isCompatible(c.voltage,k)).map(k => `<option value="${escapeHTML(k)}"${k === c.assignment ? " selected" : ""}>${escapeHTML(k)}${state.ratings[k]?" · "+state.ratings[k]+" A":""}${circuitAt(k) && c.assignment!==k?" ⇄ "+escapeHTML(circuitAt(k).name || "Unnamed"):""}</option>`)].join("");
+  }
   function renderRows() {
     const body = el("circuitRows"); body.innerHTML = "";
-    const keys = assignments();
     for (const c of sortedRows("circuits")) {
       const tr = document.createElement("tr"); tr.dataset.circuitId = c.id; tr.className = danger(c) ? "row-warning" : "";
       const editing = editingRows.circuits===rowKey(c.id); tr.classList.toggle("editing",editing);
-      const options = [`<option value="">Unassigned</option>`,...keys.filter(k => isCompatible(c.voltage,k)).map(k => `<option value="${escapeHTML(k)}"${k === c.assignment ? " selected" : ""}>${escapeHTML(k)}${state.ratings[k]?" · "+state.ratings[k]+" A":""}${circuitAt(k) && c.assignment!==k?" ⇄ "+escapeHTML(circuitAt(k).name || "Unnamed"):""}</option>`)].join("");
+      const options = breakerOptions(c);
       tr.innerHTML = `<td class="assignment-cell"><select data-field="assignment" aria-label="Breaker for ${escapeHTML(c.name || "circuit")}" title="${c.voltage} V positions only">${options}</select></td><td class="name-cell"><input data-field="name" aria-label="Friendly name for breaker ${escapeHTML(c.assignment || "unassigned")}" maxlength="100" placeholder="Kitchen lights" value="${escapeHTML(c.name)}"><div class="record-meta">${verificationBadge(c)}<button class="detail-link" type="button" data-detail-circuit="${c.id}" aria-label="Details for ${escapeHTML(c.name||"unnamed circuit")}">Details →</button></div></td><td class="voltage-cell"><select data-field="voltage" aria-label="Voltage for ${escapeHTML(c.name || "circuit")}"><option value="120"${c.voltage === 120 ? " selected" : ""}>120 V</option><option value="240"${c.voltage === 240 ? " selected" : ""}>240 V</option></select></td><td class="amps-cell">${c.assignment?`<button class="detail-link" data-go="${escapeHTML(c.assignment)}" title="Edit on breaker">${c.amps?c.amps+" A":"Set amps"}</button>`:"—"}</td><td class="gauge-cell"><select data-field="gauge" aria-label="Wire gauge for ${escapeHTML(c.name || "circuit")}">${gaugeOptions(c)}</select><div class="wire-warning">${danger(c) ? "Undersized wire" : ""}</div></td><td class="label-cell"><select data-field="labelMode" aria-label="Breaker label for ${escapeHTML(c.name || "circuit")}"><option value="circuits"${c.labelMode === "circuits" ? " selected" : ""}>Circuit name</option><option value="points"${c.labelMode === "points" ? " selected" : ""}>Outlet / switch names</option></select></td><td><button class="delete-btn" type="button" data-delete="${c.id}" aria-label="Delete circuit at ${escapeHTML(c.assignment || "unassigned")}" title="Delete circuit">×</button></td>${editCell(c.name||"circuit",editing)}<td class="compact-cell">${circuitSummary(c)}</td>`;
       body.append(tr);
     }
     el("emptyCircuits").hidden = state.circuits.length > 0;
     el("circuitCount").textContent = String(state.circuits.length);
     applyTableSearch("circuits");
-    renderCircuitCards();
   }
   function renderPointRows() {
     const body=el("pointRows"); body.innerHTML="";
@@ -1010,7 +1186,7 @@
       const tr=document.createElement("tr"); tr.dataset.pointId=String(p.id);
       const editing=editingRows.points===rowKey(p.id); tr.classList.toggle("editing",editing); tr.classList.toggle("location-open",openLocations.has(rowKey(p.id)));
       const options=[`<option value="">Unassigned</option>`,...state.circuits.slice().sort((a,b)=>breakerOrder(a.assignment,b.assignment)).map(c=>`<option value="${c.id}"${p.circuitId === c.id ? " selected" : ""}>${escapeHTML(c.assignment || "Unassigned")} · ${escapeHTML(c.name || "Unnamed circuit")}</option>`)].join("");
-      tr.innerHTML=`<td class="point-circuit-cell"><select data-point-field="circuitId" aria-label="Circuit for point ${p.id}">${options}</select></td><td class="name-cell"><input data-point-field="name" aria-label="Point name ${p.id}" maxlength="160" placeholder="Guest room outlet" value="${escapeHTML(p.name)}"><div class="record-meta">${verificationBadge(p)}${p.circuitId!==null?`<button class="detail-link" type="button" data-detail-circuit="${p.circuitId}">View circuit →</button>`:""}</div></td><td class="point-location-cell"><input data-point-field="room" maxlength="80" list="roomNames" placeholder="Room" aria-label="Room for point ${p.id}" value="${escapeHTML(p.room)}"><textarea data-point-field="location" aria-label="Location for point ${p.id}" maxlength="500" placeholder="Wall or room details">${escapeHTML(p.location)}</textarea></td><td class="serial-cell"><span>${p.id}</span></td><td><button class="delete-btn" type="button" data-delete-point="${p.id}" aria-label="Delete point ${p.id}" title="Delete point">×</button></td>${editCell(p.name||`point ${p.id}`,editing)}<td class="compact-cell">${pointSummary(p)}</td>`;
+      tr.innerHTML=`<td class="point-circuit-cell"><select data-point-field="circuitId" aria-label="Circuit for point ${p.id}">${options}</select></td><td class="name-cell"><input data-point-field="name" aria-label="Point name ${p.id}" maxlength="160" placeholder="${escapeHTML(pointName({...p,name:""}))}" value="${escapeHTML(p.name)}"><div class="record-meta">${verificationBadge(p)}${p.circuitId!==null?`<button class="detail-link" type="button" data-detail-circuit="${p.circuitId}">View circuit →</button>`:""}</div></td><td class="point-location-cell"><input data-point-field="room" maxlength="80" list="roomNames" placeholder="Room" aria-label="Room for point ${p.id}" value="${escapeHTML(p.room)}"><textarea data-point-field="location" aria-label="Location for point ${p.id}" maxlength="500" placeholder="Wall or room details">${escapeHTML(p.location)}</textarea></td><td class="serial-cell"><span>${p.id}</span></td><td><button class="delete-btn" type="button" data-delete-point="${p.id}" aria-label="Delete point ${p.id}" title="Delete point">×</button></td>${editCell(pointName(p),editing)}<td class="compact-cell">${pointSummary(p)}</td>`;
       body.append(tr);
     }
     el("emptyPoints").hidden=state.points.length>0;
@@ -1022,13 +1198,16 @@
     el("panelName").value = state.name; el("spaceCount").value = String(state.spaces);
     el("convertPanelBtn").textContent=state.kind==="main"?"Make subpanel":"Make main panel";
     renderNavigation();renderPanel(); renderTotals(); renderRows(); renderPointRows(); renderSortHeaders(); applyRole(); save();
+    if(el("circuitDetailDialog").open)renderCircuitDetail();
+    if(el("houseDialog").open)renderHouse(false);
+    if(el("planDialog").open)renderPlan();
   }
   function applyRole() {
     const role=home().role,readonly=role==="viewer";
     document.body.dataset.role=role;
     el("shareHomeBtn").hidden=role!=="owner" || currentUser?.isLocal;
     el("importBtn").disabled=readonly;
-    for(const id of ["renameHomeBtn","addMainBtn","addSubBtn","convertPanelBtn","deletePanelBtn","addCircuitBtn","addPointBtn","panelName","spaceCount","breakerType","parentPanelSelect","feederCircuitSelect"])
+    for(const id of ["renameHomeBtn","addMainBtn","addSubBtn","convertPanelBtn","deletePanelBtn","addCircuitBtn","addPointBtn","addRoomBtn","panelName","spaceCount","breakerType","parentPanelSelect","feederCircuitSelect"])
       el(id).disabled=readonly;
     for(const field of document.querySelectorAll("#circuitRows input,#circuitRows select,#circuitRows button:not([data-detail-circuit],[data-edit-row]),#pointRows input,#pointRows select,#pointRows textarea,#pointRows button:not([data-detail-circuit],[data-edit-row])"))field.disabled=readonly;
   }
@@ -1068,7 +1247,6 @@
     state.spaces=spaces; selected=Math.min(selected,spaces); renderAll();
   }
   function addCircuit() {
-    showCircuitCards(false);
     el("circuitSearch").value="";
     if (state.circuits.length>=84) {notify("This panel already has 84 circuits.");return;}
     const id=state.nextCircuitId; editingRows.circuits=rowKey(id);
@@ -1078,6 +1256,7 @@
   }
   const symbols = {
     outlet:"M5 2h14v20H5z M9 8v3m6-3v3m-5 5q2-3 4 0",
+    switch:"M5 2h14v20H5z M10 8h4v8h-4z M10 12h4",
     light:"M9 17h6m-5 4h4M9 14C1 5 11 0 16 5q4 4-1 9",
     kitchen:"M4 3v6q0 3 3 3t3-3V3M7 3v18m12 0V3q-5 2-5 10h5",
     laundry:"M4 2h16v20H4z M4 7h16 M8 4.5h.1 M16 14a4 4 0 1 1-8 0 4 4 0 1 1 8 0",
@@ -1086,7 +1265,9 @@
     plus:"M5 12h14M12 5v14",check:"M4 12l5 5L20 6",
     panel:"M5 3h14v18H5zM12 3v18M5 9h14M5 15h14",
     bolt:"M14 2 4 14h7l-1 8 10-12h-7z",
-    room:"M4 21h16M6 21V3h12v18M14 12h.1"
+    room:"M4 21h16M6 21V3h12v18M14 12h.1",
+    house:"M3 11 12 3l9 8M5 10v11h14V10M10 21v-6h4v6",
+    plan:"M3 3h18v18h-7M10 21H3V3M3 12h7M14 12h7M14 21a7 7 0 0 0-4-6"
   };
   const icon = kind => `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${symbols[kind]}"/></svg>`;
   function symbolFor(name) {
@@ -1096,6 +1277,23 @@
     if (/garage|shop/i.test(name)) return "garage";
     if (/bedroom/i.test(name)) return "bed";
     return "outlet";
+  }
+  const KINDS = {outlet:"Outlet",switch:"Switch",light:"Light",other:"Device"};
+  function kindOf(p) {
+    return KINDS[p.kind]?p.kind:/switch|dimmer/i.test(p.name||"")?"switch":/light|lamp|sconce|chandelier/i.test(p.name||"")?"light":"outlet";
+  }
+  const symbolOf = p => ({switch:"switch",light:"light",other:"bolt"})[kindOf(p)]||symbolFor(p.name||"");
+  // Naming an outlet is optional. One without a name goes by its room, type and number.
+  function pointName(p,short=false) {
+    if(p.name?.trim())return p.name;
+    const name=KINDS[kindOf(p)]+" "+(p.number||"#"+p.id);
+    return !short&&p.room?p.room+" "+name.toLowerCase():name;
+  }
+  const pointWords = p => [p.room,p.name,KINDS[kindOf(p)],pointName(p)].join(" ");
+  function numberPoint(p) {
+    if(p.name?.trim()){delete p.number;return;}
+    const taken=home().panels.flatMap(panel=>panel.points).filter(o=>o!==p&&!o.name?.trim()&&kindOf(o)===kindOf(p)&&normalizedName(o.room)===normalizedName(p.room)).map(o=>o.number||0);
+    if(!p.number||taken.includes(p.number))p.number=Math.max(0,...taken)+1;
   }
   function glyph(kind) {return `<span class="glyph ${kind}">${icon(kind)}</span>`;}
   const normalizedName = value => (value||"").trim().toLocaleLowerCase();
@@ -1121,8 +1319,8 @@
     invalidateMapping(p);
     p.circuitId=next;
   }
-  function makePoints(names,room,location,circuitId,offset=0) {
-    return names.map((name,i)=>({id:state.nextPointId+offset+i,name,location,...(room?{room}:{}),circuitId,
+  function makePoints(names,room,location,circuitId,offset=0,kind="") {
+    return names.map((name,i)=>({id:state.nextPointId+offset+i,name,location,...(room?{room}:{}),...(kind?{kind}:{}),circuitId,
       verification:emptyVerification(),protection:null}));
   }
   let draft=null;
@@ -1143,42 +1341,31 @@
     el("pickGroups").scrollTop=0;
   }
   function matchingPoints(items,query,filter){
-    const q=normalizeSearch(query);
     return items.filter(p=>{
       if(filter==="selected"&&!draft.chosen.has(p.id) || filter==="free"&&p.circuitId!==null ||
          filter==="missing"&&p.room || filter==="recheck"&&verificationOf(p).status!=="needs-recheck")return false;
-      return !q||normalizeSearch([p.room,p.name,p.location,"#"+p.id,circuitLabel(circuitFor(p.circuitId))].join(" ")).includes(q);
+      return hasWords([pointWords(p),p.location,"#"+p.id,circuitLabel(circuitFor(p.circuitId))].join(" "),query);
     });
   }
-  function pointTile(p,picking){
-    const c=circuitFor(p.circuitId), selected=picking&&draft.chosen.has(p.id);
-    const fresh=picking&&p.id>=state.nextPointId;
-    const label=fresh?"New outlet":circuitLabel(c);
-    return `<button class="point-tile" data-point="${p.id}" ${picking?'aria-pressed="'+selected+'"':""}>
-      ${glyph(symbolFor(p.name))}<span><strong>${escapeHTML(p.name||"Unnamed outlet")}</strong>
+  function pointTile(p){
+    const c=circuitFor(p.circuitId),fresh=p.id>=state.nextPointId;
+    return `<button class="point-tile" data-point="${p.id}" aria-pressed="${draft.chosen.has(p.id)}">
+      ${glyph(symbolOf(p))}<span><strong>${escapeHTML(pointName(p,true))}</strong>
       <small>${fresh?"":"#"+p.id}${p.location?" · "+escapeHTML(p.location):""}</small>
-      <span class="source ${c?"linked":""}">${escapeHTML(label)}</span></span>
-      ${picking?`<i>${icon("check")}</i>`:""}</button>`;
+      <span class="source ${c?"linked":""}">${escapeHTML(fresh?"New outlet":circuitLabel(c))}</span></span>
+      <i>${icon("check")}</i></button>`;
   }
-  function renderGroups(root,items,picking=false){
-    const groups=groupRooms(items);
-    root.innerHTML=groups.map(({name,items})=>{
-      const all=picking&&items.every(p=>draft.chosen.has(p.id));
-      const action=picking?`<button data-toggle-room>${all?"Deselect":"Select"} all</button>`:
-        home().role==="viewer"?"":`<button data-add-room="${escapeHTML(name)}">+ Add</button>`;
-      return `<section class="room-group"><h3>${icon("room")}<span>${escapeHTML(name||"No room")}</span><b>${items.length}</b>${action}</h3>
-      <div class="tiles">${items.map(p=>pointTile(p,picking)).join("")}</div></section>`;
-    }).join("")||`<div class="empty">${state.points.length||draft?.added.length?"No matching outlets. Try another search or filter.":"No outlets yet. Add a room’s outlets and switches together, one name per line."}</div>`;
-  }
-  function renderBoard(){
-    renderGroups(el("roomGroups"),matchingPoints(state.points,el("roomSearch").value,el("roomFilter").value));
-    el("organizeBtn").disabled=!state.points.length;
+  function renderGroups(root,items){
+    root.innerHTML=groupRooms(items).map(({name,items})=>`<section class="room-group"><h3>${icon("room")}<span>${escapeHTML(name||"No room")}</span><b>${items.length}</b>
+      <button data-toggle-room>${items.every(p=>draft.chosen.has(p.id))?"Deselect":"Select"} all</button></h3>
+      <div class="tiles">${items.map(pointTile).join("")}</div></section>`).join("")||
+      `<div class="empty">${state.points.length||draft.added.length?"No matching outlets. Try another search or filter.":"No outlets yet. Add a room’s outlets and switches together, one name per line."}</div>`;
   }
   function renderPicker(){
     const {added}=draft;
     const root=el("pickGroups"), scroll=root.scrollTop, focus=document.activeElement;
     const id=focus?.dataset?.point;
-    renderGroups(root,matchingPoints([...state.points,...added],el("pickSearch").value,el("pickFilter").value),true);
+    renderGroups(root,matchingPoints([...state.points,...added],el("pickSearch").value,el("pickFilter").value));
     root.scrollTop=scroll;
     if(id)root.querySelector(`[data-point="${id}"]`)?.focus({preventScroll:true});
     updatePickSummary();
@@ -1204,7 +1391,7 @@
     let c=batch.circuit;
     if(organize){
       if(!name)throw Error("Enter a room name first.");
-      for(const p of state.points)if(chosen.has(p.id))p.room=name;
+      for(const p of state.points)if(chosen.has(p.id))setRoom(p,name);
       return;
     }
     if(!c){
@@ -1223,13 +1410,14 @@
     for(const p of added){
       if(!chosen.has(p.id))continue;
       state.points.push({...p,id:state.nextPointId++,circuitId:c.id});
+      numberPoint(state.points.at(-1));
     }
   }
   function reviewLinks(){
     const moved=movingPoints(draft);
     if(draft.organize||!moved.length){commitPicker();return;}
     el("confirmLinksContext").textContent=`These ${moved.length} outlet or switch records will move to breaker ${draft.key}. Previously confirmed mappings will need rechecking.`;
-    el("linkChanges").innerHTML=moved.map(p=>`<li><strong>#${p.id} · ${escapeHTML(p.name||"Unnamed outlet")}</strong>
+    el("linkChanges").innerHTML=moved.map(p=>`<li><strong>#${p.id} · ${escapeHTML(pointName(p))}</strong>
       <small>${escapeHTML([p.room,circuitLabel(circuitFor(p.circuitId))].filter(Boolean).join(" · "))}</small></li>`).join("");
     el("confirmLinks").showModal();
   }
@@ -1249,11 +1437,13 @@
     pointEditing=p;
     roomOptions(draft?.added);
     el("pointTitle").textContent=p?`Outlet or switch #${p.id}`:"Add outlets & switches";
-    el("savePoint").textContent=p?"Save changes":draft?"Add to selection":"Add outlets";
-    el("nameLabel").textContent=p?"Name":"Outlet or switch names · one per line";
+    el("savePoint").textContent=p?"Save":draft?"Add to selection":"Add outlets";
+    el("nameLabel").textContent=p?"Name · optional":"Names · optional, one per line";
     el("pointNames").value=p?.name||"";
     el("pointNames").rows=p?1:4;
     el("editRoom").value=p?.room||room;
+    el("editKind").value=p?.kind||"";
+    if(p)el("pointNames").placeholder=pointName({...p,name:""});else el("pointNames").placeholder="Counter left\nCounter right\nOverhead switch";
     el("pointNotes").value=p?.location||"";
     el("pointError").textContent="";
     el("editLink").hidden=!!draft;
@@ -1262,12 +1452,14 @@
     el("locatePoint").textContent=key?"Show breaker "+key+" on map →":"";
     el("locatePoint").onclick=()=>{
       el("pointEditor").close();
+      el("planDialog").close();el("houseDialog").close();
       setMobileView("layout");jumpTo(key);
     };
     el("editCircuit").innerHTML='<option value="">Unassigned</option>'+state.circuits.map(c=>`<option value="${c.id}">${escapeHTML(circuitLabel(c))}</option>`).join("");
     el("editCircuit").value=p?.circuitId||"";
     for(const field of el("pointForm").querySelectorAll("input,textarea,select"))field.disabled=readonly;
     el("savePoint").hidden=readonly;
+    el("deletePoint").hidden=readonly||!p;
     el("pointForm").oninput=()=>el("locatePoint").hidden=true;
     el("pointEditor").showModal();
     if(!readonly)el(room||p?"pointNames":"editRoom").focus();
@@ -1276,13 +1468,14 @@
     event.preventDefault();
     if(home().role==="viewer")return;
     const room=el("editRoom").value.trim(),location=el("pointNotes").value.trim(),p=pointEditing;
-    const names=el("pointNames").value.split(/\r?\n/).map(s=>s.trim()).filter(Boolean);
+    const names=el("pointNames").value.split(/\r?\n/).map(s=>s.trim()).filter(Boolean),kind=el("editKind").value;
+    if(!names.length)names.push("");
     const next=Number(el("editCircuit").value)||null;
     const error=message=>el("pointError").textContent=message;
-    if(!names.length||names.some(s=>s.length>160)||p&&names.length!==1)return error("Enter one name per line, up to 160 characters each.");
+    if(names.some(s=>s.length>160)||p&&names.length!==1)return error("Enter one name per line, up to 160 characters each.");
     if(!p&&state.points.length+(draft?.added.length||0)+names.length>1000)return error("A panel can have up to 1,000 outlets and switches.");
     if(draft){
-      const added=makePoints(names,room,location,null,draft.added.length);
+      const added=makePoints(names,room,location,null,draft.added.length,kind);
       draft.added.push(...added);
       for(const item of added)draft.chosen.add(item.id);
       el("pickSearch").value="";
@@ -1295,13 +1488,17 @@
     const before=JSON.stringify(state);
     if(p){
       linkPoint(p,next);
+      if(kindOf(p)!==kindOf({name:names[0],kind}))delete p.number;
       p.name=names[0];p.location=location;
-      if(room)p.room=room;else delete p.room;
+      if(kind)p.kind=kind;else delete p.kind;
+      setRoom(p,room);
+      numberPoint(p);
     }else{
-      state.points.push(...makePoints(names,room,location,next));
+      const added=makePoints(names,room,location,next,0,kind);
+      state.points.push(...added);
+      added.forEach(numberPoint);
       state.nextPointId+=names.length;
       el("roomSearch").value=el("pointSearch").value="";
-      el("roomFilter").value="all";
     }
     el("pointEditor").close();
     finishMove(before,selectedKey,p?"Outlet updated.":"Outlets added.");
@@ -1322,20 +1519,20 @@
   }
   let reviewing=false;
   function renderFinder(){
-    const q=normalizeSearch(el("findText").value),matches=[];
+    const q=el("findText").value.trim(),matches=[];
     for(const panel of reviewing?[state]:home().panels){
       const items=reviewing?reviewItems(panel):[...panel.circuits.map(c=>({c})),
         ...panel.points.map(p=>({p,c:panel.circuits.find(c=>c.id===p.circuitId)}))];
       for(const {p,c,hint} of items){
-        const name=p?p.name||"Outlet #"+p.id:c.name||"Unnamed circuit";
+        const name=p?pointName(p):c.name||"Unnamed circuit";
         const info=[panel.name,p?.room,p?.location,p&&c?.name,c?.assignment?"Breaker "+c.assignment:c?"No breaker":"No circuit",hint].filter(Boolean).join(" · ");
-        if(q&&!normalizeSearch(name+" "+info+" #"+(c?.assignment||"")+" "+(p?"#"+p.id:"")).includes(q))continue;
+        if(q&&!hasWords([name,info,"#"+(c?.assignment||""),p?"#"+p.id+" "+pointWords(p):""].join(" "),q))continue;
         matches.push(`<button data-panel="${panel.id}" data-cid="${c?.id||""}" data-pid="${p?.id||""}">
           ${glyph(p?"outlet":"bolt")}<span><strong>${escapeHTML(name)}</strong><small>${escapeHTML(info)}</small></span>→</button>`);
       }
     }
     if(!reviewing){
-      for(const key of assignments())if(!circuitAt(key)&&(!q||normalizeSearch("Breaker #"+key).includes(q)))
+      for(const key of assignments())if(!circuitAt(key)&&(!q||hasWords("Breaker #"+key,q)))
         matches.push(`<button data-go="${key}">${glyph("panel")}<span>Breaker ${key}<small>Open · ${escapeHTML(state.name)}</small></span>→</button>`);
     }
     el("findResults").innerHTML=matches.join("")||`<div class="empty">${reviewing&&!q?"No outstanding items.":"No results found."}</div>`;
@@ -1356,57 +1553,1295 @@
     if(rooms)renderBoard();
     else roomOptions();
   }
-  function showCircuitCards(cards=true){
-    el("circuitDirectory").classList.toggle("summary-view",cards);
-    el("summaryView").setAttribute("aria-pressed",cards);
-    el("circuitListView").setAttribute("aria-pressed",!cards);
-    if(cards)renderCircuitCards();
+  // Room plans use whole inches from each room's own origin, so finished rooms
+  // can later be positioned together on a floor without redrawing them.
+  const PLAN_LIMIT = 2400;
+  const DOOR_WIDTHS = [24,28,30,32,36,48,60,72];
+  const copy = value => JSON.parse(JSON.stringify(value));
+  const snap = (value,step=6) => Math.round(value/step)*step;
+  const samePlace = (a,b) => Math.abs(a.x-b.x)<1 && Math.abs(a.y-b.y)<1;
+  const wallEnds = w => [{x:w.x1,y:w.y1},{x:w.x2,y:w.y2}];
+  const wallLength = w => Math.hypot(w.x2-w.x1,w.y2-w.y1);
+  const nextPlanId = items => items.reduce((max,item)=>Math.max(max,item.id),0)+1;
+  const feet = inches => `${Math.floor(inches/12)}′${inches%12?` ${inches%12}″`:""}`;
+  function roomPlan(name) { return (home().rooms||[]).find(r=>normalizedName(r.name)===normalizedName(name)); }
+  function roomEntries(name) {
+    const id=normalizedName(name);
+    return home().panels.flatMap(panel=>panel.points.filter(p=>normalizedName(p.room)===id)
+      .map(p=>({key:panel.id+":"+p.id,p,panel,c:panel.circuits.find(c=>c.id===p.circuitId)})))
+      .sort((a,b)=>!a.c-!b.c || a.panel.id-b.panel.id || breakerOrder(a.c?.assignment||"",b.c?.assignment||"") || a.p.id-b.p.id);
   }
-  function editCircuitRow(c){
-    el("circuitSearch").value="";
-    editingRows.circuits=rowKey(c.id);
-    setMobileView("circuits");showCircuitCards(false);renderRows();applyRole();
-    const field=el("circuitRows").querySelector(`[data-circuit-id="${c.id}"] select`);
-    field.scrollIntoView({block:"center"});
-    field.focus();
+  function setRoom(p,name) {
+    // A position only makes sense on the plan of the room it was placed in.
+    const moved=normalizedName(p.room)!==normalizedName(name);
+    if(moved)delete p.spot;
+    if(name)p.room=name;else delete p.room;
+    if(moved&&p.number){delete p.number;numberPoint(p);}
   }
-  function renderCircuitCards(){
-    const q=normalizeSearch(el("circuitQuery").value),filter=el("circuitFilter").value;
-    const cards=[];
-    for(const c of sortedRows("circuits")){
-      const points=pointsFor(c.id);
-      if(filter==="empty"&&points.length || filter==="free"&&c.assignment ||
-         filter==="recheck"&&verificationOf(c).status!=="needs-recheck")continue;
-      const rooms=groupRooms(points).map(g=>g.name||"No room").join(", ");
-      if(q&&!normalizeSearch([circuitLabel(c),rooms,...points.map(p=>p.name+" "+p.location)].join(" ")).includes(q))continue;
-      const info=[c.voltage+" V",c.amps?c.amps+" A":"",c.gauge?c.gauge+" AWG":""].filter(Boolean).join(" · ");
-      cards.push(`<article class="circuit-card">
-        <button data-detail-circuit="${c.id}">${glyph(symbolFor(c.name))}
-          <span><strong>${escapeHTML(c.name||"Unnamed circuit")}</strong><small>${escapeHTML(info)}${danger(c)?" · Check wire":""}</small></span>
-        </button>
-        <button class="map-link" data-map-id="${c.id}">${c.assignment?"#"+escapeHTML(c.assignment):"No breaker"}</button>
-        <button class="outlet-link" title="${c.assignment?"Assign outlets":"Choose a breaker first"}" data-connect-id="${c.id}">${icon("outlet")}<span>${points.length?points.length+" linked":c.assignment&&home().role!=="viewer"?"+ Assign outlets":"No outlets"}<small>${escapeHTML(rooms)}</small></span></button>
-        ${verificationBadge(c)}
-        <button class="button" data-edit-id="${c.id}">Edit</button>
-      </article>`);
+  function onWall(w,p) {
+    const dx=w.x2-w.x1,dy=w.y2-w.y1,length=wallLength(w)||1;
+    const at=Math.max(0,Math.min(length,((p.x-w.x1)*dx+(p.y-w.y1)*dy)/length));
+    const x=w.x1+dx*at/length,y=w.y1+dy*at/length;
+    return {wall:w,at,x,y,distance:Math.hypot(p.x-x,p.y-y)};
+  }
+  function alongWall(w,at) {
+    const length=wallLength(w)||1;
+    return {x:w.x1+(w.x2-w.x1)*at/length,y:w.y1+(w.y2-w.y1)*at/length};
+  }
+  function nearestWall(room,p,reach=Infinity,skip=[]) {
+    let best=null;
+    for(const w of room.walls){
+      if(skip.includes(w.id))continue;
+      const hit=onWall(w,p);
+      if(hit.distance<=reach && (!best || hit.distance<best.distance))best=hit;
     }
-    el("circuitCards").innerHTML=cards.join("")||`<div class="empty">${state.circuits.length?"No circuits match.":"Name a breaker on the map or add your first circuit here."}</div>`;
+    return best;
+  }
+  function fitDoor(w,d) {
+    const half=Math.min(d.width,wallLength(w))/2;
+    return Math.round(Math.max(half,Math.min(wallLength(w)-half,d.at)));
+  }
+  // The walls each side of a counter sits against, and outlets that belong to it.
+  function counterSides(room,c) {
+    const against=(edge,low,high,axis)=>{
+      const [near,far]=axis==="x"?["y1","y2"]:["x1","x2"];
+      return room.walls.find(w=>w[axis+"1"]===w[axis+"2"]&&Math.abs(w[axis+"1"]-edge)<=1&&Math.min(w[near],w[far])<high&&Math.max(w[near],w[far])>low)?.id;
+    };
+    return {x:[against(c.x,c.y,c.y+c.h,"x"),against(c.x+c.w,c.y,c.y+c.h,"x")],y:[against(c.y,c.x,c.x+c.w,"y"),against(c.y+c.h,c.x,c.x+c.w,"y")]};
+  }
+  function onCounter(room,points,c) {
+    return points.filter(p=>p.spot&&p.spot.x>=c.x&&p.spot.x<=c.x+c.w&&p.spot.y>=c.y&&p.spot.y<=c.y+c.h&&!nearestWall(room,p.spot,1.5));
+  }
+  // Doors, outlets and counters keep their place against a wall while the wall moves or stretches.
+  function reshape(room,points,change) {
+    const before=copy([room.walls,room.doors]);
+    const counters=room.counters.map(c=>({c,sides:counterSides(room,c),carried:onCounter(room,points,c)}));
+    const doors=room.doors.map(d=>[d,alongWall(room.walls.find(w=>w.id===d.wall),d.at)]);
+    const held=points.filter(p=>p.spot).map(p=>[p,nearestWall(room,p.spot,1.5)?.wall.id]).filter(([,id])=>id);
+    change();
+    if(room.walls.some(w=>wallLength(w)<6 || [w.x1,w.y1,w.x2,w.y2].some(v=>Math.abs(v)>PLAN_LIMIT))){
+      [room.walls,room.doors]=before;
+      return false;
+    }
+    for(const [d,place] of doors){
+      const w=room.walls.find(w=>w.id===d.wall);
+      if(w){d.width=Math.min(d.width,Math.floor(wallLength(w)));d.at=fitDoor(w,{...d,at:onWall(w,place).at});}
+    }
+    room.doors=room.doors.filter(d=>room.walls.some(w=>w.id===d.wall));
+    for(const [p,id] of held){
+      const w=room.walls.find(w=>w.id===id);
+      if(w){const {x,y}=onWall(w,p.spot);p.spot={x:Math.round(x),y:Math.round(y)};}
+    }
+    for(const {c,sides,carried} of counters)for(const [axis,size] of [["x","w"],["y","h"]]){
+      const [low,high]=sides[axis].map(id=>room.walls.find(w=>w.id===id)?.[axis+"1"]),from=c[axis];
+      // A counter that runs wall to wall stretches; otherwise it slides along with its wall.
+      if(low!==undefined&&high!==undefined&&high-low>=6){c[axis]=low;c[size]=high-low;}
+      else if(low!==undefined)c[axis]=low;
+      else if(high!==undefined)c[axis]=high-c[size];
+      for(const p of carried)p.spot={...p.spot,[axis]:p.spot[axis]+c[axis]-from};
+    }
+    return true;
+  }
+  function shiftCorners(room,corners,dx,dy) {
+    for(const w of room.walls){
+      const [a,b]=wallEnds(w).map(end=>corners.some(c=>samePlace(c,end)));
+      if(a){w.x1+=dx;w.y1+=dy;}
+      if(b){w.x2+=dx;w.y2+=dy;}
+    }
+  }
+  // Every wall end that touches this wall, including ones that meet it partway along.
+  function touching(room,wall) {
+    return room.walls.filter(w=>w!==wall).flatMap(wallEnds).filter(end=>onWall(wall,end).distance<1);
+  }
+  function moveWall(room,wall,dx,dy) {
+    const joined=touching(room,wall);
+    if(joined.length || wallEnds(wall).some(end=>nearestWall(room,end,1,[wall.id]))){
+      if(wall.y1===wall.y2)dx=0;else if(wall.x1===wall.x2)dy=0;
+    }
+    shiftCorners(room,[...wallEnds(wall),...joined],dx,dy);
+  }
+  function moveCorner(room,wall,end,to) {
+    const from=wallEnds(wall)[end],dx=to.x-from.x,dy=to.y-from.y;
+    const joined=room.walls.filter(w=>wallEnds(w).some(p=>samePlace(p,from)));
+    const flat=joined.find(w=>w.y1===w.y2),upright=joined.find(w=>w.x1===w.x2);
+    if(joined.length===2 && flat && upright){moveWall(room,upright,dx,0);moveWall(room,flat,0,dy);}
+    else shiftCorners(room,[from],dx,dy);
+  }
+  function setWallLength(room,wall,length) {
+    const old=wallLength(wall),end=wallEnds(wall)[1];
+    const dx=Math.round((wall.x2-wall.x1)/old*(length-old)),dy=Math.round((wall.y2-wall.y1)/old*(length-old));
+    const corners=[end];
+    for(const w of room.walls){
+      if(w===wall || !wallEnds(w).some(p=>samePlace(p,end)))continue;
+      const parallel=(wall.x2-wall.x1)*(w.y2-w.y1)-(wall.y2-wall.y1)*(w.x2-w.x1)===0;
+      if(!parallel)corners.push(...wallEnds(w),...touching(room,w).filter(p=>!samePlace(p,wallEnds(wall)[0])));
+    }
+    shiftCorners(room,corners,dx,dy);
+  }
+  function snapCorner(room,p,reach,from=null,skip=[]) {
+    const corners=room.walls.filter(w=>!skip.includes(w.id)).flatMap(wallEnds);
+    const near=corners.filter(c=>!from||!samePlace(c,from)).map(c=>({...c,d:Math.hypot(c.x-p.x,c.y-p.y)})).sort((a,b)=>a.d-b.d)[0];
+    if(near && near.d<=reach)return {x:near.x,y:near.y};
+    const q={x:snap(p.x),y:snap(p.y)};
+    if(from){
+      const dx=Math.abs(p.x-from.x),dy=Math.abs(p.y-from.y);
+      if(dy<dx*.2)q.y=from.y;else if(dx<dy*.2)q.x=from.x;
+    }
+    const hit=nearestWall(room,q,reach*.7,skip);
+    if(hit && (!from || Math.hypot(hit.x-from.x,hit.y-from.y)>reach))return {x:Math.round(hit.x),y:Math.round(hit.y)};
+    return q;
+  }
+  function snapSpot(room,p,reach) {
+    const hit=nearestWall(room,p,reach);
+    const place=hit?alongWall(hit.wall,Math.min(wallLength(hit.wall),snap(hit.at,3))):{x:snap(p.x),y:snap(p.y)};
+    return {x:Math.round(place.x),y:Math.round(place.y)};
+  }
+  function snapBox(room,box,reach) {
+    const {w,h}=box;
+    let x=snap(box.x),y=snap(box.y),nearX=reach,nearY=reach;
+    for(const wall of room.walls){
+      if(wall.x1===wall.x2)for(const edge of [wall.x1,wall.x1-w])if(Math.abs(edge-box.x)<nearX){nearX=Math.abs(edge-box.x);x=edge;}
+      if(wall.y1===wall.y2)for(const edge of [wall.y1,wall.y1-h])if(Math.abs(edge-box.y)<nearY){nearY=Math.abs(edge-box.y);y=edge;}
+    }
+    return {x,y};
+  }
+  function wallsFrom(corners) {
+    return corners.map((p,i)=>{const q=corners[(i+1)%corners.length];return {id:i+1,x1:p[0],y1:p[1],x2:q[0],y2:q[1]};});
+  }
+  function shapeWalls(shape,w,h) {
+    if(shape==="blank")return [];
+    if(shape==="ell"){const a=snap(w*.55),b=snap(h*.55);return wallsFrom([[0,0],[a,0],[a,h-b],[w,h-b],[w,h],[0,h]]);}
+    return wallsFrom([[0,0],[w,0],[w,h],[0,h]]);
+  }
+  function floorOutline(room) {
+    const left=[...room.walls],path=left.length>2?wallEnds(left.shift()):[];
+    while(left.length && path.length){
+      const i=left.findIndex(w=>wallEnds(w).some(end=>samePlace(end,path.at(-1))));
+      if(i<0)return [];
+      const [a,b]=wallEnds(left.splice(i,1)[0]);
+      path.push(samePlace(a,path.at(-1))?b:a);
+      if(samePlace(path.at(-1),path[0]))return path;
+    }
+    return [];
+  }
+  function doorLeaves(room,d) {
+    const w=room.walls.find(w=>w.id===d.wall),c=alongWall(w,d.at),length=wallLength(w)||1;
+    const u={x:(w.x2-w.x1)/length,y:(w.y2-w.y1)/length},side=d.flip&2?-1:1,half=d.width/2;
+    const leaf=(end,size)=>{
+      const hinge={x:c.x+u.x*half*end,y:c.y+u.y*half*end};
+      const latch={x:hinge.x-u.x*size*end,y:hinge.y-u.y*size*end};
+      const tip={x:hinge.x-u.y*size*side,y:hinge.y+u.x*size*side};
+      const sweep=(tip.x-hinge.x)*(latch.y-hinge.y)-(tip.y-hinge.y)*(latch.x-hinge.x)>0?1:0;
+      return {hinge,latch,tip,sweep,size};
+    };
+    return d.pair??d.width>=48?[leaf(-1,half),leaf(1,half)]:[leaf(d.flip&1?1:-1,d.width)];
+  }
+  function planBox(room,points,width,height,margin) {
+    const places=[...room.walls.flatMap(wallEnds),...room.counters.flatMap(c=>[{x:c.x,y:c.y},{x:c.x+c.w,y:c.y+c.h}]),
+      ...room.doors.filter(d=>!d.open).flatMap(d=>doorLeaves(room,d).map(l=>l.tip)),...points.filter(p=>p.spot).map(p=>p.spot)];
+    return boxAround(places,width,height,margin);
+  }
+  function boxAround(places,width,height,margin) {
+    if(places.length<2)places.push({x:0,y:0},{x:192,y:168});
+    const xs=places.map(p=>p.x),ys=places.map(p=>p.y);
+    const x=Math.min(...xs),y=Math.min(...ys),w=Math.max(...xs)-x,h=Math.max(...ys)-y;
+    const scale=Math.max(w/Math.max(40,width-margin*2),h/Math.max(40,height-margin*2),.12);
+    return {x:x+w/2-width*scale/2,y:y+h/2-height*scale/2,w:width*scale,h:height*scale,scale};
+  }
+  const planLabel = (x,y,text,name,scale,turn=0) => `<text class="${name}" transform="translate(${+x.toFixed(1)} ${+y.toFixed(1)}) scale(${+scale.toFixed(4)})${turn?` rotate(${turn})`:""}">${escapeHTML(text)}</text>`;
+  const planMarkup = (room,entries,options) => planLayers(room,entries,options).flat().join("");
+  // Floor, counters, walls, doors, then labels and outlets, so rooms that share walls can be drawn together.
+  function planLayers(room,entries,{scale,edit=false,pick=null,thumb=false,tag=1}) {
+    const n=value=>+value.toFixed(1),at=p=>n(p.x)+" "+n(p.y),wide=Math.max(Math.min(5,10*scale),(thumb?1.6:4)*scale);
+    const picked=(kind,item)=>pick?.kind===kind&&pick.id===item.id?" picked":"";
+    const outline=floorOutline(room),floors=[],counters=[],walls=[],doors=[],parts=[];
+    if(outline.length)floors.push(`<path class="plan-floor" d="M${outline.map(at).join("L")}Z"/>`);
+    for(const c of room.counters)counters.push(`<rect class="plan-counter${picked("counter",c)}" x="${n(c.x)}" y="${n(c.y)}" width="${n(c.w)}" height="${n(c.h)}" stroke-width="${n(1.5*scale)}"/>`);
+    for(const w of room.walls)walls.push(`<path class="plan-wall${picked("wall",w)}" stroke-width="${n(wide)}" d="M${at(wallEnds(w)[0])}L${at(wallEnds(w)[1])}"/>`);
+    for(const d of room.doors){
+      if(d.open){
+        const w=room.walls.find(w=>w.id===d.wall),ends=[-1,1].map(side=>alongWall(w,d.at+side*d.width/2));
+        const [a,b]=ends,length=Math.hypot(b.x-a.x,b.y-a.y)||1,tick={x:-(b.y-a.y)/length*5*scale,y:(b.x-a.x)/length*5*scale};
+        doors.push(`<g class="plan-door${picked("door",d)}"><path class="gap" stroke-width="${n(wide+scale)}" d="M${at(a)}L${at(b)}"/><path stroke-width="${n(1.5*scale)}" d="${ends.map(p=>`M${n(p.x-tick.x)} ${n(p.y-tick.y)}L${n(p.x+tick.x)} ${n(p.y+tick.y)}`).join("")}"/></g>`);
+        continue;
+      }
+      const leaves=doorLeaves(room,d),ends=leaves.length>1?[leaves[0].hinge,leaves[1].hinge]:[leaves[0].hinge,leaves[0].latch];
+      doors.push(`<g class="plan-door${picked("door",d)}"><path class="gap" stroke-width="${n(wide+scale)}" d="M${at(ends[0])}L${at(ends[1])}"/>${leaves.map(l=>
+        `<path stroke-width="${n(1.5*scale)}" d="M${at(l.hinge)}L${at(l.tip)}A${n(l.size)} ${n(l.size)} 0 0 ${l.sweep} ${at(l.latch)}"/>`).join("")}</g>`);
+    }
+    if(edit){
+      const all=room.walls.flatMap(wallEnds),middle={x:all.reduce((t,p)=>t+p.x,0)/all.length,y:all.reduce((t,p)=>t+p.y,0)/all.length};
+      for(const w of room.walls){
+        const length=wallLength(w);
+        if(length/scale<38)continue;
+        let nx=-(w.y2-w.y1)/length,ny=(w.x2-w.x1)/length;
+        const c=alongWall(w,length/2);
+        if(nx*(c.x-middle.x)+ny*(c.y-middle.y)<0){nx=-nx;ny=-ny;}
+        let turn=Math.atan2(w.y2-w.y1,w.x2-w.x1)*180/Math.PI;
+        if(turn>=90)turn-=180;else if(turn<-90)turn+=180;
+        parts.push(planLabel(c.x+nx*16*scale,c.y+ny*16*scale,feet(Math.round(length)),"plan-size"+picked("wall",w),scale,n(turn)));
+      }
+    }
+    // Whatever is lit up goes on top.
+    const lit=e=>pick?.kind==="spot"&&(pick.id===e.key?2:pick.mates?.includes(e.key)?1:0);
+    for(const e of [...entries].sort((a,b)=>lit(a)-lit(b))){
+      if(!e.p.spot)continue;
+      const {x,y}=e.p.spot,type=kindOf(e.p),light=type==="light",key=e.c?.assignment||"?";
+      if(thumb){parts.push(`<circle class="plan-dot${e.c?"":" loose"}" cx="${n(x)}" cy="${n(y)}" r="${n(3.6*scale)}"/>`);continue;}
+      const chosen=pick?.kind==="spot"&&pick.id===e.key,mate=pick?.mates?.includes(e.key),size=Math.max(26,key.length*8+10);
+      const faded=!edit&&pick?.kind==="spot"&&!chosen&&!mate;
+      parts.push(`<g class="plan-spot${e.c?"":" loose"}${type==="outlet"?"":" "+type}${chosen?" picked":mate?" mate":""}${faded?" faded":""}" transform="translate(${n(x)} ${n(y)}) scale(${+(scale*tag).toFixed(4)})">
+        <rect x="${-size/2}" y="-13" width="${size}" height="26" rx="${light?13:6}"/>${e.c||type==="other"?`<text>${escapeHTML(key)}</text>`:`<path transform="translate(-8.4 -8.4) scale(.7)" d="${symbols[type]}"/>`}
+        ${chosen||mate||!edit&&!pick&&scale<.4?`<text class="plan-name" y="24">${escapeHTML(pointName(e.p,true))}</text>`:""}</g>`);
+    }
+    const grip=p=>`<circle class="plan-grip" cx="${n(p.x)}" cy="${n(p.y)}" r="${n(8*scale)}" stroke-width="${n(2.5*scale)}"/>`;
+    if(edit&&pick?.kind==="wall")parts.push(...room.walls.filter(w=>w.id===pick.id).flatMap(wallEnds).map(grip));
+    if(edit&&pick?.kind==="counter")parts.push(...room.counters.filter(c=>c.id===pick.id).flatMap(boxCorners).map(grip));
+    return [floors,counters,walls,doors,parts];
+  }
+  const boxCorners = c => [{x:c.x,y:c.y},{x:c.x+c.w,y:c.y},{x:c.x+c.w,y:c.y+c.h},{x:c.x,y:c.y+c.h}];
+  function assertRooms(rooms=[]) {
+    const names=new Set(),ids=new Set(),whole=(v,low,high)=>Number.isInteger(v)&&v>=low&&v<=high;
+    const place=[-PLAN_LIMIT,PLAN_LIMIT],size=[1,PLAN_LIMIT*2];
+    const items=(list,fields,limit)=>{
+      const seen=new Set();
+      if(!Array.isArray(list)||list.length>limit)throw Error("Invalid room plan.");
+      return list.map(item=>{
+        if(!item||!Number.isSafeInteger(item.id)||item.id<1||seen.has(item.id)||Object.entries(fields).some(([key,range])=>!whole(item[key],...range)))throw Error("Invalid room plan.");
+        seen.add(item.id);
+        return Object.fromEntries(["id",...Object.keys(fields)].map(key=>[key,item[key]]));
+      });
+    };
+    if(!Array.isArray(rooms)||rooms.length>200)throw Error("Invalid room plans.");
+    return rooms.map(r=>{
+      const name=typeof r?.name==="string"?r.name.trim():"";
+      if(!name||name.length>80||names.has(normalizedName(name))||!Number.isSafeInteger(r.id)||r.id<1||ids.has(r.id))throw Error("Invalid or duplicate room plan.");
+      names.add(normalizedName(name));ids.add(r.id);
+      const walls=items(r.walls,{x1:place,y1:place,x2:place,y2:place},200);
+      const doors=items(r.doors,{wall:[1,Number.MAX_SAFE_INTEGER],at:[0,PLAN_LIMIT*4],width:size,flip:[0,3]},100);
+      // An opening is a doorway without a door.
+      r.doors.forEach((d,i)=>{if(d.open===true)doors[i].open=true;});
+      if(doors.some(d=>!walls.some(w=>w.id===d.wall)))throw Error("A door needs a wall.");
+      return {id:r.id,name,walls,doors,counters:items(r.counters,{x:place,y:place,w:size,h:size},100)};
+    });
+  }
+
+  // Rooms page: one card per room, across every panel in the home.
+  function breakerTag(c) {
+    return c?.assignment?`<span class="breaker-tag">${escapeHTML(c.assignment)}${c.amps?`<i>${c.amps} A</i>`:""}</span>`:'<span class="breaker-tag none">?</span>';
+  }
+  function roomNames() {
+    const all=groupRooms([...home().panels.flatMap(p=>p.points),...(home().rooms||[]).map(r=>({room:r.name}))]);
+    return all.map(g=>g.name).filter(Boolean);
+  }
+  function renderBoard() {
+    const readonly=home().role==="viewer",q=el("roomSearch").value.trim(),cards=[];
+    for(const name of roomNames()){
+      const plan=roomPlan(name),entries=roomEntries(name);
+      const found=q?entries.filter(({p,c})=>hasWords([pointWords(p),p.location,"#"+(c?.assignment||""),c?.name].join(" "),q)):[];
+      if(q&&!hasWords(name,q)&&!found.length)continue;
+      const breakers=[...new Map(entries.filter(e=>e.c).map(e=>[e.panel.id+":"+e.c.id,e.c])).values()];
+      const loose=entries.filter(e=>!e.c).length;
+      const box=plan&&planBox(plan,entries.map(e=>e.p),200,130,14);
+      cards.push(`<button class="room-card" data-room="${escapeHTML(name)}">
+        <span class="room-thumb">${plan?`<svg class="plan" viewBox="${box.x} ${box.y} ${box.w} ${box.h}" aria-hidden="true">${planMarkup(plan,entries,{scale:box.scale,thumb:true})}</svg>`:`${icon("plan")}<small>${readonly?"No plan yet":"Draw a plan"}</small>`}</span>
+        <strong>${escapeHTML(name)}</strong>
+        <small>${found.length?escapeHTML(found.map(e=>pointName(e.p,true)).join(", ")):`${entries.length} outlet${entries.length===1?"":"s"}${loose?` · <b>${loose} without a breaker</b>`:""}`}</small>
+        <span class="room-breakers">${breakers.slice(0,6).map(c=>`<i>${escapeHTML(c.assignment||"–")}</i>`).join("")}${breakers.length>6?`<small>+${breakers.length-6}</small>`:""}</span></button>`);
+    }
+    if(!q&&(home().rooms||[]).length){
+      const floors=home().floors||[],first=floors.find(f=>f.rooms.length),used=floors.filter(f=>f.rooms.length).length,placed=floors.reduce((t,f)=>t+f.rooms.length,0);
+      const box=first&&boxAround(layoutFloor(first).rooms.flatMap(r=>cornersOf(r.room)),200,130,10);
+      cards.unshift(`<button class="room-card house-card" data-house><span class="room-thumb">${first?`<svg class="plan" viewBox="${box.x} ${box.y} ${box.w} ${box.h}" aria-hidden="true">${houseMarkup(first,{scale:box.scale,thumb:true})}</svg>`:icon("house")}</span>
+        <span><strong>Whole house</strong><small>${placed?`${placed} room${placed===1?"":"s"} on ${used} floor${used===1?"":"s"}`:readonly?"Not put together yet":"Put your rooms together, floor by floor"}</small></span></button>`);
+    }
+    if(!q)for(const panel of home().panels){
+      const count=panel.points.filter(p=>!p.room).length;
+      if(count)cards.push(`<button class="room-card homeless" data-homeless="${panel.id}"${readonly?" disabled":""}><span class="room-thumb">${icon("outlet")}</span><strong>No room yet</strong>
+        <small>${count} outlet${count===1?"":"s"}${home().panels.length>1?" · "+escapeHTML(panel.name):""}</small>${readonly?"":"<small><b>Choose rooms</b></small>"}</button>`);
+    }
+    el("roomGroups").innerHTML=cards.join("")||`<div class="empty">${q?"No matching rooms or outlets.":"No rooms yet. Add one, then draw it and place its outlets."}</div>`;
+    el("organizeBtn").disabled=!state.points.length;
+  }
+
+  let planView=null;
+  function openRoom(name,key="") {
+    planView={name,edit:false,tool:"move",pick:null,arm:"",history:[],drag:null,box:null};
+    el("planDialog").showModal();
+    if(key)pickSpot(key);
+    renderPlan();
+  }
+  function pickSpot(key) {
+    const entries=roomEntries(planView.name),e=entries.find(e=>e.key===key);
+    planView.pick=e?{kind:"spot",id:key,mates:e.c?entries.filter(o=>o!==e&&o.panel===e.panel&&o.c===e.c).map(o=>o.key):[]}:null;
+  }
+  function planSnapshot() {
+    return {room:copy(roomPlan(planView.name)),floors:copy(home().floors||[]),spots:roomEntries(planView.name).map(e=>[e.key,e.p.spot&&{...e.p.spot}])};
+  }
+  function restorePlan({room,floors,spots}) {
+    home().floors=copy(floors);
+    Object.assign(roomPlan(planView.name),copy(room));
+    const places=new Map(spots);
+    for(const {key,p} of roomEntries(planView.name)){
+      if(!places.has(key))continue;
+      if(places.get(key))p.spot={...places.get(key)};else delete p.spot;
+    }
+  }
+  function keepPlan(before) {
+    pruneFloors();
+    if(JSON.stringify(before)===JSON.stringify(planSnapshot()))return;
+    planView.history.push(before);
+    save();
+  }
+  function changePlan(change) {
+    if(home().role==="viewer")return;
+    const before=planSnapshot(),room=roomPlan(planView.name);
+    const result=change(room,roomEntries(planView.name).map(e=>e.p));
+    keepPlan(before);
+    renderPlan();
+    return result;
+  }
+  function planItem() {
+    const {pick,name}=planView,room=roomPlan(name);
+    if(!pick||!room)return null;
+    return pick.kind==="spot"?roomEntries(name).find(e=>e.key===pick.id):room[pick.kind+"s"].find(item=>item.id===pick.id);
+  }
+  function deletePicked() {
+    const {pick}=planView,item=planItem();
+    if(!item||!planView.edit)return;
+    planView.pick=null;
+    if(pick.kind==="spot"&&!item.p.name&&!item.c){
+      planView.history.push({...planSnapshot(),gone:{panel:item.panel.id,point:copy(item.p)}});
+      item.panel.points=item.panel.points.filter(p=>p!==item.p);
+      renderAll();
+      return;
+    }
+    changePlan((room,points)=>{
+      if(pick.kind==="spot")delete item.p.spot;
+      else if(pick.kind==="wall")reshape(room,points,()=>{
+        room.walls=room.walls.filter(w=>w!==item);
+        room.doors=room.doors.filter(d=>d.wall!==item.id);
+      });
+      else room[pick.kind+"s"]=room[pick.kind+"s"].filter(other=>other!==item);
+    });
+  }
+  function drawPlan(refit=true) {
+    const {name,edit,pick,drag}=planView,room=roomPlan(name),canvas=el("planCanvas");
+    if(!room)return;
+    const entries=roomEntries(name);
+    if(refit||!planView.box)planView.box=planBox(room,entries.map(e=>e.p),canvas.clientWidth||360,canvas.clientHeight||360,46);
+    const {x,y,w,h,scale}=planView.box;
+    canvas.setAttribute("viewBox",[x,y,w,h].join(" "));
+    canvas.innerHTML=`<defs><pattern id="planGrid" width="12" height="12" patternUnits="userSpaceOnUse"><path d="M12 0H0V12" fill="none" stroke-width="${scale}"/></pattern></defs>
+      ${edit?`<rect class="plan-grid" x="${x}" y="${y}" width="${w}" height="${h}" fill="url(#planGrid)"/>`:""}${planMarkup(room,entries,{scale,edit,pick})}
+      ${drag?.ghost?`<circle class="plan-ghost" cx="${drag.ghost.x}" cy="${drag.ghost.y}" r="${11*scale}" stroke-width="${2*scale}"/>`:""}`;
+  }
+  const feetFields = (label,field,value) => `<fieldset class="feet"><legend>${label}</legend><label><input inputmode="numeric" data-plan-feet="${field}" aria-label="${label}, feet" value="${Math.floor(value/12)}">ft</label><label><input inputmode="numeric" data-plan-inches="${field}" aria-label="${label}, inches" value="${value%12}">in</label></fieldset>`;
+  function planEditor() {
+    const {tool,pick,arm,name}=planView,item=planItem(),room=roomPlan(name),remove=(text="Delete")=>`<button class="button danger-button" data-plan-act="delete">${text}</button>`;
+    if(tool==="outlet"){
+      const waiting=roomEntries(name).filter(e=>!e.p.spot);
+      const last=roomEntries(name).find(e=>e.key===planView.added);
+      return `${last?`<p class="plan-added">Added ${escapeHTML(pointName(last.p,true))}. <button class="detail-link" data-plan-act="added">Name it or set its breaker</button></p>`:`<p>${arm.startsWith("new")?`Tap each place there is ${{outlet:"an outlet",switch:"a switch",light:"a light",other:"something else"}[arm.slice(4)]}. Names are optional.`:"Tap where it is on the plan. It snaps to nearby walls."}</p>`}
+        <div class="plan-tray">${Object.entries(KINDS).map(([kind,label])=>`<button class="kind" data-arm="new:${kind}" aria-pressed="${arm==="new:"+kind}">+ ${kind==="other"?"Other":label}</button>`).join("")}${waiting.map(e=>
+        `<button data-arm="${e.key}" aria-pressed="${arm===e.key}">${breakerTag(e.c)}${escapeHTML(pointName(e.p,true))}</button>`).join("")}</div>`;
+    }
+    if(tool==="wall")return "<p>Drag to draw a wall. Ends snap to other walls and to 6 inches.</p>";
+    if(tool==="door")return "<p>Tap a wall to add a door, then slide it into place.</p>";
+    if(tool==="counter")return "<p>Drag out a rectangle for a counter, island or cabinet.</p>";
+    if(pick?.kind==="wall"&&item)return `<h3>Wall</h3><div class="plan-fields">${feetFields("Length","length",Math.round(wallLength(item)))}${remove()}</div><p>Drag the wall to move it, or an end to stretch it.</p>`;
+    if(pick?.kind==="door"&&item){
+      const widths=[...new Set([...DOOR_WIDTHS,...(item.open?[84,96,120,144]:[]),item.width])].sort((a,b)=>a-b);
+      return `<h3>${item.open?"Opening":"Door"}</h3><div class="plan-fields"><label class="plan-select">Width<select data-plan-field="width">${widths.map(w=>`<option value="${w}"${w===item.width?" selected":""}>${w}″</option>`).join("")}</select></label>
+      ${item.open||item.width>=48?"":'<button class="button" data-plan-act="hinge">Swap hinge</button>'}${item.open?"":'<button class="button" data-plan-act="side">Swing other way</button>'}<button class="button" data-plan-act="open">${item.open?"Add a door":"No door"}</button>${remove()}</div>`;
+    }
+    if(pick?.kind==="counter"&&item)return `<h3>Counter</h3><div class="plan-fields">${feetFields("Width","w",item.w)}${feetFields("Depth","h",item.h)}${remove()}</div>`;
+    if(pick?.kind==="spot"&&item)return `<h3>${escapeHTML(pointName(item.p,true))}</h3><p>${escapeHTML(planCircuit(item))}</p><div class="plan-fields"><button class="button" data-plan-act="edit">Edit outlet</button>${item.p.name||item.c?remove("Take off plan"):remove()}</div>`;
+    return `<p>${room.walls.length?"Drag anything to move it, or tap it for its size and options.":"Choose Wall, then drag to draw your first wall."}</p><div class="plan-fields"><button class="button danger-button" data-plan-act="erase">Delete this plan</button></div>`;
+  }
+  function planCircuit({c,panel}) {
+    if(!c)return "Breaker not known yet";
+    return [c.assignment?"Breaker "+c.assignment:"No breaker",c.name||"Unnamed circuit",c.amps&&c.amps+" A",home().panels.length>1&&panel.name].filter(Boolean).join(" · ");
+  }
+  function planList() {
+    const {name,pick}=planView,plan=roomPlan(name),readonly=home().role==="viewer";
+    const rows=roomEntries(name).map(e=>{
+      const chosen=pick?.id===e.key;
+      return `<div class="plan-row${chosen?" picked":pick?.mates?.includes(e.key)?" mate":""}"><button data-entry="${e.key}" aria-expanded="${chosen}">${breakerTag(e.c)}<span><strong>${escapeHTML(pointName(e.p,true))}</strong><small>${escapeHTML(planCircuit(e))}${plan&&!e.p.spot?" · <b>Not on plan</b>":""}</small></span></button>
+        ${chosen?`<div class="plan-fields">${e.p.location?`<p>${escapeHTML(e.p.location)}</p>`:""}<button class="button" data-plan-act="edit">${readonly?"Details":"Edit outlet"}</button>${e.c?.assignment?'<button class="button" data-plan-act="breaker">Show breaker</button>':""}</div>`:""}</div>`;
+    });
+    return `${rows.join("")||'<p class="empty">No outlets in this room yet.</p>'}${readonly?"":'<button class="button" data-plan-act="add">+ Add outlets</button>'}`;
+  }
+  function renderPlan() {
+    if(!planView)return;
+    const {name,edit,tool,history}=planView,plan=roomPlan(name),dialog=el("planDialog");
+    const readonly=home().role==="viewer";
+    dialog.classList.toggle("editing",edit);
+    dialog.classList.toggle("no-plan",!plan);
+    el("planName").value=name;
+    el("planName").readOnly=!edit;
+    el("planUndo").hidden=!edit;
+    el("planUndo").disabled=!history.length;
+    el("planEdit").hidden=readonly||!plan;
+    el("planEdit").textContent=edit?"Done":"Edit plan";
+    el("planEdit").classList.toggle("primary",edit);
+    el("planDraw").hidden=readonly;
+    el("planTools").hidden=!edit;
+    for(const button of el("planTools").querySelectorAll("[data-tool]"))button.setAttribute("aria-pressed",button.dataset.tool===tool);
+    el("planPanel").innerHTML=edit?planEditor():planList();
+    drawPlan();
+  }
+  function setTool(tool) {
+    planView.tool=tool;planView.pick=null;planView.added="";
+    if(tool==="outlet")planView.arm=roomEntries(planView.name).find(e=>!e.p.spot)?.key||"new:outlet";
+    renderPlan();
+  }
+  function planHit(room,p) {
+    const {scale}=planView.box,{pick,edit,name}=planView,item=planItem(),near=(q,px)=>Math.hypot(q.x-p.x,q.y-p.y)<=px*scale;
+    if(edit&&item&&["wall","counter"].includes(pick.kind)){
+      const corners=pick.kind==="wall"?wallEnds(item):boxCorners(item);
+      const corner=corners.map((c,i)=>({i,d:Math.hypot(c.x-p.x,c.y-p.y)})).sort((a,b)=>a.d-b.d)[0];
+      if(corner.d<=20*scale)return {...pick,corner:corner.i};
+    }
+    const spot=roomEntries(name).filter(e=>e.p.spot).map(e=>({e,d:Math.hypot(e.p.spot.x-p.x,e.p.spot.y-p.y)})).sort((a,b)=>a.d-b.d)[0];
+    if(spot&&spot.d<=24*scale)return {kind:"spot",id:spot.e.key};
+    if(!edit)return null;
+    const door=room.doors.find(d=>{
+      const c=alongWall(room.walls.find(w=>w.id===d.wall),d.at);
+      return near(c,Math.max(16,d.width/2/scale));
+    });
+    if(door)return {kind:"door",id:door.id};
+    const wall=nearestWall(room,p,14*scale);
+    if(wall)return {kind:"wall",id:wall.wall.id};
+    const counter=[...room.counters].reverse().find(c=>p.x>=c.x&&p.x<=c.x+c.w&&p.y>=c.y&&p.y<=c.y+c.h);
+    return counter?{kind:"counter",id:counter.id}:null;
+  }
+  function placeOnPlan(e) {
+    const r=el("planCanvas").getBoundingClientRect(),{x,y,scale}=planView.box;
+    return {x:x+(e.clientX-r.left)*scale,y:y+(e.clientY-r.top)*scale};
+  }
+  // Each move starts again from the snapshot, so a drag never accumulates rounding.
+  function dragPlan(p) {
+    const {drag,name,box}=planView,reach=Math.max(6,14*box.scale);
+    if(!drag.moved&&Math.hypot(p.x-drag.from.x,p.y-drag.from.y)<5*box.scale)return;
+    drag.moved=true;
+    restorePlan(drag.before);
+    const room=roomPlan(name),points=roomEntries(name).map(e=>e.p),dx=snap(p.x-drag.from.x),dy=snap(p.y-drag.from.y);
+    const {kind,id,corner}=drag,item=kind==="spot"?roomEntries(name).find(e=>e.key===id):room[kind+"s"]?.find(i=>i.id===id);
+    if(kind==="new-wall"){
+      const to=snapCorner(room,p,reach,drag.start);
+      if(Math.hypot(to.x-drag.start.x,to.y-drag.start.y)>=6)room.walls.push({id:nextPlanId(room.walls),x1:drag.start.x,y1:drag.start.y,x2:to.x,y2:to.y});
+    }else if(kind==="new-counter"||kind==="counter"&&corner!==undefined){
+      const from=kind==="counter"?boxCorners(item)[(corner+2)%4]:drag.start,to=snapBox(room,{x:p.x,y:p.y,w:0,h:0},reach);
+      const shape={x:Math.min(from.x,to.x),y:Math.min(from.y,to.y),w:Math.abs(to.x-from.x),h:Math.abs(to.y-from.y)};
+      if(shape.w<6||shape.h<6)return;
+      if(item)Object.assign(item,shape);else room.counters.push({id:nextPlanId(room.counters),...shape});
+    }else if(kind==="new-spot")drag.ghost=snapSpot(room,p,reach);
+    else if(!item)return;
+    else if(kind==="wall")reshape(room,points,()=>{
+      if(corner===undefined)moveWall(room,item,dx,dy);
+      else moveCorner(room,item,corner,snapCorner(room,p,reach,wallEnds(item)[1-corner],room.walls.filter(w=>wallEnds(w).some(q=>samePlace(q,wallEnds(item)[corner]))).map(w=>w.id)));
+    });
+    else if(kind==="door"){
+      const hit=nearestWall(room,p,reach*2)||onWall(room.walls.find(w=>w.id===item.wall),p);
+      item.wall=hit.wall.id;item.at=snap(hit.at,3);item.at=fitDoor(hit.wall,item);
+    }else if(kind==="counter"){
+      const carried=onCounter(room,points,item),{x,y}=item;
+      Object.assign(item,snapBox(room,{x:x+p.x-drag.from.x,y:y+p.y-drag.from.y,w:item.w,h:item.h},reach));
+      for(const o of carried)o.spot={x:o.spot.x+item.x-x,y:o.spot.y+item.y-y};
+    }
+    else if(kind==="spot")item.p.spot=snapSpot(room,p,reach);
+    drawPlan(false);
+  }
+  function startDoor(room,p,reach) {
+    const hit=nearestWall(room,p,reach);
+    if(!hit||wallLength(hit.wall)<24){notify("Tap on a wall that is at least 2 feet long.");return null;}
+    const door={id:nextPlanId(room.doors),wall:hit.wall.id,at:snap(hit.at,3),width:Math.min(32,Math.floor(wallLength(hit.wall))),flip:0};
+    door.at=fitDoor(hit.wall,door);
+    // Swing into the room to begin with.
+    const ends=room.walls.flatMap(wallEnds),c={x:ends.reduce((t,e)=>t+e.x,0)/ends.length,y:ends.reduce((t,e)=>t+e.y,0)/ends.length};
+    const {hinge,tip}=doorLeaves(room,door)[0];
+    if((tip.x-hinge.x)*(c.x-hinge.x)+(tip.y-hinge.y)*(c.y-hinge.y)<0)door.flip=2;
+    room.doors.push(door);
+    return door;
+  }
+  function planDown(e) {
+    if(!planView||e.button||!e.isPrimary||!roomPlan(planView.name))return;
+    const room=roomPlan(planView.name),p=placeOnPlan(e),{tool,edit,box}=planView,reach=Math.max(6,14*box.scale);
+    if(!edit)return;
+    e.preventDefault();
+    if(document.activeElement?.closest?.("#planDialog"))document.activeElement.blur();
+    const before=planSnapshot(),drag={from:p,before};
+    if(tool==="move"){
+      const hit=planHit(room,p);
+      if(hit?.kind==="spot")pickSpot(hit.id);else planView.pick=hit&&{kind:hit.kind,id:hit.id};
+      renderPlan();
+      if(!hit)return;
+      Object.assign(drag,hit);
+    }else if(tool==="wall")Object.assign(drag,{kind:"new-wall",start:snapCorner(room,p,reach)});
+    else if(tool==="counter")Object.assign(drag,{kind:"new-counter",start:snapBox(room,{...p,w:0,h:0},reach)});
+    else if(tool==="outlet")Object.assign(drag,{kind:"new-spot",ghost:snapSpot(room,p,reach)});
+    else if(tool==="door"){
+      const door=startDoor(room,p,reach*2);
+      if(!door)return;
+      Object.assign(drag,{kind:"door",id:door.id,before:planSnapshot(),undo:before});
+    }
+    planView.drag=drag;
+    el("planCanvas").setPointerCapture(e.pointerId);
+    drawPlan(false);
+  }
+  function planUp(e) {
+    const drag=planView?.drag;
+    if(!drag)return;
+    dragPlan(placeOnPlan(e));
+    planView.drag=null;
+    const room=roomPlan(planView.name);
+    if(drag.kind==="new-spot"){placeOutlet(drag.ghost);return;}
+    if(drag.kind==="new-counter"&&!drag.moved){
+      const size={w:48,h:24};
+      room.counters.push({id:nextPlanId(room.counters),...snapBox(room,{x:drag.start.x-24,y:drag.start.y-12,...size},24),...size});
+    }
+    keepPlan(drag.undo||drag.before);
+    // Leave a new door or counter selected so its size and swing are right there.
+    if(drag.kind==="door"){planView.tool="move";planView.pick={kind:"door",id:drag.id};}
+    if(drag.kind==="new-counter"&&room.counters.length>drag.before.room.counters.length){planView.tool="move";planView.pick={kind:"counter",id:room.counters.at(-1).id};}
+    renderPlan();
+  }
+  function cancelPlanDrag() {
+    if(!planView?.drag)return;
+    restorePlan(planView.drag.undo||planView.drag.before);
+    planView.drag=null;
+    renderPlan();
+  }
+  function placeOutlet(spot) {
+    const e=roomEntries(planView.name).find(e=>e.key===planView.arm);
+    if(!e){
+      dropPoint(planView.arm.slice(4)||"outlet",spot);
+      return;
+    }
+    changePlan(()=>{e.p.spot=spot;});
+    planView.arm=roomEntries(planView.name).find(e=>!e.p.spot)?.key||"new:outlet";
+    renderPlan();
+  }
+  // An unnamed outlet, switch or light, straight onto the plan.
+  function dropPoint(kind,spot) {
+    if(home().role==="viewer")return;
+    if(state.points.length>=1000){notify("A panel can have up to 1,000 outlets and switches.");return;}
+    const before=planSnapshot(),[p]=makePoints([""],planView.name,"",null,0,kind);
+    p.spot=spot;
+    state.nextPointId++;
+    state.points.push(p);
+    numberPoint(p);
+    planView.added=state.id+":"+p.id;
+    planView.history.push({...before,made:planView.added});
+    renderAll();
+  }
+  function renameRoom(value) {
+    const next=value.trim(),{name}=planView,plan=roomPlan(name);
+    if(!next||next===name){renderPlan();return;}
+    if(normalizedName(next)!==normalizedName(name)&&roomNames().some(n=>normalizedName(n)===normalizedName(next))){
+      notify(`There is already a room called ${next}.`);renderPlan();return;
+    }
+    for(const {p} of roomEntries(name))p.room=next;
+    if(plan)plan.name=next;
+    planView.name=next;
+    planView.history=[];
+    renderAll();
+  }
+  function planAction(action) {
+    const item=action==="added"?roomEntries(planView.name).find(e=>e.key===planView.added):planItem()||roomEntries(planView.name).find(e=>e.key===planView.pick?.id);
+    if(action==="delete")deletePicked();
+    else if(action==="hinge")changePlan(()=>{item.flip^=1;});
+    else if(action==="side")changePlan(()=>{item.flip^=2;});
+    else if(action==="open")changePlan(()=>{if(item.open)delete item.open;else item.open=true;});
+    else if(action==="add")editPoint(null,planView.name);
+    else if(action==="edit"||action==="added"){
+      if(item.panel!==state)choosePanel(item.panel.id);
+      editPoint(item.p);
+    }else if(action==="breaker"){
+      el("planDialog").close();el("houseDialog").close();
+      if(item.panel!==state)choosePanel(item.panel.id);
+      setMobileView("layout");jumpTo(item.c.assignment);
+    }else if(action==="erase"){
+      if(!confirm(`Delete the plan of ${planView.name}? Its outlets stay in the room.`))return;
+      for(const {p} of roomEntries(planView.name))delete p.spot;
+      home().rooms=home().rooms.filter(r=>r!==roomPlan(planView.name));
+      pruneFloors();
+      Object.assign(planView,{edit:false,pick:null,history:[]});
+      if(!roomEntries(planView.name).length)el("planDialog").close();
+      renderAll();
+    }
+  }
+  function changePlanField(target) {
+    const item=planItem();
+    if(!item)return;
+    if(target.dataset.planField==="width"){
+      changePlan(room=>{item.width=Number(target.value);const wall=room.walls.find(w=>w.id===item.wall);item.width=Math.min(item.width,Math.floor(wallLength(wall)));item.at=fitDoor(wall,item);});
+      return;
+    }
+    const field=target.dataset.planFeet||target.dataset.planInches;
+    if(!field)return;
+    const read=name=>{const text=el("planPanel").querySelector(`[data-plan-${name}="${field}"]`).value.trim();return text?Number(text):0;};
+    const inches=Math.round(read("feet")*12+read("inches"));
+    if(!(inches>=6&&inches<=PLAN_LIMIT)){notify("Enter a size from 6 inches to 200 feet.");renderPlan();return;}
+    const done=changePlan((room,points)=>{
+      if(field!=="length"){item[field]=inches;return true;}
+      return reshape(room,points,()=>setWallLength(room,item,inches));
+    });
+    if(!done)notify("That size doesn’t fit with the walls it joins.");
+  }
+  function openRoomForm(name="") {
+    if(home().role==="viewer")return;
+    roomOptions();
+    el("roomFormTitle").textContent=name?`Draw ${name}`:"Add a room";
+    el("roomName").value=name;
+    el("roomNameField").hidden=!!name;
+    el("roomError").textContent="";
+    el("roomDialog").showModal();
+    if(!name)el("roomName").focus();
+  }
+  function saveRoomForm(event) {
+    event.preventDefault();
+    if(home().role==="viewer")return;
+    const error=message=>el("roomError").textContent=message;
+    const name=el("roomName").value.trim(),shape=el("roomForm").querySelector('[name="roomShape"]:checked').value;
+    const size=id=>Math.round(Number(el(id).value||0)*12);
+    if(!name)return error("Name the room first.");
+    if(roomPlan(name))return error("That room already has a plan. Open it to make changes.");
+    if((home().rooms||[]).length>=200)return error("A home can have up to 200 room plans.");
+    const w=size("roomWidth"),h=size("roomDepth");
+    if(shape!=="blank"&&!(w>=36&&h>=36&&w<=PLAN_LIMIT&&h<=PLAN_LIMIT))return error("Enter a width and depth from 3 to 200 feet.");
+    home().rooms=[...(home().rooms||[]),{id:nextPlanId(home().rooms||[]),name,walls:shapeWalls(shape,w,h),doors:[],counters:[]}];
+    el("roomDialog").close();
+    if(!el("planDialog").open)openRoom(name);
+    planView.edit=true;planView.tool=shape==="blank"?"wall":"move";
+    renderAll();
+  }
+  // Whole house. Each floor keeps where its rooms sit and which walls or corners they share.
+  // Sizes are worked out from those matches every time, so room plans keep their own measurements.
+  const FLOOR_LIMIT = 20000;
+  const planById = id => (home().rooms||[]).find(r=>r.id===id);
+  const turned = (p,turn) => [p,{x:-p.y,y:p.x},{x:-p.x,y:-p.y},{x:p.y,y:-p.x}][turn&3];
+  const ordinal = n => n+(n%100>10&&n%100<14?"th":["th","st","nd","rd"][n%10]||"th");
+  const cornersOf = room => room.walls.length?room.walls.flatMap(wallEnds):room.counters.flatMap(boxCorners);
+  function boundsOf(points) {
+    if(!points.length)return {x:0,y:0,w:120,h:120};
+    const xs=points.map(p=>p.x),ys=points.map(p=>p.y),x=Math.min(...xs),y=Math.min(...ys);
+    return {x,y,w:Math.max(...xs)-x,h:Math.max(...ys)-y};
+  }
+  function insideOutline(p,outline) {
+    let inside=false;
+    outline.forEach((a,i)=>{
+      const b=outline.at(i-1);
+      if((a.y>p.y)!==(b.y>p.y)&&p.x<(b.x-a.x)*(p.y-a.y)/(b.y-a.y)+a.x)inside=!inside;
+    });
+    return inside;
+  }
+  // The direction from a wall into its room.
+  function inwardOf(room,wall) {
+    const length=wallLength(wall)||1,n={x:-(wall.y2-wall.y1)/length,y:(wall.x2-wall.x1)/length};
+    const c=alongWall(wall,length/2),outline=floorOutline(room),box=boundsOf(cornersOf(room));
+    const [front,back]=[3,-3].map(side=>insideOutline({x:c.x+n.x*side,y:c.y+n.y*side},outline));
+    const keep=front!==back?front:(box.x+box.w/2-c.x)*n.x+(box.y+box.h/2-c.y)*n.y>=0;
+    return keep?n:{x:-n.x,y:-n.y};
+  }
+  // The coordinates two rooms have in common, on each axis of the floor.
+  function joinPins(floor,join) {
+    const ends=(id,wall)=>wallEnds(planById(id).walls.find(w=>w.id===wall)).map(p=>turned(p,floor.rooms.find(r=>r.room===id).turn));
+    const a=ends(join.a,join.aw),b=ends(join.b,join.bw);
+    if(join.kind==="corner")return {x:[[a[join.ae].x,b[join.be].x]],y:[[a[join.ae].y,b[join.be].y]]};
+    if((a[1].x-a[0].x)*(b[1].x-b[0].x)+(a[1].y-a[0].y)*(b[1].y-b[0].y)<0)b.reverse();
+    const pins={x:[0,1].map(i=>[a[i].x,b[i].x]),y:[0,1].map(i=>[a[i].y,b[i].y])};
+    if(join.kind==="line")pins[a[0].y===a[1].y?"x":"y"]=[];
+    return pins;
+  }
+  // Every room tied to this one, on one axis or on either.
+  function linkedRooms(floor,id,axis="") {
+    const found=new Set([id]);
+    for(const room of found)for(const j of floor.joins){
+      if(j.a!==room&&j.b!==room||axis&&!joinPins(floor,j)[axis].length)continue;
+      found.add(j.a);found.add(j.b);
+    }
+    return found;
+  }
+  // Least squares along one axis: shared points meet, and rooms otherwise keep their drawn size and place.
+  function fitAxis(rooms,pins) {
+    const n=rooms.length*2,m=Array.from({length:n},()=>new Array(n+1).fill(0));
+    const add=(terms,value,weight)=>{for(const [i,u] of terms){for(const [j,v] of terms)m[i][j]+=u*v*weight;m[i][n]+=u*value*weight;}};
+    rooms.forEach((r,i)=>{
+      const size=Math.max(24,r.size);
+      add([[2*i,1]],r.at,.0004);
+      add([[2*i+1,size]],size,1);
+    });
+    for(const {a,p,b,q} of pins){
+      const i=rooms.findIndex(r=>r.id===a),j=rooms.findIndex(r=>r.id===b);
+      add([[2*i,1],[2*i+1,p-rooms[i].mid],[2*j,-1],[2*j+1,rooms[j].mid-q]],0,2500);
+    }
+    for(let c=0;c<n;c++){
+      let best=c;
+      for(let r=c+1;r<n;r++)if(Math.abs(m[r][c])>Math.abs(m[best][c]))best=r;
+      [m[c],m[best]]=[m[best],m[c]];
+      for(let r=0;r<n;r++){
+        const k=r===c?0:m[r][c]/m[c][c];
+        if(k)for(let j=c;j<=n;j++)m[r][j]-=k*m[c][j];
+      }
+    }
+    return rooms.map((r,i)=>({id:r.id,mid:r.mid,at:m[2*i][n]/m[2*i][2*i],scale:m[2*i+1][n]/m[2*i+1][2*i+1]}));
+  }
+  function fitFloor(floor) {
+    const fits=new Map(floor.rooms.map(r=>[r.room,{turn:r.turn,box:boundsOf(cornersOf(planById(r.room)).map(p=>turned(p,r.turn)))}]));
+    const pins=floor.joins.map(join=>({join,...joinPins(floor,join)}));
+    for(const [axis,size] of [["x","w"],["y","h"]]){
+      const left=new Set(fits.keys());
+      for(const id of left){
+        const group=linkedRooms(floor,id,axis);
+        for(const other of group)left.delete(other);
+        const rooms=[...group].map(id=>{const {box}=fits.get(id);return {id,at:floor.rooms.find(r=>r.room===id)[axis],mid:box[axis]+box[size]/2,size:box[size]};});
+        const shared=pins.filter(p=>group.has(p.join.a)).flatMap(p=>p[axis].map(([a,b])=>({a:p.join.a,p:a,b:p.join.b,q:b})));
+        for(const fit of fitAxis(rooms,shared))fits.get(fit.id)[axis]=fit;
+      }
+    }
+    return fits;
+  }
+  function toFloor(fit,p) {
+    const q=turned(p,fit.turn);
+    return {x:fit.x.at+fit.x.scale*(q.x-fit.x.mid),y:fit.y.at+fit.y.scale*(q.y-fit.y.mid)};
+  }
+  function joinGap(floor,fits,join) {
+    const pins=joinPins(floor,join),place=(id,axis,v)=>{const f=fits.get(id)[axis];return f.at+f.scale*(v-f.mid);};
+    return Math.max(0,...["x","y"].flatMap(axis=>pins[axis].map(([a,b])=>Math.abs(place(join.a,axis,a)-place(join.b,axis,b)))));
+  }
+  function placeRoom(plan,fit) {
+    const walls=plan.walls.map(w=>{const [a,b]=wallEnds(w).map(p=>toFloor(fit,p));return {id:w.id,x1:a.x,y1:a.y,x2:b.x,y2:b.y};});
+    return {...plan,walls,
+      doors:plan.doors.map(d=>{const i=plan.walls.findIndex(w=>w.id===d.wall),k=wallLength(walls[i])/(wallLength(plan.walls[i])||1);return {...d,at:d.at*k,width:d.width*k,pair:d.width>=48};}),
+      counters:plan.counters.map(c=>({id:c.id,...boundsOf([{x:c.x,y:c.y},{x:c.x+c.w,y:c.y+c.h}].map(p=>toFloor(fit,p)))}))};
+  }
+  function layoutFloor(floor) {
+    const fits=fitFloor(floor);
+    return {fits,rooms:floor.rooms.map(r=>{const plan=planById(r.room);return {id:r.room,plan,fit:fits.get(r.room),room:placeRoom(plan,fits.get(r.room))};})};
+  }
+  // Remember where everything ended up, so later changes start from what is on screen.
+  function settleFloor(floor) {
+    const fits=fitFloor(floor),whole=v=>Math.round(Math.max(-FLOOR_LIMIT,Math.min(FLOOR_LIMIT,v)));
+    for(const r of floor.rooms){r.x=whole(fits.get(r.room).x.at);r.y=whole(fits.get(r.room).y.at);}
+    return fits;
+  }
+  function turnRooms(floor,id,turn) {
+    const ids=linkedRooms(floor,id),rooms=floor.rooms.filter(r=>ids.has(r.room));
+    const cx=rooms.reduce((t,r)=>t+r.x,0)/rooms.length,cy=rooms.reduce((t,r)=>t+r.y,0)/rooms.length;
+    for(const r of rooms){
+      const p=turned({x:r.x-cx,y:r.y-cy},turn);
+      r.x=cx+p.x;r.y=cy+p.y;r.turn=(r.turn+turn)%4;
+    }
+  }
+  // Each side is {room,wall} for a wall, plus end 0 or 1 for a corner. Returns a message if they can't match.
+  function addMatch(floor,a,b) {
+    const plan=side=>planById(side.room),wall=side=>plan(side).walls.find(w=>w.id===side.wall);
+    const together=linkedRooms(floor,a.room).has(b.room);
+    const mover=linkedRooms(floor,a.room).size<=linkedRooms(floor,b.room).size?a:b;
+    let kind="corner";
+    if(a.end===undefined){
+      const [na,nb]=[a,b].map(side=>turned(inwardOf(plan(side),wall(side)),floor.rooms.find(r=>r.room===side.room).turn));
+      // Rooms sit on opposite sides of a wall they share. Rooms already joined may also line up along one side.
+      const spin=[0,1,2,3].find(k=>{const n=turned(na,k);return n.x*nb.x+n.y*nb.y<-.98;});
+      const straight=wall(a).x1===wall(a).x2||wall(a).y1===wall(a).y2;
+      if(spin===undefined||together&&(spin%2||spin&&!straight))return "Those walls run in different directions. Match a corner instead.";
+      if(spin&&!together)turnRooms(floor,mover.room,mover===a?spin:4-spin);
+      const lengths=[a,b].map(side=>wallLength(wall(side)));
+      kind=!straight||!(together&&spin)&&Math.min(...lengths)/Math.max(...lengths)>=.8?"wall":"line";
+    }
+    if(!together){
+      const fits=fitFloor(floor),at=side=>toFloor(fits.get(side.room),side.end===undefined?alongWall(wall(side),wallLength(wall(side))/2):wallEnds(wall(side))[side.end]);
+      const from=at(mover),to=at(mover===a?b:a),ids=linkedRooms(floor,mover.room);
+      for(const r of floor.rooms)if(ids.has(r.room)){r.x+=to.x-from.x;r.y+=to.y-from.y;}
+    }
+    const same=j=>(kind==="corner")===(j.kind==="corner")&&[[a,b],[b,a]].some(([p,q])=>j.a===p.room&&j.aw===p.wall&&j.b===q.room&&j.bw===q.wall&&(kind!=="corner"||j.ae===p.end&&j.be===q.end));
+    floor.joins=floor.joins.filter(j=>!same(j));
+    floor.joins.push({id:nextPlanId(floor.joins),kind,a:a.room,aw:a.wall,ae:a.end||0,b:b.room,bw:b.wall,be:b.end||0});
+    return "";
+  }
+  // Drop placements and matches whose room or wall no longer exists.
+  function assertFloors(floors=[],rooms=[]) {
+    const walls=new Map(rooms.map(r=>[r.id,new Set(r.walls.map(w=>w.id))])),ids=new Set(),used=new Set();
+    const id=v=>Number.isSafeInteger(v)&&v>0,bad=()=>{throw Error("Invalid floor plan.");};
+    if(!Array.isArray(floors)||floors.length>20)bad();
+    return floors.map(f=>{
+      const name=typeof f?.name==="string"?f.name.trim():"",here=new Set(),joinIds=new Set();
+      if(!name||name.length>40||!id(f.id)||ids.has(f.id)||!Array.isArray(f.rooms)||f.rooms.length>200||!Array.isArray(f.joins)||f.joins.length>1000)bad();
+      ids.add(f.id);
+      const placed=f.rooms.filter(r=>{
+        if(!r||!id(r.room)||[r.x,r.y].some(v=>!Number.isInteger(v)||Math.abs(v)>FLOOR_LIMIT)||![0,1,2,3].includes(r.turn))bad();
+        if(!walls.has(r.room)||used.has(r.room))return false;
+        used.add(r.room);here.add(r.room);
+        return true;
+      }).map(({room,x,y,turn})=>({room,x,y,turn}));
+      const joins=f.joins.filter(j=>{
+        if(!j||!id(j.id)||joinIds.has(j.id)||!["wall","line","corner"].includes(j.kind)||![j.a,j.b,j.aw,j.bw].every(id)||![j.ae,j.be].every(v=>v===0||v===1))bad();
+        joinIds.add(j.id);
+        return j.a!==j.b&&here.has(j.a)&&here.has(j.b)&&walls.get(j.a).has(j.aw)&&walls.get(j.b).has(j.bw);
+      }).map(({id,kind,a,aw,ae,b,bw,be})=>({id,kind,a,aw,ae,b,bw,be}));
+      return {id:f.id,name,rooms:placed,joins};
+    });
+  }
+  function pruneFloors() { if(home().floors)home().floors=assertFloors(home().floors,home().rooms||[]); }
+
+  let houseView=null;
+  const houseFloors = () => home().floors||[];
+  const currentFloor = () => houseFloors().find(f=>f.id===houseView?.floor);
+  const waitingRooms = () => (home().rooms||[]).filter(r=>r.walls.length&&!houseFloors().some(f=>f.rooms.some(p=>p.room===r.id)));
+  function houseMarkup(floor,{scale,edit=false,pick=null,thumb=false,tool="",first=null}) {
+    const {fits,rooms}=layoutFloor(floor),layers=[[],[],[],[],[]],doors=[],extra=[],n=v=>+v.toFixed(1);
+    for(const {id,plan,fit,room} of rooms){
+      // The same doorway drawn in both rooms is shown once.
+      room.doors=room.doors.filter(d=>{
+        const c=alongWall(room.walls.find(w=>w.id===d.wall),d.at);
+        if(doors.some(o=>o.id!==id&&Math.hypot(o.x-c.x,o.y-c.y)<18))return false;
+        doors.push({id,...c});
+        return true;
+      });
+      const entries=edit?[]:roomEntries(plan.name).filter(e=>e.p.spot).map(e=>({...e,p:{...e.p,spot:houseSpot(plan,room,fit,e.p.spot,scale)}}));
+      planLayers(room,entries,{scale,thumb,pick,tag:Math.max(.72,Math.min(1,.9/scale))}).forEach((layer,i)=>layers[i].push(...layer));
+      if(edit&&pick?.kind==="room"&&pick.id===id)layers[0].push(`<path class="plan-floor picked" d="M${floorOutline(room).map(p=>n(p.x)+" "+n(p.y)).join("L")||"0 0"}Z"/>`);
+      const box=boundsOf(cornersOf(room));
+      const roomy=box.w/scale*.92/(plan.name.length*6.8);
+      if(!thumb&&roomy>.55)layers[1].push(planLabel(box.x+box.w/2,box.y+box.h/2,plan.name,"plan-room",scale*Math.min(1.1,roomy)));
+      if(edit&&tool==="match")for(const p of cornersOf(room))extra.push(`<circle class="plan-corner" cx="${n(p.x)}" cy="${n(p.y)}" r="${n(5*scale)}" stroke-width="${n(1.5*scale)}"/>`);
+    }
+    if(edit){
+      const line=(side,name)=>{
+        const w=rooms.find(r=>r.id===side.room).room.walls.find(w=>w.id===side.wall),[a,b]=wallEnds(w);
+        const c=side.end===undefined?null:wallEnds(w)[side.end];
+        return c?`<circle class="${name}" cx="${n(c.x)}" cy="${n(c.y)}" r="${n(8*scale)}" stroke-width="${n(2.5*scale)}"/>`:`<path class="${name}" d="M${n(a.x)} ${n(a.y)}L${n(b.x)} ${n(b.y)}" stroke-width="${n(5*scale)}"/>`;
+      };
+      for(const j of floor.joins)layers[2].push(line({room:j.a,wall:j.aw,end:j.kind==="corner"?j.ae:undefined},"plan-join"+(joinGap(floor,fits,j)>2?" off":"")));
+      if(first)extra.push(line(first,"plan-first"));
+    }
+    return layers.flat().join("")+extra.join("");
+  }
+  // Outlets on a wall sit just inside their own room, so a shared wall shows which side each is on.
+  function houseSpot(plan,room,fit,spot,scale) {
+    const p=toFloor(fit,spot),hit=nearestWall(plan,spot,1.5);
+    if(!hit)return p;
+    const n=inwardOf(room,room.walls.find(w=>w.id===hit.wall.id));
+    return {x:p.x+n.x*11*scale,y:p.y+n.y*11*scale};
+  }
+  function openHouse() {
+    houseView={floor:houseFloors()[0]?.id||0,edit:false,tool:"move",pick:null,first:null,last:0,history:[],box:null,zoomed:false,touches:new Map(),drag:null,pinch:null};
+    el("houseDialog").showModal();
+    renderHouse();
+  }
+  // A change that returns a message is refused and undone.
+  function changeHouse(change) {
+    if(home().role==="viewer")return false;
+    const before=copy(houseFloors()),floor=currentFloor();
+    let problem=change(floor);
+    if(!problem&&currentFloor()){
+      const fits=settleFloor(currentFloor());
+      if([...fits.values()].some(f=>[f.x.scale,f.y.scale].some(k=>!(k>.5&&k<2))))problem="Those are too different in size to be the same. Check the room measurements first.";
+    }
+    if(problem){home().floors=before;notify(problem);renderHouse(false);return false;}
+    if(JSON.stringify(before)!==JSON.stringify(houseFloors())){houseView.history.push(before);save();}
+    renderHouse();
+    return true;
+  }
+  function addFloor() {
+    const floors=houseFloors();
+    if(floors.length>=20){notify("A home can have up to 20 floors.");return;}
+    const id=nextPlanId(floors);
+    let n=floors.length+1;
+    while(floors.some(f=>f.name===ordinal(n)+" floor"))n++;
+    home().floors=[...floors,{id,name:ordinal(n)+" floor",rooms:[],joins:[]}];
+    return id;
+  }
+  function showFloor(id) { Object.assign(houseView,{floor:id,first:null,last:0,zoomed:false});if(houseView.edit)houseView.pick=null;renderHouse(); }
+  function editHouse(edit) {
+    Object.assign(houseView,{edit,tool:"move",pick:null,first:null,last:0});
+    if(edit&&!currentFloor()){houseView.floor=addFloor();save();}
+    renderHouse();
+  }
+  function placeOnFloor(id) {
+    const several=currentFloor().rooms.length>0;
+    const done=changeHouse(floor=>{
+      const box=boundsOf(layoutFloor(floor).rooms.flatMap(r=>cornersOf(r.room))),own=boundsOf(cornersOf(planById(id)));
+      floor.rooms.push({room:id,x:several?box.x+box.w+36+own.w/2:0,y:several?box.y+own.h/2:0,turn:0});
+    });
+    if(!done)return;
+    Object.assign(houseView,several?{tool:"match",pick:null,first:null,last:0,zoomed:false}:{pick:{kind:"room",id}});
+    renderHouse();
+  }
+  function houseMates() {
+    const {pick}=houseView,panel=home().panels.find(p=>p.id===pick?.panel);
+    if(!panel)return [];
+    const c=panel.circuits.find(c=>c.id===pick.circuit);
+    return panel.points.filter(p=>c?p.circuitId===c.id:panel.id+":"+p.id===pick.key).map(p=>{
+      const plan=p.room&&p.spot&&roomPlan(p.room),floor=plan&&houseFloors().find(f=>f.rooms.some(r=>r.room===plan.id));
+      return {key:panel.id+":"+p.id,p,panel,c,floor};
+    });
+  }
+  function drawHouse(refit=true) {
+    const {edit,tool,pick,first,zoomed}=houseView,floor=currentFloor(),canvas=el("houseCanvas");
+    if(!floor?.rooms.length)return;
+    const width=canvas.clientWidth||360,height=canvas.clientHeight||360;
+    if(!houseView.box||refit&&!zoomed)houseView.box=boxAround(layoutFloor(floor).rooms.flatMap(r=>cornersOf(r.room)),width,height,34);
+    else Object.assign(houseView.box,{w:width*houseView.box.scale,h:height*houseView.box.scale});
+    const {x,y,w,h,scale}=houseView.box;
+    canvas.setAttribute("viewBox",[x,y,w,h].join(" "));
+    canvas.innerHTML=houseMarkup(floor,{scale,edit,tool,first,pick:edit?pick:pick&&{kind:"spot",id:pick.key,mates:houseMates().map(e=>e.key)}});
+    el("houseFit").hidden=!zoomed;
+  }
+  function renderHouse(refit=true) {
+    if(!houseView)return;
+    const readonly=home().role==="viewer",{edit,tool,history}=houseView,dialog=el("houseDialog");
+    if(!currentFloor())houseView.floor=houseFloors()[0]?.id||0;
+    const floor=currentFloor(),empty=!floor?.rooms.length;
+    dialog.classList.toggle("editing",edit);
+    dialog.classList.toggle("no-plan",empty);
+    const lit=new Set(edit?[]:houseMates().map(e=>e.floor?.id));
+    el("houseFloors").innerHTML=(houseFloors().map(f=>`<button data-floor="${f.id}" aria-pressed="${f===floor}">${escapeHTML(f.name)}${f!==floor&&lit.has(f.id)?'<i aria-label="also here"></i>':""}</button>`).join("")||'<span>Whole house</span>')+(edit?`<button data-floor="new" aria-label="Add a floor">+${houseFloors().length>1?"":" Floor"}</button>`:"");
+    el("houseUndo").hidden=!edit;
+    el("houseUndo").disabled=!history.length;
+    el("houseEdit").hidden=readonly;
+    el("houseEdit").textContent=edit?"Done":"Arrange";
+    el("houseEdit").classList.toggle("primary",edit);
+    el("houseTools").hidden=!edit;
+    for(const button of el("houseTools").querySelectorAll("[data-tool]"))button.setAttribute("aria-pressed",button.dataset.tool===tool);
+    el("houseEmptyText").textContent=edit?(waitingRooms().length?"Choose a room to put on this floor.":"Every room you have drawn is already on a floor."):
+      "No rooms on this floor yet.";
+    el("houseStart").hidden=edit||readonly;
+    el("housePanel").innerHTML=edit?houseEditor(floor):houseList(floor);
+    el("houseFit").hidden=true;
+    drawHouse(refit);
+  }
+  function joinRow(floor,fits,join,from=0) {
+    const other=from===join.a?join.b:join.a,gap=joinGap(floor,fits,join);
+    const names=from?escapeHTML(planById(other).name):`${escapeHTML(planById(join.a).name)} + ${escapeHTML(planById(join.b).name)}`;
+    const [w]=[planById(join.a).walls.find(w=>w.id===join.aw)],straight=w.x1===w.x2||w.y1===w.y2;
+    return `<div class="join-row"><span><strong>${names}</strong>${gap>2?`<small><b>Off by ${feet(Math.round(gap))}</b></small>`:""}</span>
+      ${join.kind==="corner"?"<small>Same corner</small>":straight?`<select data-join-kind="${join.id}" aria-label="How these walls match"><option value="wall"${join.kind==="wall"?" selected":""}>Whole wall</option><option value="line"${join.kind==="line"?" selected":""}>Same line only</option></select>`:"<small>Whole wall</small>"}
+      <button class="icon-btn" data-unjoin="${join.id}" aria-label="Remove this match">×</button></div>`;
+  }
+  function houseEditor(floor) {
+    const {tool,pick,first,last}=houseView,fits=fitFloor(floor),waiting=waitingRooms();
+    const tray=waiting.length?`<div class="plan-tray">${waiting.map(r=>`<button data-place="${r.id}">+ ${escapeHTML(r.name)}</button>`).join("")}</div>`:"";
+    if(tool==="match"){
+      const join=floor.joins.find(j=>j.id===last);
+      if(floor.rooms.length<2)return `<p>Add a second room to this floor, then match a wall or corner the two rooms share.</p>${tray}`;
+      if(first)return `<h3>${escapeHTML(planById(first.room).name)}</h3><p>Now tap the same ${first.end===undefined?"wall":"corner"} in the other room.</p><button class="button" data-house-act="cancel">Start over</button>`;
+      return `${join?`<h3>Matched</h3>${joinRow(floor,fits,join)}`:""}<p>Tap a wall or corner, then tap the same one in another room. The rooms move and scale to line up.</p>${tray}`;
+    }
+    const placed=pick?.kind==="room"&&floor.rooms.find(r=>r.room===pick.id);
+    if(placed){
+      const plan=planById(pick.id),fit=fits.get(pick.id),box=boundsOf(cornersOf(plan)),swap=fit.turn%2;
+      const kx=swap?fit.y.scale:fit.x.scale,ky=swap?fit.x.scale:fit.y.scale,size=(w,h)=>`${feet(Math.round(w))} × ${feet(Math.round(h))}`;
+      const drawn=size(box.w,box.h),shown=size(box.w*kx,box.h*ky),most=Math.max(...[kx,ky].map(k=>Math.abs(k-1)));
+      const joins=floor.joins.filter(j=>j.a===pick.id||j.b===pick.id);
+      return `<h3>${escapeHTML(plan.name)}</h3><p>${drawn===shown?drawn:`Drawn ${drawn}, shown ${shown} to line up.`}${most>.08?` <b>That is ${Math.round(most*100)}% off, so check its measurements.</b>`:""}</p>
+        <div class="plan-fields"><button class="button" data-house-act="turn">Turn${joins.length?" together":""}</button><button class="button" data-house-act="open">Open plan</button><button class="button danger-button" data-house-act="take">Take off floor</button></div>
+        ${joins.map(j=>joinRow(floor,fits,j,pick.id)).join("")}`;
+    }
+    const off=floor.joins.filter(j=>joinGap(floor,fits,j)>2);
+    const stretched=floor.rooms.map(r=>({id:r.room,by:Math.max(...["x","y"].map(axis=>Math.abs(fits.get(r.room)[axis].scale-1)))})).filter(r=>r.by>.08);
+    const undrawn=roomNames().filter(name=>!roomPlan(name)?.walls.length).length;
+    return `${tray?`<h3>Rooms to add</h3>${tray}`:""}${floor.rooms.length?`<p>${off.length?`<b>${off.length} match${off.length===1?" doesn’t":"es don’t"} quite meet.</b> Tap a room to see which.`:floor.rooms.length>1?"Drag a room to move it. Use Match to line rooms up along the walls they share.":"Tap the room to turn it, or add another room."}</p>`:""}
+      ${stretched.length?`<p><b>Stretched to fit:</b></p><div class="plan-tray">${stretched.map(r=>`<button data-house-room="${r.id}">${escapeHTML(planById(r.id).name)} · ${Math.round(r.by*100)}%</button>`).join("")}</div>`:""}
+      ${undrawn?`<p>${undrawn} room${undrawn===1?" has":"s have"} no plan yet. Draw ${undrawn===1?"it":"them"} from the Rooms page first.</p>`:""}
+      <div class="plan-fields"><label class="plan-select">Floor name<input id="floorName" maxlength="40" value="${escapeHTML(floor.name)}" autocomplete="off"></label><button class="button danger-button" data-house-act="erase">Delete floor</button></div>`;
+  }
+  function houseList(floor) {
+    const {pick}=houseView;
+    if(pick){
+      const mates=houseMates(),{c,panel}=mates[0]||{};
+      const rows=mates.map(e=>`<div class="plan-row${e.key===pick.key?" picked":""}"><button data-house-outlet="${e.key}">${icon(symbolOf(e.p))}<span><strong>${escapeHTML(pointName(e.p,true))}</strong><small>${escapeHTML([e.p.room||"No room",e.floor&&e.floor!==floor&&e.floor.name].filter(Boolean).join(" · "))}${e.floor?"":" · <b>Not on the house plan</b>"}</small></span></button></div>`);
+      return `<div class="house-breaker">${breakerTag(c)}<div><h3>${escapeHTML(c?c.name||"Unnamed circuit":"Breaker not known yet")}</h3><p>${mates.length} outlet${mates.length===1?"":"s"}${home().panels.length>1&&panel?" · "+escapeHTML(panel.name):""}</p></div>${c?.assignment?'<button class="button" data-house-act="breaker">Show breaker</button>':""}</div>${rows.join("")}`;
+    }
+    if(!floor?.rooms.length)return "";
+    const names=floor.rooms.map(r=>planById(r.room).name),found=new Map();
+    for(const e of names.flatMap(roomEntries))if(e.c&&e.p.spot)found.set(e.panel.id+":"+e.c.id,e);
+    const breakers=[...found.values()].sort((a,b)=>a.panel.id-b.panel.id||breakerOrder(a.c.assignment,b.c.assignment));
+    return `<p>Tap an outlet or a breaker to light up everything on that circuit. Tap a room to open it.</p><div class="plan-tray">${breakers.map(e=>
+      `<button data-house-breaker="${e.panel.id}:${e.c.id}">${breakerTag(e.c)}${escapeHTML(e.c.name||"Unnamed")}</button>`).join("")}</div>`;
+  }
+  function houseAt(p) {
+    const {scale}=houseView.box,{rooms}=layoutFloor(currentFloor());
+    let spot=null;
+    if(!houseView.edit)for(const {plan,fit,room} of rooms)for(const e of roomEntries(plan.name)){
+      if(!e.p.spot)continue;
+      const q=houseSpot(plan,room,fit,e.p.spot,scale),d=Math.hypot(q.x-p.x,q.y-p.y);
+      if(d<=20*scale&&(!spot||d<spot.d))spot={d,e};
+    }
+    if(spot)return {spot:spot.e};
+    const inside=rooms.filter(({room})=>{
+      const outline=floorOutline(room),b=boundsOf(cornersOf(room));
+      return outline.length?insideOutline(p,outline):p.x>=b.x&&p.x<=b.x+b.w&&p.y>=b.y&&p.y<=b.y+b.h;
+    }).sort((a,b)=>{const [s,t]=[a,b].map(r=>boundsOf(cornersOf(r.room)));return s.w*s.h-t.w*t.h;});
+    return {room:inside[0]?.id};
+  }
+  function sideAt(p) {
+    const {box:{scale},first}=houseView,found=[];
+    for(const {id,room} of layoutFloor(currentFloor()).rooms){
+      const extra=insideOutline(p,floorOutline(room))?0:6*scale;
+      for(const w of room.walls){
+        const d=onWall(w,p).distance;
+        if((!first||first.end===undefined)&&d<=22*scale)found.push({side:{room:id,wall:w.id},d:d+extra});
+        if(!first||first.end!==undefined)wallEnds(w).forEach((c,end)=>{
+          const d=Math.hypot(c.x-p.x,c.y-p.y);
+          // A tap right on a corner means the corner, not the walls that meet there.
+          if(d<=(first?24:15)*scale)found.push({side:{room:id,wall:w.id,end},d:d+extra-15*scale});
+        });
+      }
+    }
+    found.sort((a,b)=>a.d-b.d);
+    return (found.find(f=>first&&f.side.room!==first.room)||found[0])?.side;
+  }
+  function tapHouse(p) {
+    const {edit,tool,first}=houseView;
+    if(!edit){
+      const hit=houseAt(p);
+      if(hit.spot)pickBreaker(hit.spot.panel.id,hit.spot.c?.id,hit.spot.key);
+      else if(houseView.pick){houseView.pick=null;renderHouse(false);}
+      else if(hit.room)openRoom(planById(hit.room).name);
+      return;
+    }
+    if(tool==="move"){const {room}=houseAt(p);houseView.pick=room?{kind:"room",id:room}:null;renderHouse(false);return;}
+    const side=sideAt(p);
+    if(!side||!first||side.room===first.room){houseView.first=side||null;houseView.last=0;renderHouse(false);return;}
+    houseView.first=null;houseView.zoomed=false;
+    const done=changeHouse(floor=>addMatch(floor,first,side));
+    if(done){houseView.last=currentFloor().joins.at(-1).id;renderHouse();}
+  }
+  function pickBreaker(panel,circuit,key="") {
+    houseView.pick={panel,circuit,key};
+    renderHouse(false);
+    el("housePanel").scrollTop=0;
+  }
+  function placeInHouse(e) {
+    const r=el("houseCanvas").getBoundingClientRect(),{x,y,scale}=houseView.box;
+    return {x:x+(e.x-r.left)*scale,y:y+(e.y-r.top)*scale};
+  }
+  // Keep the given spot of the plan under the given place on screen while the zoom changes.
+  function zoomHouse(place,at,scale) {
+    const r=el("houseCanvas").getBoundingClientRect(),box=houseView.box;
+    box.scale=Math.max(.12,Math.min(8,scale));
+    box.x=place.x-(at.x-r.left)*box.scale;box.y=place.y-(at.y-r.top)*box.scale;
+    houseView.zoomed=true;
+    drawHouse(false);
+  }
+  function houseDown(e) {
+    if(!houseView?.box||e.button||!currentFloor()?.rooms.length)return;
+    const view=houseView,at={x:e.clientX,y:e.clientY};
+    e.preventDefault();
+    if(document.activeElement?.closest?.("#houseDialog"))document.activeElement.blur();
+    view.touches.set(e.pointerId,at);
+    el("houseCanvas").setPointerCapture(e.pointerId);
+    if(view.touches.size===2){
+      cancelHouseDrag();
+      const [a,b]=[...view.touches.values()],middle={x:(a.x+b.x)/2,y:(a.y+b.y)/2};
+      view.pinch={place:placeInHouse(middle),spread:Math.hypot(a.x-b.x,a.y-b.y)||1,scale:view.box.scale};
+    }else if(view.touches.size===1){
+      const place=placeInHouse(at),room=view.edit&&view.tool==="move"?houseAt(place).room:0;
+      view.drag={at,place,room,before:copy(houseFloors()),moved:false};
+    }
+  }
+  function houseMove(e) {
+    const view=houseView;
+    if(!view?.touches.has(e.pointerId))return;
+    const at={x:e.clientX,y:e.clientY},{drag,pinch}=view;
+    view.touches.set(e.pointerId,at);
+    if(pinch&&view.touches.size>1){
+      const [a,b]=[...view.touches.values()];
+      zoomHouse(pinch.place,{x:(a.x+b.x)/2,y:(a.y+b.y)/2},pinch.scale*pinch.spread/(Math.hypot(a.x-b.x,a.y-b.y)||1));
+    }else if(drag){
+      if(!drag.moved&&Math.hypot(at.x-drag.at.x,at.y-drag.at.y)<6)return;
+      drag.moved=true;
+      if(!drag.room){zoomHouse(drag.place,at,view.box.scale);return;}
+      const p=placeInHouse(at);
+      home().floors=copy(drag.before);
+      const floor=currentFloor();
+      // Rooms that share a wall travel together. Along a wall matched only by its line, a room can slide.
+      for(const axis of ["x","y"]){
+        const ids=linkedRooms(floor,drag.room,axis);
+        for(const r of floor.rooms)if(ids.has(r.room))r[axis]+=Math.round(p[axis]-drag.place[axis]);
+      }
+      view.pick={kind:"room",id:drag.room};
+      drawHouse(false);
+    }
+  }
+  function houseUp(e) {
+    const view=houseView;
+    if(!view?.touches.delete(e.pointerId))return;
+    if(view.pinch){if(!view.touches.size)view.pinch=null;return;}
+    const {drag}=view;
+    view.drag=null;
+    if(!drag)return;
+    if(!drag.moved)tapHouse(drag.place);
+    else if(drag.room){
+      const after=houseFloors();
+      home().floors=drag.before;
+      changeHouse(()=>{home().floors=after;});
+    }
+  }
+  function cancelHouseDrag() {
+    const {drag}=houseView;
+    houseView.drag=null;
+    if(drag?.moved&&drag.room){home().floors=drag.before;renderHouse(false);}
+  }
+  function houseAction(action) {
+    const {pick}=houseView;
+    if(action==="cancel"){houseView.first=null;renderHouse(false);}
+    else if(action==="open")openRoom(planById(pick.id).name);
+    else if(action==="turn")changeHouse(floor=>turnRooms(floor,pick.id,1));
+    else if(action==="take"){
+      houseView.pick=null;
+      changeHouse(floor=>{floor.rooms=floor.rooms.filter(r=>r.room!==pick.id);floor.joins=floor.joins.filter(j=>j.a!==pick.id&&j.b!==pick.id);});
+    }else if(action==="erase"){
+      const floor=currentFloor();
+      if(floor.rooms.length&&!confirm(`Delete ${floor.name}? Its rooms keep their own plans.`))return;
+      changeHouse(()=>{home().floors=houseFloors().filter(f=>f.id!==floor.id);});
+      if(!houseFloors().length)editHouse(false);
+    }else if(action==="breaker"){
+      const {c,panel}=houseMates()[0];
+      el("houseDialog").close();
+      if(panel!==state)choosePanel(panel.id);
+      setMobileView("layout");jumpTo(c.assignment);
+    }
+  }
+  function wireHouse() {
+    const dialog=el("houseDialog"),canvas=el("houseCanvas");
+    el("houseEdit").onclick=()=>editHouse(!houseView.edit);
+    el("houseStart").onclick=()=>editHouse(true);
+    el("houseFit").onclick=()=>{houseView.zoomed=false;drawHouse();};
+    el("houseUndo").onclick=()=>{
+      const last=houseView.history.pop();
+      if(!last)return;
+      home().floors=last;pruneFloors();
+      Object.assign(houseView,{pick:null,first:null,last:0});
+      save();renderHouse();
+    };
+    el("houseTools").onclick=e=>{const tool=e.target.closest("[data-tool]")?.dataset.tool;if(tool){Object.assign(houseView,{tool,pick:null,first:null,last:0});renderHouse(false);}};
+    el("houseFloors").onclick=e=>{
+      const id=e.target.closest("[data-floor]")?.dataset.floor;
+      if(id==="new"){changeHouse(()=>{houseView.floor=addFloor()||houseView.floor;});showFloor(houseView.floor);}
+      else if(id)showFloor(Number(id));
+    };
+    el("housePanel").onclick=e=>{
+      const button=e.target.closest("button");
+      if(!button)return;
+      const {place,houseAct,unjoin,houseBreaker,houseOutlet,houseRoom}=button.dataset;
+      if(place)placeOnFloor(Number(place));
+      else if(houseRoom){houseView.pick={kind:"room",id:Number(houseRoom)};renderHouse(false);}
+      else if(houseAct)houseAction(houseAct);
+      else if(unjoin)changeHouse(floor=>{floor.joins=floor.joins.filter(j=>j.id!==Number(unjoin));});
+      else if(houseBreaker)pickBreaker(...houseBreaker.split(":").map(Number));
+      else if(houseOutlet){
+        const mate=houseMates().find(e=>e.key===houseOutlet);
+        houseView.pick.key=houseOutlet;
+        if(mate.floor&&mate.floor!==currentFloor())showFloor(mate.floor.id);else renderHouse(false);
+      }
+    };
+    el("housePanel").onchange=e=>{
+      const id=Number(e.target.dataset.joinKind),name=e.target.value.trim();
+      if(id)changeHouse(floor=>{floor.joins.find(j=>j.id===id).kind=e.target.value;});
+      else if(e.target.id==="floorName")changeHouse(floor=>{if(name)floor.name=name;});
+    };
+    el("housePanel").onkeydown=e=>{if(e.key==="Enter"&&e.target.matches("input"))e.target.blur();};
+    canvas.onpointerdown=houseDown;
+    canvas.onpointermove=houseMove;
+    canvas.onpointerup=houseUp;
+    canvas.onpointercancel=e=>{houseView?.touches.delete(e.pointerId);if(houseView){cancelHouseDrag();if(!houseView.touches.size)houseView.pinch=null;}};
+    canvas.addEventListener("wheel",e=>{
+      if(!houseView?.box)return;
+      e.preventDefault();
+      const at={x:e.clientX,y:e.clientY};
+      zoomHouse(placeInHouse(at),at,houseView.box.scale*Math.exp(e.deltaY*(e.ctrlKey?.01:.0015)));
+    },{passive:false});
+    dialog.onkeydown=e=>{
+      if(houseView?.edit&&!e.target.matches("input,select")&&(e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==="z"){e.preventDefault();el("houseUndo").click();}
+    };
+    dialog.oncancel=e=>{
+      const view=houseView;
+      if(e.target!==dialog||!view||!(view.edit||view.pick))return;
+      e.preventDefault();
+      if(view.drag){cancelHouseDrag();view.touches.clear();}
+      else if(view.first||view.pick){view.first=view.pick=null;renderHouse(false);}
+      else editHouse(false);
+    };
+    dialog.onclose=e=>{if(e.target===dialog){houseView=null;renderBoard();}};
+    new ResizeObserver(()=>{if(houseView&&!houseView.drag&&!houseView.pinch)drawHouse();}).observe(canvas);
+  }
+  function wirePlans() {
+    wireHouse();
+    el("addRoomBtn").onclick=()=>openRoomForm();
+    el("planDraw").onclick=()=>openRoomForm(planView.name);
+    el("roomForm").onsubmit=saveRoomForm;
+    el("roomForm").onchange=()=>el("roomSizes").hidden=el("roomForm").querySelector('[name="roomShape"]:checked').value==="blank";
+    el("roomSearch").oninput=renderBoard;
+    el("roomGroups").onclick=e=>{
+      const card=e.target.closest(".room-card");
+      if(!card)return;
+      if("house" in card.dataset)openHouse();
+      else if(card.dataset.homeless){
+        const id=Number(card.dataset.homeless);
+        if(state.id!==id)choosePanel(id);
+        openPicker(true);el("pickFilter").value="missing";renderPicker();
+      }else openRoom(card.dataset.room);
+    };
+    const dialog=el("planDialog"),canvas=el("planCanvas");
+    el("planEdit").onclick=()=>{Object.assign(planView,{edit:!planView.edit,tool:"move",pick:null});renderPlan();};
+    el("planUndo").onclick=()=>{
+      const last=planView.history.pop();
+      if(!last)return;
+      restorePlan(last);planView.pick=null;planView.added="";
+      const made=roomEntries(planView.name).find(e=>e.key===last.made);
+      // Undo removes an outlet it added, unless it has been named or connected since.
+      if(made){if(made.p.name||made.c)delete made.p.spot;else made.panel.points=made.panel.points.filter(p=>p!==made.p);}
+      if(last.gone)panelById(last.gone.panel)?.points.push(last.gone.point);
+      if(made||last.gone)renderAll();else{save();renderPlan();}
+    };
+    el("planName").onchange=e=>renameRoom(e.target.value);
+    el("planName").onkeydown=e=>{if(e.key==="Enter"){e.preventDefault();e.target.blur();}};
+    el("planTools").onclick=e=>{const tool=e.target.closest("[data-tool]")?.dataset.tool;if(tool)setTool(tool);};
+    el("planPanel").onclick=e=>{
+      const button=e.target.closest("button");
+      if(!button)return;
+      const {entry,arm,planAct}=button.dataset;
+      if(entry){if(planView.pick?.id===entry)planView.pick=null;else pickSpot(entry);renderPlan();}
+      else if(arm){planView.arm=arm;planView.added="";renderPlan();}
+      else if(planAct)planAction(planAct);
+    };
+    el("planPanel").onchange=e=>changePlanField(e.target);
+    el("planPanel").onkeydown=e=>{if(e.key==="Enter"&&e.target.matches("input"))e.target.blur();};
+    canvas.onpointerdown=planDown;
+    canvas.onpointermove=e=>{if(planView?.drag)dragPlan(placeOnPlan(e));};
+    canvas.onpointerup=planUp;
+    canvas.onpointercancel=cancelPlanDrag;
+    canvas.onclick=e=>{
+      if(!planView||planView.edit||!roomPlan(planView.name))return;
+      const hit=planHit(roomPlan(planView.name),placeOnPlan(e));
+      if(hit&&hit.id!==planView.pick?.id)pickSpot(hit.id);else planView.pick=null;
+      renderPlan();
+      el("planPanel").querySelector(".picked")?.scrollIntoView({block:"nearest"});
+    };
+    dialog.onkeydown=e=>{
+      if(!planView?.edit||e.target.matches("input,select"))return;
+      if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==="z"){e.preventDefault();el("planUndo").click();}
+      else if(["Delete","Backspace"].includes(e.key)&&planView.pick){e.preventDefault();deletePicked();}
+    };
+    // Escape steps back out of a selection and editing before closing the room.
+    dialog.oncancel=e=>{
+      if(e.target!==dialog||!planView?.edit)return;
+      e.preventDefault();
+      if(planView.drag)cancelPlanDrag();
+      else if(planView.pick||planView.tool!=="move")setTool("move");
+      else el("planEdit").click();
+    };
+    dialog.onclose=e=>{if(e.target===dialog){planView=null;renderBoard();if(houseView)renderHouse(false);}};
+    new ResizeObserver(()=>{if(planView&&!planView.drag)drawPlan();}).observe(canvas);
   }
   function wireWorkspace(){
     for(const b of document.querySelectorAll(".undo-batch"))b.onclick=undoMove;
-    el("summaryView").onclick=()=>showCircuitCards();
-    el("circuitListView").onclick=()=>showCircuitCards(false);
-    el("circuitQuery").oninput=el("circuitFilter").onchange=renderCircuitCards;
-    el("circuitCards").onclick=e=>{
-      const button=e.target.closest("button");
-      if(!button)return;
-      const {editId,mapId,connectId}=button.dataset;
-      const c=circuitFor(Number(editId||mapId||connectId));
-      if(!c)return;
-      if(editId||!c.assignment){editCircuitRow(c);return;}
-      if(connectId&&home().role!=="viewer"){selectKey(c.assignment);openPicker();}
-      else {setMobileView("layout");jumpTo(c.assignment);}
-    };
+    el("openCircuitTable").onclick=()=>setMobileView("circuits");
+    el("closeCircuitTable").onclick=()=>setMobileView("layout");
     for(const node of document.querySelectorAll("[data-icon]"))node.innerHTML=icon(node.dataset.icon);
     el("quickPanels").onclick=e=>{
       const button=e.target.closest("button");
@@ -1445,17 +2880,20 @@
         setMobileView("layout");jumpTo(c.assignment);
         if(reviewing&&verificationOf(p||c).status==="needs-recheck")openCircuitDetail(c.id);
       }else if(p)editPoint(p);
-      else if(c)editCircuitRow(c);
+      else if(c)openCircuitDetail(c.id);
     };
     el("roomView").onclick=()=>showRooms();
     el("listView").onclick=()=>showRooms(false);
-    el("roomSearch").oninput=el("roomFilter").onchange=renderBoard;
-    el("roomGroups").onclick=e=>{
-      const tile=e.target.closest("[data-point]");
-      if(tile)editPoint(state.points.find(p=>p.id===Number(tile.dataset.point)));
-      if(e.target.hasAttribute("data-add-room"))editPoint(null,e.target.dataset.addRoom);
-    };
+    wirePlans();
     el("pointForm").onsubmit=savePoint;
+    el("deletePoint").onclick=()=>{
+      const p=pointEditing;
+      if(!p||!confirm(`Delete ${pointName(p)}? Its number will not be reused.`))return;
+      const before=JSON.stringify(state);
+      deletePointRecord(p);
+      el("pointEditor").close();
+      finishMove(before,selectedKey,"Outlet deleted.");
+    };
     el("toggleEditor").onclick=e=>{
       const open=e.target.getAttribute("aria-expanded")!=="true";
       e.target.setAttribute("aria-expanded",open);
@@ -1484,6 +2922,12 @@
     el("applyPick").onclick=reviewLinks;
     el("confirmMoveLinks").onclick=()=>{el("confirmLinks").close();commitPicker();};
     el("connected").onclick=e=>{
+      const room=e.target.closest("[data-room]")?.dataset.room;
+      if(room){
+        const id=normalizedName(room),p=state.points.find(p=>p.circuitId===circuitAt(selectedKey)?.id&&normalizedName(p.room)===id);
+        openRoom(room,p?state.id+":"+p.id:"");
+        return;
+      }
       const b=e.target.closest("[data-point]");
       if(b)editPoint(state.points.find(p=>p.id===Number(b.dataset.point)));
     };
@@ -1492,26 +2936,37 @@
   function updateWarning(row,c) {
     row.classList.toggle("row-warning",danger(c)); row.querySelector(".wire-warning").textContent = danger(c) ? "Undersized wire" : "";
   }
-  function updateCircuit(target,commit) {
-    const row=target.closest("tr"); if (!row) return;
-    const c=circuitFor(Number(row.dataset.circuitId)),field=target.dataset.field;
-    if (!c || !field) return;
+  function changeCircuit(c,field,value) {
     const previousAssignment=c.assignment,previousVoltage=c.voltage;
-    const children=feederChildren(state.id,c.id);
-    if (field==="assignment") {
-      if (!assignCircuit(c,target.value)) renderRows();
-      return;
-    } else if (field==="voltage") {
-      if(children.length && Number(target.value)!==240){notify("A circuit feeding a subpanel must stay 240 V. Reassign the subpanel first.");renderRows();return;}
-      c.voltage=Number(target.value);
+    if (field==="voltage") {
+      if(feederChildren(state.id,c.id).length && Number(value)!==240){notify("A circuit feeding a subpanel must stay 240 V. Reassign the subpanel first.");return false;}
+      c.voltage=Number(value);
       if (!isCompatible(c.voltage,c.assignment)) { c.assignment=""; notify(`Circuit unassigned: ${c.voltage} V requires a ${c.voltage === 240 ? "double-pole or quad center" : "single-pole, tandem, or quad outer"} position.`); }
-    } else if (["name","gauge","labelMode"].includes(field)) c[field]=target.value;
-    else return;
+    } else if (["name","gauge","labelMode"].includes(field)) c[field]=value;
+    else return false;
     if (!c.assignment && previousAssignment && c.amps) c.previousAmps=c.amps;
     normalizeRatings(state);
     if(c.assignment!==previousAssignment || c.voltage!==previousVoltage){invalidateMapping(c);for(const p of pointsFor(c.id))invalidateMapping(p);}
     if(!c.assignment) for(const child of feederChildren(state.id,c.id)) child.parentCircuitId=null;
     if (field==="gauge" && danger(c)) notify(wireAlert(c,c.amps));
+    return true;
+  }
+  function removeCircuit(id) {
+    const c=circuitFor(id);
+    if(!c)return;
+    const linked=pointsFor(id).length,subpanels=feederChildren(state.id,id).length;
+    if(!confirm(`Delete ${c.name||"this circuit"}${c.assignment?` at breaker ${c.assignment}`:""}?${linked?` ${linked} linked point${linked===1?"":"s"} will become unassigned.`:""}${subpanels?` ${subpanels} subpanel feeder link${subpanels===1?"":"s"} will be cleared.`:""}`))return;
+    deleteCircuitRecord(c);renderAll();
+  }
+  function updateCircuit(target,commit) {
+    const row=target.closest("tr"); if (!row) return;
+    const c=circuitFor(Number(row.dataset.circuitId)),field=target.dataset.field;
+    if (!c || !field) return;
+    if (field==="assignment") {
+      if (!assignCircuit(c,target.value)) renderRows();
+      return;
+    }
+    if (!changeCircuit(c,field,target.value)) { renderRows(); return; }
     save(); updateWarning(row,c); renderPanel(); renderTotals();
     if(field==="name" || field==="voltage") renderNavigation();
     if (field==="name" || field==="voltage") renderPointRows();
@@ -1532,9 +2987,10 @@
       linkPoint(p,next);
     }
     else if(field==="room"&&commit){
-      if(target.value.trim())p.room=target.value.trim();else delete p.room;
-      roomOptions();
+      setRoom(p,target.value.trim());
+      roomOptions();renderBoard();
     }else p[field]=target.value;
+    if(commit&&field==="name")numberPoint(p);
     save(); renderPanel();
     if (commit && (field==="circuitId" || sorts.points.key===field)) renderPointRows();
     if(commit)applyTableSearch("points");
@@ -1555,7 +3011,7 @@
   function printCircuit(c) {
     if (!c) return "—";
     const points=pointsFor(c.id);
-    return c.labelMode === "points" ? (points.length ? points.map(p=>escapeHTML(p.name || "Unnamed point")).join(" · ") : "No points linked") : escapeHTML(c.name || "Unnamed circuit");
+    return c.labelMode === "points" ? (points.length ? points.map(p=>escapeHTML(pointName(p))).join(" · ") : "No points linked") : escapeHTML(c.name || "Unnamed circuit");
   }
   function printPanels(scope) {
     if(scope==="panel") return [state];
@@ -1579,7 +3035,7 @@
       let grid="";
       for(let r=0;r<state.spaces/2;r++) { grid+="<tr>"; for(let col=0;col<2;col++){const n=r*2+col+1;if(owner(n)===n) grid+=printSlot(n);} grid+="</tr>"; }
       const records=sortedRows("circuits").map(c=>`<tr><td>${escapeHTML(c.assignment||"—")}</td><td>${escapeHTML(c.name||"—")}</td><td>${c.voltage} V</td><td>${c.amps??"—"} A</td><td class="${danger(c)?"print-warning":""}">${escapeHTML(c.gauge||"—")} AWG</td></tr>`).join("");
-      const pointRecords=sortedRows("points").map(p=>`<tr><td>${escapeHTML(circuitFor(p.circuitId)?.assignment||"—")}</td><td>${escapeHTML(p.name||"—")}</td><td>${escapeHTML([p.room,p.location].filter(Boolean).join(" · ")||"—")}</td><td>${p.id}</td></tr>`).join("");
+      const pointRecords=sortedRows("points").map(p=>`<tr><td>${escapeHTML(circuitFor(p.circuitId)?.assignment||"—")}</td><td>${escapeHTML(pointName(p,true))}</td><td>${escapeHTML([p.room,p.location].filter(Boolean).join(" · ")||"—")}</td><td>${p.id}</td></tr>`).join("");
       const circuitHeads=[["assignment","Breaker"],["name","Friendly name"],["voltage","Voltage"],["amps","Amps"],["gauge","Wire"]].map(([key,label])=>printHead("circuits",key,label)).join("");
       const pointHeads=[["circuitId","Circuit"],["name","Friendly name"],["location","Location / description"],["id","No."]].map(([key,label])=>printHead("points",key,label)).join("");
       const feeder=panel.kind==="sub"?home().panels.find(p=>p.id===panel.parentPanelId):null;
@@ -1718,7 +3174,11 @@
     showAccountControls(status);
     setSaveStatus("Saved");
     load();await loadWorkspace();
-    if(!appEventsWired){wireEvents();appEventsWired=true;}
+    if(!appEventsWired){
+      wireEvents();appEventsWired=true;
+      setInterval(pullChanges,8000);
+      document.addEventListener("visibilitychange",pullChanges);
+    }
     document.body.classList.remove("locked");
     renderAll();
     if(currentUser.isLocal)startLocalPresence();
@@ -1766,6 +3226,90 @@
   async function refreshSetupCodes() {
     const {codes}=await api("/api/setup-codes");
     el("setupCodeList").innerHTML=codes.length?codes.map(code=>`<div><span>Code #${code.id} · ${code.unlimited?"Unlimited use":"One-time"}</span><button class="button danger-button" type="button" data-revoke-code="${code.id}">Revoke</button></div>`).join(""):"<p>No active setup codes.</p>";
+  }
+  // Tokens let an AI agent work on a home through the API.
+  const TOKEN_AREAS={panels:"breakers",devices:"outlets",rooms:"room plans"};
+  const shortDate = seconds => new Date(seconds*1000).toLocaleDateString(undefined,{month:"short",day:"numeric",...(new Date(seconds*1000).getFullYear()!==new Date().getFullYear()?{year:"numeric"}:{})});
+  const shortTime = seconds => `${shortDate(seconds)}, ${new Date(seconds*1000).toLocaleTimeString(undefined,{hour:"numeric",minute:"2-digit"})}`;
+  function tokenRights(can) {
+    const areas=Object.keys(TOKEN_AREAS).filter(key=>can.includes(key)).map(key=>TOKEN_AREAS[key]);
+    if(!areas.length)return "Read only";
+    const verbs=["Add",...(can.includes("change")?["change"]:[]),...(can.includes("delete")?["delete"]:[])];
+    return `${verbs.length>1?verbs.slice(0,-1).join(", ")+" and "+verbs.at(-1):"Add"} ${areas.join(", ")}`;
+  }
+  function agentPrompt(token,can,homeItem) {
+    const work=[can.includes("panels")&&"the breakers and circuits",can.includes("rooms")&&"the rooms on each floor with their walls and doors",can.includes("devices")&&"every outlet, switch and light"].filter(Boolean);
+    const list=work.length>1?work.slice(0,-1).join(", ")+" and "+work.at(-1):work[0];
+    return `${work.length?"Please set up my home in Panelbook":"Please read my home in Panelbook"}, my electrical panel directory, through its API.
+
+API guide, read this first: ${location.origin}/api/v1
+Token: ${token}
+Send it with every request as the header "Authorization: Bearer <token>". Also set "User-Agent: PanelbookAgent/1.0", because some networks block unnamed scripts.${homeItem?`\nHome: ${homeItem.id} (${homeItem.name})`:""}
+
+`+(work.length?`I'll give you what I have, such as a photo of my breaker panel, a video walkthrough and a map view of the house. From those, fill in ${list}. Ask me when something isn't clear instead of guessing. At the end, tell me what you estimated and what I still need to check.`
+      :"You can only read it. Use it to answer my questions about my circuits, outlets and rooms.");
+  }
+  async function refreshTokens() {
+    const homeId=home().id,readonly=home().role==="viewer";
+    const [{tokens},{backups}]=await Promise.all([api("/api/tokens"),readonly?{backups:[]}:api(`/api/homes/${homeId}/backups`)]);
+    const now=Date.now()/1000;
+    el("tokenSection").hidden=!tokens.length;
+    el("tokenList").innerHTML=tokens.map(t=>{
+      const ends=t.expiresAt===null?"never expires":t.expiresAt<=now?"expired":`expires ${shortDate(t.expiresAt)}`;
+      return `<div><span><b>${escapeHTML(t.name)}</b> <small>…${escapeHTML(t.hint)}</small><br>${escapeHTML(tokenRights(t.can))}<br>${escapeHTML(t.homeId===null?"All your homes":t.homeName||"Home")} · ${ends} · ${t.lastUsedAt?`last used ${shortTime(t.lastUsedAt)}`:"not used yet"}</span><button class="button danger-button" type="button" data-revoke-token="${t.id}" data-name="${escapeHTML(t.name)}">Revoke</button></div>`;
+    }).join("");
+    el("backupSection").hidden=!backups.length;
+    el("backupList").innerHTML=backups.map(b=>`<div><span><b>${escapeHTML(b.label)}</b><br>${shortTime(b.createdAt)}</span><button class="button" type="button" data-restore="${b.id}" data-when="${escapeHTML(shortTime(b.createdAt))}">Restore</button></div>`).join("");
+  }
+  async function openTokens() {
+    el("tokenError").textContent="";
+    el("tokenResult").hidden=true;
+    el("tokenForm").hidden=false;
+    el("agentText").value="";
+    el("tokenHome").innerHTML=workbook.homes.map(h=>`<option value="${h.id}">${escapeHTML(h.name)}</option>`).join("")+(workbook.homes.length>1?'<option value="">All my homes</option>':"");
+    el("tokenHome").value=String(home().id);
+    await refreshTokens();
+    el("apiDialog").showModal();
+  }
+  async function createToken(event) {
+    event.preventDefault();
+    const can=[...el("tokenForm").querySelectorAll('[name="tokenCan"]:checked')].map(box=>box.value),days=el("tokenDays").value;
+    const homeItem=workbook.homes.find(h=>h.id===Number(el("tokenHome").value));
+    el("tokenError").textContent="";
+    try{
+      const {token}=await api("/api/tokens","POST",{name:el("tokenName").value.trim(),homeId:homeItem?.id??null,can,days:days?Number(days):null});
+      el("agentText").value=agentPrompt(token,can,homeItem);
+      el("agentText").dataset.token=token;
+      el("tokenReach").textContent=["localhost","127.0.0.1","[::1]"].includes(location.hostname)
+        ?"This Panelbook only answers on this computer, so your agent has to run here too.":`Your agent has to be able to open ${location.origin}.`;
+      el("tokenForm").hidden=true;
+      el("tokenResult").hidden=false;
+      el("apiDialog").scrollTop=0;
+      await refreshTokens();
+    }catch(error){el("tokenError").textContent=error.message;}
+  }
+  async function copyText(text,button) {
+    const label=button.textContent;
+    try{await navigator.clipboard.writeText(text);}
+    catch{
+      // Browsers only allow the clipboard on secure pages. Fall back to selecting the text.
+      const box=el("agentText"),full=box.value;
+      box.value=text;box.select();
+      const done=document.execCommand("copy");
+      box.value=full;
+      if(!done){box.select();el("tokenError").textContent="Copy the selected text yourself.";return;}
+    }
+    button.textContent="Copied";
+    setTimeout(()=>{button.textContent=label;},1800);
+  }
+  async function restoreBackup(button) {
+    if(!confirm(`Put ${home().name} back to how it was on ${button.dataset.when}? Everything changed since then is undone, including your own changes. The current version is kept as a restore point too.`))return;
+    try{
+      await saveQueue;
+      await api(`/api/homes/${home().id}/restore`,"POST",{backupId:Number(button.dataset.restore)});
+      await loadWorkspace();showLatest();await refreshTokens();
+      notify("Earlier version restored.",true);
+    }catch(error){el("tokenError").textContent=error.message;}
   }
   function setAuthMode(mode) {
     el("authForm").dataset.setup=mode;
@@ -1878,6 +3422,18 @@
     el("resetPasswordCloseBtn").addEventListener("click",()=>el("resetPasswordDialog").close());
     el("resetPasswordSaveBtn").addEventListener("click",async()=>{try{await api(`/api/users/${resetUserId}/password`,"POST",{password:el("resetPassword").value});el("resetPasswordDialog").close();notify("Password reset.",true);}catch(error){alert(error.message);}});
     el("shareHomeBtn").addEventListener("click",async()=>{try{await refreshShareDialog();el("shareDialog").showModal();}catch(error){notify(error.message);}});
+    el("apiAccessBtn").addEventListener("click",()=>openTokens().catch(error=>notify(error.message)));
+    el("tokenForm").addEventListener("submit",createToken);
+    el("tokenAnother").addEventListener("click",()=>{el("agentText").value="";delete el("agentText").dataset.token;el("tokenResult").hidden=true;el("tokenForm").hidden=false;});
+    el("copyAgentText").addEventListener("click",e=>copyText(el("agentText").value,e.target));
+    el("copyToken").addEventListener("click",e=>copyText(el("agentText").dataset.token,e.target));
+    el("apiDialog").addEventListener("close",()=>{el("agentText").value="";delete el("agentText").dataset.token;});
+    el("tokenList").addEventListener("click",async event=>{
+      const button=event.target.closest("[data-revoke-token]");
+      if(!button || !confirm(`Revoke ${button.dataset.name}? An agent using it stops working right away.`))return;
+      try{await api(`/api/tokens/${button.dataset.revokeToken}`,"DELETE",{});await refreshTokens();}catch(error){el("tokenError").textContent=error.message;}
+    });
+    el("backupList").addEventListener("click",event=>{const button=event.target.closest("[data-restore]");if(button)restoreBackup(button);});
     el("shareCloseBtn").addEventListener("click",()=>el("shareDialog").close());
     el("removeHomeBtn").addEventListener("click",removeHome);
     el("shareSaveBtn").addEventListener("click",async()=>{try{const userId=Number(el("shareUser").value);if(!userId)throw Error("Choose a user.");await api(`/api/homes/${home().id}/members/${userId}`,"PUT",{role:el("shareRole").value});await refreshShareDialog();notify("Home access updated.",true);}catch(error){alert(error.message);}});
@@ -1888,9 +3444,8 @@
     if(!MOBILE_VIEWS.includes(view))view="layout";
     document.body.dataset.mobileView=view;
     if(view==="points")renderBoard();
-    if(view==="circuits")renderCircuitCards();
     for(const tab of document.querySelectorAll("[data-mobile-tab]")){
-      const active=tab.dataset.mobileTab===view;
+      const active=tab.dataset.mobileTab===(view==="circuits"?"layout":view);
       tab.classList.toggle("active",active);
       if(active)tab.setAttribute("aria-current","page");else tab.removeAttribute("aria-current");
     }
@@ -2253,6 +3808,7 @@
     el("circuitDetailDialog").addEventListener("close",()=>{detailCircuitId=null;});
     el("circuitDetailBody").addEventListener("change",event=>updateDetail(event.target));
     el("circuitDetailBody").addEventListener("click",event=>{
+      if(event.target.closest("[data-remove-circuit]")){removeCircuit(detailCircuitId);return;}
       const button=event.target.closest("[data-detail-open-panel]");
       if(button){el("circuitDetailDialog").close();choosePanel(Number(button.dataset.detailOpenPanel));setMobileView("layout");}
     });
@@ -2294,7 +3850,7 @@
     el("addCircuitBtn").addEventListener("click",addCircuit);
     el("circuitRows").addEventListener("input",e=>{if(e.target.matches('[data-field="name"]'))updateCircuit(e.target,false);});
     el("circuitRows").addEventListener("change",e=>{if(e.target.matches('[data-field="assignment"],[data-field="voltage"],[data-field="gauge"],[data-field="labelMode"],[data-field="name"]'))updateCircuit(e.target,true);});
-    el("circuitRows").addEventListener("click",e=>{const btn=e.target.closest("[data-delete]");if(!btn)return;const id=Number(btn.dataset.delete),c=circuitFor(id);if(!c)return;const linked=pointsFor(id).length,subpanels=feederChildren(state.id,id).length;if(!confirm(`Delete ${c.name||"this circuit"}${c.assignment?` at breaker ${c.assignment}`:""}?${linked?` ${linked} linked point${linked===1?"":"s"} will become unassigned.`:""}${subpanels?` ${subpanels} subpanel feeder link${subpanels===1?"":"s"} will be cleared.`:""}`))return;deleteCircuitRecord(c);renderAll();});
+    el("circuitRows").addEventListener("click",e=>{const btn=e.target.closest("[data-delete]");if(!btn)return;removeCircuit(Number(btn.dataset.delete));});
     el("addPointBtn").addEventListener("click",()=>editPoint());
     for(const [table,body] of [["circuits","circuitRows"],["points","pointRows"]]) el(body).addEventListener("click",e=>{
       const row=e.target.closest("tr");if(!row)return;
