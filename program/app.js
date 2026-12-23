@@ -1072,6 +1072,8 @@
       `<button data-alert="${escapeHTML(c.assignment)}">⚠ ${escapeHTML(c.assignment)} · ${escapeHTML(c.name || "Unnamed circuit")} — ${wireAlert(c,c.amps)}</button>`).join("");
     renderInspector();
   }
+  // An open position has no circuit to move, only its breaker.
+  const moveDefault = () => circuitAt(selectedKey)?el("dragMode").value:"breaker";
   function renderInspector() {
     const key = selectedKey, c = circuitAt(key), keys = assignments(), idx = keys.indexOf(key);
     const readonly = home().role==="viewer";
@@ -1085,6 +1087,7 @@
     el("selectedGauge").disabled = !c || readonly;
     el("gaugeRow").hidden = !c;
     el("unassignBtn").hidden = !c;
+    el("moveLabel").textContent = moveDefault()==="circuit"?"Move circuit":"Move breaker";
     el("assignOutlets").hidden=readonly;
     const points=c?pointsFor(c.id):[];
     const facts=[state.ratings[key] && state.ratings[key]+" A",(c?.voltage || (key.includes("/")?240:120))+" V",c?.gauge && c.gauge+" AWG"].filter(Boolean).join(" · ");
@@ -1556,7 +1559,8 @@
   // Room plans use whole inches from each room's own origin, so finished rooms
   // can later be positioned together on a floor without redrawing them.
   const PLAN_LIMIT = 2400;
-  const DOOR_WIDTHS = [24,28,30,32,36,48,60,72];
+  // Windows are kept with the doors, since both sit in a wall and move with it.
+  const DOOR_KINDS = {single:"Single door",double:"Double door",sliding:"Sliding or folding",open:"No door, just an opening"};
   const copy = value => JSON.parse(JSON.stringify(value));
   const snap = (value,step=6) => Math.round(value/step)*step;
   const samePlace = (a,b) => Math.abs(a.x-b.x)<1 && Math.abs(a.y-b.y)<1;
@@ -1596,6 +1600,13 @@
       if(hit.distance<=reach && (!best || hit.distance<best.distance))best=hit;
     }
     return best;
+  }
+  // Until someone chooses, a wide door is drawn as a pair.
+  const doorKind = d => d.open?"open":d.kind||(d.width>=48?"double":"single");
+  const swings = d => ["single","double"].includes(doorKind(d));
+  function doorEnds(room,d) {
+    const w=room.walls.find(w=>w.id===d.wall);
+    return [-1,1].map(side=>alongWall(w,d.at+side*d.width/2));
   }
   function fitDoor(w,d) {
     const half=Math.min(d.width,wallLength(w))/2;
@@ -1734,11 +1745,11 @@
       const sweep=(tip.x-hinge.x)*(latch.y-hinge.y)-(tip.y-hinge.y)*(latch.x-hinge.x)>0?1:0;
       return {hinge,latch,tip,sweep,size};
     };
-    return d.pair??d.width>=48?[leaf(-1,half),leaf(1,half)]:[leaf(d.flip&1?1:-1,d.width)];
+    return doorKind(d)==="double"?[leaf(-1,half),leaf(1,half)]:[leaf(d.flip&1?1:-1,d.width)];
   }
   function planBox(room,points,width,height,margin) {
     const places=[...room.walls.flatMap(wallEnds),...room.counters.flatMap(c=>[{x:c.x,y:c.y},{x:c.x+c.w,y:c.y+c.h}]),
-      ...room.doors.filter(d=>!d.open).flatMap(d=>doorLeaves(room,d).map(l=>l.tip)),...points.filter(p=>p.spot).map(p=>p.spot)];
+      ...room.doors.filter(swings).flatMap(d=>doorLeaves(room,d).map(l=>l.tip)),...points.filter(p=>p.spot).map(p=>p.spot)];
     return boxAround(places,width,height,margin);
   }
   function boxAround(places,width,height,margin) {
@@ -1759,15 +1770,23 @@
     for(const c of room.counters)counters.push(`<rect class="plan-counter${picked("counter",c)}" x="${n(c.x)}" y="${n(c.y)}" width="${n(c.w)}" height="${n(c.h)}" stroke-width="${n(1.5*scale)}"/>`);
     for(const w of room.walls)walls.push(`<path class="plan-wall${picked("wall",w)}" stroke-width="${n(wide)}" d="M${at(wallEnds(w)[0])}L${at(wallEnds(w)[1])}"/>`);
     for(const d of room.doors){
-      if(d.open){
-        const w=room.walls.find(w=>w.id===d.wall),ends=[-1,1].map(side=>alongWall(w,d.at+side*d.width/2));
-        const [a,b]=ends,length=Math.hypot(b.x-a.x,b.y-a.y)||1,tick={x:-(b.y-a.y)/length*5*scale,y:(b.x-a.x)/length*5*scale};
-        doors.push(`<g class="plan-door${picked("door",d)}"><path class="gap" stroke-width="${n(wide+scale)}" d="M${at(a)}L${at(b)}"/><path stroke-width="${n(1.5*scale)}" d="${ends.map(p=>`M${n(p.x-tick.x)} ${n(p.y-tick.y)}L${n(p.x+tick.x)} ${n(p.y+tick.y)}`).join("")}"/></g>`);
-        continue;
+      const kind=doorKind(d),[a,b]=doorEnds(room,d),length=Math.hypot(b.x-a.x,b.y-a.y)||1,u={x:(b.x-a.x)/length,y:(b.y-a.y)/length};
+      // A point along the opening, and a distance to one side of the wall's middle.
+      const spot=(along,off)=>at({x:a.x+u.x*along-u.y*off,y:a.y+u.y*along+u.x*off}),bar=(from,to,off)=>`M${spot(from,off)}L${spot(to,off)}`;
+      const post=[0,length].map(along=>`M${spot(along,-5*scale)}L${spot(along,5*scale)}`).join("");
+      let lines=post,thin=1.5;
+      if(swings(d))lines=doorLeaves(room,d).map(l=>`M${at(l.hinge)}L${at(l.tip)}A${n(l.size)} ${n(l.size)} 0 0 ${l.sweep} ${at(l.latch)}`).join("");
+      else if(kind==="sliding"){
+        // Two panels that pass each other.
+        const off=Math.max(wide/4,(thumb?.8:1.8)*scale);
+        thin=thumb?1.5:2.4;
+        lines+=bar(0,length*.55,-off)+bar(length*.45,length,off);
+      }else if(kind==="window"){
+        const half=wide/2;
+        thin=1.2;
+        lines=thumb?bar(0,length,0):`M${spot(0,-half)}L${spot(length,-half)}L${spot(length,half)}L${spot(0,half)}Z`+(wide>=7*scale?bar(0,length,0):"");
       }
-      const leaves=doorLeaves(room,d),ends=leaves.length>1?[leaves[0].hinge,leaves[1].hinge]:[leaves[0].hinge,leaves[0].latch];
-      doors.push(`<g class="plan-door${picked("door",d)}"><path class="gap" stroke-width="${n(wide+scale)}" d="M${at(ends[0])}L${at(ends[1])}"/>${leaves.map(l=>
-        `<path stroke-width="${n(1.5*scale)}" d="M${at(l.hinge)}L${at(l.tip)}A${n(l.size)} ${n(l.size)} 0 0 ${l.sweep} ${at(l.latch)}"/>`).join("")}</g>`);
+      doors.push(`<g class="plan-door${kind==="window"?" window":""}${picked("door",d)}"><path class="gap" stroke-width="${n(wide+scale)}" d="${bar(0,length,0)}"/><path stroke-width="${n(thin*scale)}" d="${lines}"/></g>`);
     }
     if(edit){
       const all=room.walls.flatMap(wallEnds),middle={x:all.reduce((t,p)=>t+p.x,0)/all.length,y:all.reduce((t,p)=>t+p.y,0)/all.length};
@@ -1797,6 +1816,7 @@
     const grip=p=>`<circle class="plan-grip" cx="${n(p.x)}" cy="${n(p.y)}" r="${n(8*scale)}" stroke-width="${n(2.5*scale)}"/>`;
     if(edit&&pick?.kind==="wall")parts.push(...room.walls.filter(w=>w.id===pick.id).flatMap(wallEnds).map(grip));
     if(edit&&pick?.kind==="counter")parts.push(...room.counters.filter(c=>c.id===pick.id).flatMap(boxCorners).map(grip));
+    if(edit&&pick?.kind==="door")parts.push(...room.doors.filter(d=>d.id===pick.id&&d.width>=44*scale).flatMap(d=>doorEnds(room,d)).map(grip));
     return [floors,counters,walls,doors,parts];
   }
   const boxCorners = c => [{x:c.x,y:c.y},{x:c.x+c.w,y:c.y},{x:c.x+c.w,y:c.y+c.h},{x:c.x,y:c.y+c.h}];
@@ -1819,8 +1839,8 @@
       names.add(normalizedName(name));ids.add(r.id);
       const walls=items(r.walls,{x1:place,y1:place,x2:place,y2:place},200);
       const doors=items(r.doors,{wall:[1,Number.MAX_SAFE_INTEGER],at:[0,PLAN_LIMIT*4],width:size,flip:[0,3]},100);
-      // An opening is a doorway without a door.
-      r.doors.forEach((d,i)=>{if(d.open===true)doors[i].open=true;});
+      // An opening is a doorway without a door. Without a kind, the width decides.
+      r.doors.forEach((d,i)=>{if(d.open===true)doors[i].open=true;else if(["single","double","sliding","window"].includes(d.kind))doors[i].kind=d.kind;});
       if(doors.some(d=>!walls.some(w=>w.id===d.wall)))throw Error("A door needs a wall.");
       return {id:r.id,name,walls,doors,counters:items(r.counters,{x:place,y:place,w:size,h:size},100)};
     });
@@ -1983,13 +2003,13 @@
         `<button data-arm="${e.key}" aria-pressed="${arm===e.key}">${breakerTag(e.c)}${escapeHTML(pointName(e.p,true))}</button>`).join("")}</div>`;
     }
     if(tool==="wall")return "<p>Drag to draw a wall. Ends snap to other walls and to 6 inches.</p>";
-    if(tool==="door")return "<p>Tap a wall to add a door, then slide it into place.</p>";
+    if(tool==="door"||tool==="window")return `<p>Tap a wall to add a ${tool}, then slide it into place.</p>`;
     if(tool==="counter")return "<p>Drag out a rectangle for a counter, island or cabinet.</p>";
     if(pick?.kind==="wall"&&item)return `<h3>Wall</h3><div class="plan-fields">${feetFields("Length","length",Math.round(wallLength(item)))}${remove()}</div><p>Drag the wall to move it, or an end to stretch it.</p>`;
     if(pick?.kind==="door"&&item){
-      const widths=[...new Set([...DOOR_WIDTHS,...(item.open?[84,96,120,144]:[]),item.width])].sort((a,b)=>a-b);
-      return `<h3>${item.open?"Opening":"Door"}</h3><div class="plan-fields"><label class="plan-select">Width<select data-plan-field="width">${widths.map(w=>`<option value="${w}"${w===item.width?" selected":""}>${w}″</option>`).join("")}</select></label>
-      ${item.open||item.width>=48?"":'<button class="button" data-plan-act="hinge">Swap hinge</button>'}${item.open?"":'<button class="button" data-plan-act="side">Swing other way</button>'}<button class="button" data-plan-act="open">${item.open?"Add a door":"No door"}</button>${remove()}</div>`;
+      const kind=doorKind(item);
+      return `<h3>${{open:"Opening",window:"Window"}[kind]||"Door"}</h3><div class="plan-fields">${kind==="window"?"":`<label class="plan-select">Type<select data-plan-field="kind">${Object.entries(DOOR_KINDS).map(([value,label])=>
+        `<option value="${value}"${value===kind?" selected":""}>${label}</option>`).join("")}</select></label>`}<label class="plan-select">Width, inches<input inputmode="numeric" data-plan-field="width" value="${item.width}" autocomplete="off"></label>${kind==="single"?'<button class="button" data-plan-act="hinge">Swap hinge</button>':""}${swings(item)?'<button class="button" data-plan-act="side">Swing other way</button>':""}${remove()}</div><p>Drag it along the wall, or drag an end to change its width.</p>`;
     }
     if(pick?.kind==="counter"&&item)return `<h3>Counter</h3><div class="plan-fields">${feetFields("Width","w",item.w)}${feetFields("Depth","h",item.h)}${remove()}</div>`;
     if(pick?.kind==="spot"&&item)return `<h3>${escapeHTML(pointName(item.p,true))}</h3><p>${escapeHTML(planCircuit(item))}</p><div class="plan-fields"><button class="button" data-plan-act="edit">Edit outlet</button>${item.p.name||item.c?remove("Take off plan"):remove()}</div>`;
@@ -2034,19 +2054,22 @@
     renderPlan();
   }
   function planHit(room,p) {
-    const {scale}=planView.box,{pick,edit,name}=planView,item=planItem(),near=(q,px)=>Math.hypot(q.x-p.x,q.y-p.y)<=px*scale;
-    if(edit&&item&&["wall","counter"].includes(pick.kind)){
-      const corners=pick.kind==="wall"?wallEnds(item):boxCorners(item);
+    const {scale}=planView.box,{pick,edit,name}=planView,item=planItem();
+    if(edit&&item&&["wall","counter","door"].includes(pick.kind)){
+      const corners={wall:()=>wallEnds(item),counter:()=>boxCorners(item),door:()=>doorEnds(room,item)}[pick.kind]();
       const corner=corners.map((c,i)=>({i,d:Math.hypot(c.x-p.x,c.y-p.y)})).sort((a,b)=>a.d-b.d)[0];
-      if(corner.d<=20*scale)return {...pick,corner:corner.i};
+      // A door keeps its middle for sliding it along, and a small one on screen has no ends to grab.
+      const reach=pick.kind!=="door"?20*scale:item.width>=44*scale?Math.min(20*scale,item.width/3):-1;
+      if(corner.d<=reach)return {...pick,corner:corner.i};
     }
     const spot=roomEntries(name).filter(e=>e.p.spot).map(e=>({e,d:Math.hypot(e.p.spot.x-p.x,e.p.spot.y-p.y)})).sort((a,b)=>a.d-b.d)[0];
     if(spot&&spot.d<=24*scale)return {kind:"spot",id:spot.e.key};
     if(!edit)return null;
-    const door=room.doors.find(d=>{
-      const c=alongWall(room.walls.find(w=>w.id===d.wall),d.at);
-      return near(c,Math.max(16,d.width/2/scale));
-    });
+    // On the wall, or where the door swings.
+    const door=room.doors.map(d=>{
+      const [a,b]=doorEnds(room,d),{distance}=onWall({x1:a.x,y1:a.y,x2:b.x,y2:b.y},p);
+      return {id:d.id,distance,reach:Math.max(16*scale,swings(d)?doorLeaves(room,d)[0].size/2:0)};
+    }).filter(d=>d.distance<=d.reach).sort((a,b)=>a.distance-b.distance)[0];
     if(door)return {kind:"door",id:door.id};
     const wall=nearestWall(room,p,14*scale);
     if(wall)return {kind:"wall",id:wall.wall.id};
@@ -2081,8 +2104,17 @@
       else moveCorner(room,item,corner,snapCorner(room,p,reach,wallEnds(item)[1-corner],room.walls.filter(w=>wallEnds(w).some(q=>samePlace(q,wallEnds(item)[corner]))).map(w=>w.id)));
     });
     else if(kind==="door"){
-      const hit=nearestWall(room,p,reach*2)||onWall(room.walls.find(w=>w.id===item.wall),p);
-      item.wall=hit.wall.id;item.at=snap(hit.at,3);item.at=fitDoor(hit.wall,item);
+      const wall=room.walls.find(w=>w.id===item.wall);
+      if(corner!==undefined){
+        // The other end stays where it is.
+        const side=corner?1:-1,fixed=item.at-side*item.width/2,limit=corner?wallLength(wall)-fixed:fixed;
+        item.width=Math.max(12,Math.min(Math.floor(limit),snap(side*(onWall(wall,p).at-fixed),2)));
+        item.at=fitDoor(wall,{...item,at:fixed+side*item.width/2});
+      }else{
+        const short=room.walls.filter(w=>w!==wall&&wallLength(w)<12).map(w=>w.id),hit=nearestWall(room,p,reach*2,short)||onWall(wall,p);
+        item.wall=hit.wall.id;item.width=Math.min(item.width,Math.floor(wallLength(hit.wall)));
+        item.at=snap(hit.at,3);item.at=fitDoor(hit.wall,item);
+      }
     }else if(kind==="counter"){
       const carried=onCounter(room,points,item),{x,y}=item;
       Object.assign(item,snapBox(room,{x:x+p.x-drag.from.x,y:y+p.y-drag.from.y,w:item.w,h:item.h},reach));
@@ -2091,11 +2123,12 @@
     else if(kind==="spot")item.p.spot=snapSpot(room,p,reach);
     drawPlan(false);
   }
-  function startDoor(room,p,reach) {
+  function startDoor(room,p,reach,tool) {
     const hit=nearestWall(room,p,reach);
     if(!hit||wallLength(hit.wall)<24)return null;
-    const door={id:nextPlanId(room.doors),wall:hit.wall.id,at:snap(hit.at,3),width:Math.min(32,Math.floor(wallLength(hit.wall))),flip:0};
+    const door={id:nextPlanId(room.doors),wall:hit.wall.id,at:snap(hit.at,3),width:Math.min(tool==="window"?36:32,Math.floor(wallLength(hit.wall))),flip:0};
     door.at=fitDoor(hit.wall,door);
+    if(tool==="window")door.kind="window";
     // Swing into the room to begin with.
     const ends=room.walls.flatMap(wallEnds),c={x:ends.reduce((t,e)=>t+e.x,0)/ends.length,y:ends.reduce((t,e)=>t+e.y,0)/ends.length};
     const {hinge,tip}=doorLeaves(room,door)[0];
@@ -2125,8 +2158,8 @@
     }else if(tool==="wall")Object.assign(drag,{kind:"new-wall",start:snapCorner(room,p,reach)});
     else if(tool==="counter")Object.assign(drag,{kind:"new-counter",start:snapBox(room,{...p,w:0,h:0},reach)});
     else if(tool==="outlet")Object.assign(drag,{kind:"new-spot",ghost:snapSpot(room,p,reach)});
-    else if(tool==="door"){
-      const door=startDoor(room,p,reach*2);
+    else if(tool==="door"||tool==="window"){
+      const door=startDoor(room,p,reach*2,tool);
       if(!door){view.drag=pan;return;}
       Object.assign(drag,{kind:"door",id:door.id,before:planSnapshot(),undo:before});
     }
@@ -2148,7 +2181,7 @@
   // A tap that didn't land on anything the tool can use, or any tap on a finished plan.
   function tapPlan(p) {
     const {edit,tool,pick,name}=planView;
-    if(edit&&tool==="door"){notify("Tap on a wall that is at least 2 feet long.");return;}
+    if(edit&&(tool==="door"||tool==="window")){notify("Tap on a wall that is at least 2 feet long.");return;}
     const hit=!edit&&planHit(roomPlan(name),p);
     if(hit&&hit.id!==pick?.id)pickSpot(hit.id);else planView.pick=null;
     renderPlan();
@@ -2223,7 +2256,6 @@
     if(action==="delete")deletePicked();
     else if(action==="hinge")changePlan(()=>{item.flip^=1;});
     else if(action==="side")changePlan(()=>{item.flip^=2;});
-    else if(action==="open")changePlan(()=>{if(item.open)delete item.open;else item.open=true;});
     else if(action==="add")editPoint(null,planView.name);
     else if(action==="edit"||action==="added"){
       if(item.panel!==state)choosePanel(item.panel.id);
@@ -2245,8 +2277,18 @@
   function changePlanField(target) {
     const item=planItem();
     if(!item)return;
+    if(target.dataset.planField==="kind"){
+      changePlan(()=>{
+        delete item.open;delete item.kind;
+        if(target.value==="open")item.open=true;else item.kind=target.value;
+      });
+      return;
+    }
     if(target.dataset.planField==="width"){
-      changePlan(room=>{item.width=Number(target.value);const wall=room.walls.find(w=>w.id===item.wall);item.width=Math.min(item.width,Math.floor(wallLength(wall)));item.at=fitDoor(wall,item);});
+      const wall=roomPlan(planView.name).walls.find(w=>w.id===item.wall),most=Math.floor(wallLength(wall)),width=Math.round(Number(target.value));
+      if(!(width>=Math.min(12,most))){notify("Enter a width in inches, at least 12.");renderPlan();return;}
+      changePlan(()=>{item.width=Math.min(width,most);item.at=fitDoor(wall,item);});
+      if(width>most)notify(`That wall is ${most} inches long, so the width stops there.`);
       return;
     }
     const field=target.dataset.planFeet||target.dataset.planInches;
@@ -2384,7 +2426,7 @@
   function placeRoom(plan,fit) {
     const walls=plan.walls.map(w=>{const [a,b]=wallEnds(w).map(p=>toFloor(fit,p));return {id:w.id,x1:a.x,y1:a.y,x2:b.x,y2:b.y};});
     return {...plan,walls,
-      doors:plan.doors.map(d=>{const i=plan.walls.findIndex(w=>w.id===d.wall),k=wallLength(walls[i])/(wallLength(plan.walls[i])||1);return {...d,at:d.at*k,width:d.width*k,pair:d.width>=48};}),
+      doors:plan.doors.map(d=>{const i=plan.walls.findIndex(w=>w.id===d.wall),k=wallLength(walls[i])/(wallLength(plan.walls[i])||1);return {...d,at:d.at*k,width:d.width*k,...(d.open?{}:{kind:doorKind(d)})};}),
       counters:plan.counters.map(c=>({id:c.id,...boundsOf([{x:c.x,y:c.y},{x:c.x+c.w,y:c.y+c.h}].map(p=>toFloor(fit,p)))}))};
   }
   function layoutFloor(floor) {
@@ -2463,11 +2505,11 @@
   function houseMarkup(floor,{scale,edit=false,pick=null,thumb=false,tool="",first=null}) {
     const {fits,rooms}=layoutFloor(floor),layers=[[],[],[],[],[]],doors=[],extra=[],n=v=>+v.toFixed(1);
     for(const {id,plan,fit,room} of rooms){
-      // The same doorway drawn in both rooms is shown once.
+      // The same doorway or window drawn in both rooms is shown once.
       room.doors=room.doors.filter(d=>{
-        const c=alongWall(room.walls.find(w=>w.id===d.wall),d.at);
-        if(doors.some(o=>o.id!==id&&Math.hypot(o.x-c.x,o.y-c.y)<18))return false;
-        doors.push({id,...c});
+        const c=alongWall(room.walls.find(w=>w.id===d.wall),d.at),glass=d.kind==="window";
+        if(doors.some(o=>o.id!==id&&o.glass===glass&&Math.hypot(o.x-c.x,o.y-c.y)<18))return false;
+        doors.push({id,glass,...c});
         return true;
       });
       const entries=edit?[]:roomEntries(plan.name).filter(e=>e.p.spot).map(e=>({...e,p:{...e.p,spot:houseSpot(plan,room,fit,e.p.spot,scale)}}));
@@ -3308,7 +3350,7 @@
     return `${verbs.length>1?verbs.slice(0,-1).join(", ")+" and "+verbs.at(-1):"Add"} ${areas.join(", ")}`;
   }
   function agentPrompt(token,can,homeItem) {
-    const work=[can.includes("panels")&&"the breakers and circuits",can.includes("rooms")&&"the rooms on each floor with their walls and doors",can.includes("devices")&&"every outlet, switch and light"].filter(Boolean);
+    const work=[can.includes("panels")&&"the breakers and circuits",can.includes("rooms")&&"the rooms on each floor with their walls, doors and windows",can.includes("devices")&&"every outlet, switch and light"].filter(Boolean);
     const list=work.length>1?work.slice(0,-1).join(", ")+" and "+work.at(-1):work[0];
     return `${work.length?"Please set up my home in Panelbook":"Please read my home in Panelbook"}, my electrical panel directory, through its API.
 
@@ -3612,6 +3654,8 @@ Send it with every request as the header "Authorization: Bearer <token>". Also s
   }
   function fillDestinations() {
     const whole = el("moveKind").value==="breaker";
+    el("moveHint").textContent = whole?"The breaker moves with its amps and circuits. It trades places with the one at the destination.":
+      "The circuit moves with its wire and outlets. Breakers and their amps stay. If the destination has a circuit, the two swap.";
     el("moveTarget").innerHTML = assignments().filter(key=>{
       const n = owner(breakerNumber(key));
       return whole ? n!==selected && keysAt(n)[0]===key : key!==selectedKey && isCompatible(circuitAt(selectedKey)?.voltage,key);
@@ -3626,7 +3670,7 @@ Send it with every request as the header "Authorization: Bearer <token>". Also s
     if (home().role==="viewer") return;
     el("moveTitle").textContent = "Move from "+selectedKey;
     el("moveKind").options[0].disabled = !circuitAt(selectedKey);
-    el("moveKind").value = circuitAt(selectedKey)?el("dragMode").value:"breaker";
+    el("moveKind").value = moveDefault();
     fillDestinations();
     el("moveDialog").returnValue = "";
     el("moveDialog").showModal();
@@ -3774,9 +3818,9 @@ Send it with every request as the header "Authorization: Bearer <token>". Also s
     };
     const hint = ()=>el("dragHint").textContent = el("dragMode").value==="breaker" ?
       "Tap to select, then tap the amp number or circuit name to edit. Hold briefly, then drag to move the entire breaker with its circuits." :
-      "Tap to select, then tap the amp number or circuit name to edit. Hold briefly, then drag to swap circuits while ratings stay in place.";
+      "Tap to select, then tap the amp number or circuit name to edit. Hold briefly, then drag to swap circuits. Wire gauges go with them and breaker ratings stay.";
     hint();
-    el("dragMode").addEventListener("change",hint);
+    el("dragMode").addEventListener("change",()=>{hint();renderInspector();});
     el("undoMove").addEventListener("click",undoMove);
     el("moveBtn").addEventListener("click",openMove);
     el("moveKind").addEventListener("change",fillDestinations);

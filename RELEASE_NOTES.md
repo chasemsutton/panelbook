@@ -1,3 +1,23 @@
+# Panelbook 0.6.0-beta.7
+
+- Add **windows** to room plans.
+- Doors can be any width: type it in inches or drag an end. Choose single, double,
+  sliding or folding (drawn without a swing), or an opening with no door.
+- Wire gauge is now shown as a setting of the circuit, separate from the breaker's
+  type and amps. It moves with the circuit.
+- The move button says **Move circuit** or **Move breaker**, and its dialog explains
+  what moves and what stays.
+- **Show all** is now **Reset view**.
+- Wide doors no longer catch taps meant for things around them, and messages in the
+  room editor are readable again.
+- AI access: rooms have a `windows` list, and doors have a `type`.
+
+Reload open Panelbook tabs after updating. An older tab would save windows as doors.
+
+Hosted beta image: `ghcr.io/chasemsutton/panelbook:beta`. Redeploy to update.
+
+---
+
 # Panelbook 0.6.0-beta.6
 
 - Pinch or scroll to zoom in a room, and pan with two fingers, while viewing or

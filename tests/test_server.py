@@ -612,7 +612,8 @@ class ServerTests(unittest.TestCase):
         home = self.documented_home(owner)
         url = f"/api/homes/{home['id']}"
         room = {"id": 1, "name": "Kitchen", "walls": [{"id": 1, "x1": 0, "y1": 0, "x2": 144, "y2": 0}],
-                "doors": [{"id": 1, "wall": 1, "at": 60, "width": 32, "flip": 1}],
+                "doors": [{"id": 1, "wall": 1, "at": 60, "width": 32, "flip": 1}, {"id": 2, "wall": 1, "at": 20, "width": 71, "flip": 0, "kind": "sliding"},
+                          {"id": 3, "wall": 1, "at": 120, "width": 36, "flip": 0, "kind": "window"}],
                 "counters": [{"id": 1, "x": 0, "y": 0, "w": 72, "h": 24}]}
         home["rooms"] = [{**room, "junk": True}]
         home["panels"][0]["points"][0]["spot"] = {"x": 24, "y": 0, "junk": 1}

@@ -742,7 +742,7 @@ test("placed rooms scale their doors, counters and outlets with the walls", () =
   const room = a.placeRoom(plan,{turn:1,x:{at:0,mid:-50,scale:1},y:{at:0,mid:50,scale:.9}});
   assert.deepEqual(plain(room.walls[0]),{id:1,x1:50,y1:-45,x2:50,y2:45});
   near(room.doors[0].width,43.2,.01);
-  assert.equal(room.doors[0].pair,true,"a double door stays double when scaled");
+  assert.equal(room.doors[0].kind,"double","a double door stays double when scaled");
   assert.deepEqual(plain(room.counters[0]),{id:1,x:30,y:-45,w:20,h:45});
 });
 
@@ -888,6 +888,19 @@ test("an opening is drawn as a gap without a door", () => {
   assert.equal(drawn.match(/A30 30/g).length, 1);
   assert.doesNotMatch(drawn, /A36 36/);
   assert.equal(a.assertRooms([{ ...room, doors: [{ ...room.doors[1], open: "yes" }] }])[0].doors[0].open, undefined);
+});
+
+test("windows and doors that slide are drawn without a swing", () => {
+  const a = app(), door = (id, more) => ({ id, wall: id, at: 60, width: 60, flip: 0, ...more });
+  const room = { id: 1, name: "Den", walls: a.shapeWalls("box", 120, 120), doors: [door(1, { kind: "window" }), door(2, { kind: "sliding" }), door(3, { kind: "single" }), door(4)], counters: [] };
+  assert.deepEqual(plain(a.assertRooms([room])[0].doors), room.doors);
+  assert.equal(a.assertRooms([{ ...room, doors: [door(1, { kind: "hatch" })] }])[0].doors[0].kind, undefined);
+  assert.equal(a.assertRooms([{ ...room, doors: [door(1, { kind: "window", open: true })] }])[0].doors[0].kind, undefined);
+  const swings = doors => (a.planMarkup({ ...room, doors }, [], { scale: 1 }).match(/A\d+ \d+/g) || []).join();
+  assert.deepEqual(room.doors.map(d => swings([d])), ["", "", "A60 60", "A30 30,A30 30"], "only a chosen single door stays single when it is wide");
+  assert.equal(a.planMarkup(room, [], { scale: 1 }).match(/plan-door window/g).length, 1);
+  a.reshape(room, [], () => a.moveWall(room, room.walls[1], -80, 0));
+  assert.deepEqual(plain(room.doors.map(d => [d.wall, d.width])), [[1, 40], [2, 60], [3, 40], [4, 60]], "a window shrinks with its wall");
 });
 
 test("token rights read as a sentence", () => {

@@ -31,7 +31,7 @@ else:
     import agent_api
 
 
-VERSION = "0.6.0-beta.6"
+VERSION = "0.6.0-beta.7"
 ROOT = Path(sys.executable if getattr(sys, "frozen", False) else __file__).resolve().parent
 PROGRAM_LAYOUT = ROOT.name.lower() == "program"
 APP_ROOT = ROOT.parent if PROGRAM_LAYOUT else ROOT
@@ -211,10 +211,12 @@ def validate_rooms(rooms):
         doors = clean_items(room.get("doors"), 100, {"wall": (1, MAX_ID), "at": (0, PLAN_LIMIT * 4), "width": size, "flip": (0, 3)})
         if any(door["wall"] not in {wall["id"] for wall in walls} for door in doors):
             raise ApiError(400, "A door needs a wall.")
-        # An opening is a doorway without a door.
+        # Windows are kept with the doors. An opening is a doorway without a door. Without a kind, the width decides.
         for door, source in zip(doors, room["doors"]):
             if source.get("open") is True:
                 door["open"] = True
+            elif source.get("kind") in ("single", "double", "sliding", "window"):
+                door["kind"] = source["kind"]
         counters = clean_items(room.get("counters"), 100, {"x": place, "y": place, "w": size, "h": size})
         clean.append({"id": room["id"], "name": name.strip(), "walls": walls, "doors": doors, "counters": counters})
     return clean

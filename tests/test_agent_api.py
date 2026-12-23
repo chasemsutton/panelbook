@@ -174,6 +174,29 @@ class DocumentTests(unittest.TestCase):
         self.assertEqual(placed["panels"][0]["points"][1]["spot"], {"x": 130, "y": 60})
         self.assertIn("crosses", refusal(home, {"rooms": [{"name": "Star", "outline": [[0, 0], [100, 100], [100, 0], [0, 100]]}]}).problems[0]["message"])
 
+    def test_doors_of_any_kind_and_windows(self):
+        doors = [{"wall": "south", "at": 60, "width": 96, "type": "sliding"}, {"wall": "east", "at": 30, "width": 50, "type": "single", "hinge": "north", "swing": "out"},
+                 {"wall": "east", "at": 90, "width": 40, "type": "double", "swing": "in"}, {"wall": "west", "at": "middle", "width": 60}]
+        windows = [{"wall": "north", "at": 40, "width": 30}, {"wall": "north", "at": "8'"}]
+        home, _ = apply(empty_home(), {"rooms": [{"name": "Den", "width": 120, "depth": 120, "doors": doors, "windows": windows}]})
+        saved = home["rooms"][0]["doors"]
+        self.assertEqual([door.get("kind") for door in saved], ["sliding", "single", "double", None, "window", "window"])
+        view = Book(home).room_view(home["rooms"][0])
+        self.assertEqual(view["doors"], [*doors[:3], {"wall": "west", "at": 60, "width": 60, "type": "double", "swing": "in"}])
+        self.assertEqual(view["windows"], [windows[0], {"wall": "north", "at": 96, "width": 36}])
+        # Sending either list again changes nothing, and leaves the other list alone.
+        for key in ("doors", "windows"):
+            self.assertEqual(apply(home, {"rooms": [{"name": "Den", key: view[key]}]})[0], home)
+        fewer, _ = apply(home, {"rooms": [{"name": "Den", "windows": view["windows"][1:]}]})
+        self.assertEqual([door["id"] for door in fewer["rooms"][0]["doors"]], [1, 2, 3, 4, 6])
+        more, _ = apply(home, {"rooms": [{"name": "Den", "windows": [*view["windows"], {"wall": "west", "at": 12, "width": 20}]}]}, ADD_ONLY)
+        self.assertEqual([door["id"] for door in more["rooms"][0]["doors"]], [1, 2, 3, 4, 5, 6, 7])
+        opening, _ = apply(home, {"rooms": [{"name": "Den", "doors": [{"wall": "south", "at": 60, "width": 96, "opening": True}]}]})
+        self.assertEqual([door.get("open") for door in opening["rooms"][0]["doors"]], [None, None, True])
+        self.assertIn("single, double, sliding or opening", refusal(home, {"rooms": [{"name": "Den", "doors": [{"wall": "south", "at": 60, "type": "glass"}]}]}).problems[0]["message"])
+        self.assertIn("12 to 120", refusal(home, {"rooms": [{"name": "Den", "windows": [{"wall": "south", "at": 60, "width": 150}]}]}).problems[0]["message"])
+        self.assertTrue(agent_api.draw(Book(home), room=home["rooms"][0]).startswith(b"\x89PNG"))
+
     def test_devices_are_recognised_instead_of_added_twice(self):
         room = {"rooms": [{"name": "Den", "width": 120, "depth": 120}]}
         home, _ = apply(empty_home(), {**room, "devices": [{"room": "den", "kind": "outlet", "wall": "north", "at": 30}, {"room": "Den", "kind": "outlet", "wall": "north", "at": 32},

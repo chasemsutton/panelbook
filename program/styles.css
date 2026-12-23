@@ -728,10 +728,12 @@ body:has(#compareDialog[open]) { overflow:hidden }
 [data-icon] { line-height:0 }
 #toggleEditor { display:none }
 .editor { display:grid; gap:6px }
-.editor label { display:grid; grid-template-columns:84px minmax(0,1fr); align-items:center; font-size:13px; color:var(--muted) }
+.editor label { display:grid; grid-template-columns:92px minmax(0,1fr); align-items:center; font-size:13px; color:var(--muted) }
 .editor select,.amp-entry { width:100%; min-height:40px; border:0; border-radius:9px; background:var(--paper); color:var(--ink); padding:7px 11px; font-size:14px; font-weight:500 }
 .editor select { grid-area:1/2; appearance:none; padding-right:28px; text-overflow:ellipsis }
 .editor label:has(select)::after { content:""; grid-area:1/2; justify-self:end; width:7px; height:7px; margin:-4px 14px 0 0; border:solid var(--muted); border-width:0 1.7px 1.7px 0; transform:rotate(45deg); pointer-events:none }
+/* The wire belongs to the circuit, so it sits apart from the breaker's own settings. */
+#gaugeRow { margin-top:6px }
 .amp-entry { display:flex; align-items:center; gap:3px }
 .amp-entry input { width:3.2ch; border:0; padding:0; background:none; font-weight:inherit }
 @supports (field-sizing:content) { .amp-entry input { field-sizing:content; width:auto; min-width:1.2ch } }
@@ -997,6 +999,7 @@ dialog:focus { outline:none }
 .no-plan .plan-empty { display:grid }
 .no-plan .plan-stage>svg { display:none }
 .plan-message { position:absolute; top:10px; left:50%; transform:translateX(-50%); width:max-content; max-width:92%; background:var(--ink); color:white; border-radius:9px; padding:9px 14px; font-size:13px; pointer-events:none }
+.plan-dialog .plan-message { color:white }
 .plan-message:empty { display:none }
 .plan-tools { grid-area:3/1; display:grid; grid-auto-flow:column; grid-auto-columns:1fr; gap:4px; padding:7px; border-top:1px solid var(--line) }
 .plan-tools button { display:grid; justify-items:center; gap:3px; padding:7px 2px; border-radius:10px; font-size:12px; font-weight:600; color:var(--muted) }
@@ -1018,9 +1021,11 @@ dialog:focus { outline:none }
 .feet { border:0; margin:0; padding:0; display:flex; gap:8px; align-items:center; font-size:13px; color:var(--muted) }
 .feet legend,.plan-select { font-size:12px; font-weight:600; color:var(--muted) }
 .feet legend { margin-bottom:4px }
-.feet input,.plan-select select { width:54px; min-height:39px; font-size:16px; border:1px solid #dcd8e6; border-radius:9px; padding:5px 8px; margin-right:4px; color:var(--ink); background:white }
+.feet input,.plan-select :is(select,input) { width:54px; min-height:39px; font-size:16px; border:1px solid #dcd8e6; border-radius:9px; padding:5px 8px; margin-right:4px; color:var(--ink); background:white }
 .plan-select { display:grid; gap:4px }
-.plan-select select { width:84px }
+.plan-select :is(select,input) { height:40px; margin:0; padding-block:0 }
+.plan-select select { width:auto; max-width:100% }
+.plan-select input { width:84px }
 .plan-tray { display:flex; flex-wrap:wrap; gap:7px; margin-top:9px }
 .plan-tray+p { margin-top:10px }
 .plan-tray button { display:flex; align-items:center; gap:8px; min-height:42px; border:1px solid var(--line); border-radius:10px; padding:4px 12px 4px 5px; font-weight:600; font-size:13px; text-align:left }
@@ -1036,6 +1041,7 @@ dialog:focus { outline:none }
 .plan-counter { fill:#e6e1ee; stroke:#a49cb8 }
 .plan-door path { stroke:#6f6885; fill:none }
 .plan-door .gap { stroke:white; stroke-linecap:butt }
+.plan-door.window path:not(.gap) { stroke:#2f6fb0; fill:#d5e9fb }
 .plan-wall.picked,.plan-door.picked path:not(.gap) { stroke:var(--focus) }
 .plan-counter.picked { fill:#e2d9ff; stroke:var(--focus) }
 .plan-dot { fill:var(--focus); stroke:none }

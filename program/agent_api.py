@@ -341,7 +341,7 @@ def on_floor(plan, fit):
     for door in plan["doors"]:
         i = next(i for i, wall in enumerate(plan["walls"]) if wall["id"] == door["wall"])
         k = span(walls[i]) / (span(plan["walls"][i]) or 1)
-        doors.append({**door, "at": door["at"] * k, "width": door["width"] * k, "pair": door["width"] >= 48})
+        doors.append({**door, "at": door["at"] * k, "width": door["width"] * k, "kind": door_kind(door)})
     counters = []
     for c in plan["counters"]:
         x, y, w, h = bounds([to_floor(fit, p) for p in box_corners(c)])
@@ -350,6 +350,11 @@ def on_floor(plan, fit):
 
 
 # Names
+
+def door_kind(door):
+    """Until someone chooses, a wide door is a pair."""
+    return "opening" if door.get("open") else door.get("kind") or ("double" if door["width"] >= 48 else "single")
+
 
 def kind_of(point):
     name = point.get("name") or ""
@@ -470,7 +475,8 @@ class Book:
         extra = [[wall["x1"] - ox, wall["y1"] - oy, wall["x2"] - ox, wall["y2"] - oy] for wall in room["walls"] if wall["id"] not in ids]
         if extra:
             view["extra_walls"] = extra
-        view["doors"] = [self.door_view(room, door) for door in room["doors"]]
+        for key in ("doors", "windows"):
+            view[key] = [self.door_view(room, door) for door in room["doors"] if (door_kind(door) == "window") == (key == "windows")]
         view["counters"] = [{"x": c["x"] - ox, "y": c["y"] - oy, "width": c["w"], "depth": c["h"]} for c in room["counters"]]
         return view
 
@@ -496,12 +502,16 @@ class Book:
         backwards = wall_start(wall)[0] != a
         size = span(wall)
         view = {"wall": self.wall_name(room, wall), "at": whole(size - door["at"] if backwards else door["at"]), "width": door["width"]}
-        if door.get("open"):
-            return {**view, "opening": True}
+        kind = door_kind(door)
+        if kind == "window":
+            return view
+        view["type"] = kind
+        if kind in ("sliding", "opening"):
+            return view
         n = inward(room, wall)
         side = -1 if door["flip"] & 2 else 1
         swing = "in" if (-(b[1] - a[1]) * n[0] + (b[0] - a[0]) * n[1]) * side >= 0 else "out"
-        if door["width"] >= 48:
+        if kind == "double":
             return {**view, "swing": swing}
         first = bool(door["flip"] & 1) == backwards
         return {**view, "hinge": self.hinge_names(wall)[0 if first else 1], "swing": swing}
@@ -775,7 +785,7 @@ class Update(Book):
     # Rooms
 
     def set_room(self, spec, where):
-        check_fields(spec, where, ("name", "new_name", "floor", "x", "y", "turn", "width", "depth", "outline", "extra_walls", "doors", "counters"),
+        check_fields(spec, where, ("name", "new_name", "floor", "x", "y", "turn", "width", "depth", "outline", "extra_walls", "doors", "windows", "counters"),
                      ("walls", "shares_walls_with"))
         name = words(spec, "name", where, 80, True)
         room, before = self.plan(name), None
@@ -795,8 +805,9 @@ class Update(Book):
             self.set_shape(room, spec, where)
         if spec.get("extra_walls") is not None:
             self.set_extra_walls(room, spec["extra_walls"], where + ".extra_walls")
-        if spec.get("doors") is not None:
-            self.set_doors(room, spec["doors"], where + ".doors")
+        for key in ("doors", "windows"):
+            if spec.get(key) is not None:
+                self.set_doors(room, spec[key], where + "." + key, key == "windows")
         if spec.get("counters") is not None:
             self.set_counters(room, spec["counters"], where + ".counters")
         self.set_place(room, spec, where, before)
@@ -846,7 +857,7 @@ class Update(Book):
             new_ids = list(range(first, first + len(points)))
             kept = [door for door in room["doors"] if door["wall"] not in ids]
             if len(kept) < len(room["doors"]):
-                self.warn(where, "%s has a new shape, so its doors on the old walls were removed. Send doors for the new ones." % room["name"])
+                self.warn(where, "%s has a new shape, so its doors and windows on the old walls were removed. Send them again for the new ones." % room["name"])
             room["doors"] = kept
             for floor in self.floors:
                 floor["joins"] = [j for j in floor["joins"] if not (j["a"] == room["id"] and j["aw"] in ids or j["b"] == room["id"] and j["bw"] in ids)]
@@ -977,16 +988,18 @@ class Update(Book):
             raise Problem(where, "This wall is %d inches long, so at must be from %d to %d." % (size, math.ceil(half), math.floor(size - half)))
         return max(half, min(size - half, at))
 
-    def set_doors(self, room, value, where):
-        if not isinstance(value, list) or len(value) > 100:
-            raise Problem(where, "Expected a list of doors.")
-        old, doors = [(self.door_view(room, door), door) for door in room["doors"]], []
-        fresh = next_id(room["doors"])
+    def set_doors(self, room, value, where, windows=False):
+        """Replace the room's doors, or its windows. Each leaves the other alone."""
+        others = [door for door in room["doors"] if (door_kind(door) == "window") != windows]
+        if not isinstance(value, list) or len(value) + len(others) > 100:
+            raise Problem(where, "Expected a list of %s, up to 100 doors and windows in a room." % ("windows" if windows else "doors"))
+        old, doors = [(self.door_view(room, door), door) for door in room["doors"] if door not in others], []
+        fresh, places = next_id(room["doors"]), {door["id"]: i for i, door in enumerate(room["doors"])}
         for i, spec in enumerate(value):
             at = "%s[%d]" % (where, i)
-            check_fields(spec, at, ("wall", "at", "width", "opening", "hinge", "swing"))
+            check_fields(spec, at, ("wall", "at", "width") if windows else ("wall", "at", "width", "type", "opening", "hinge", "swing"))
             wall = self.find_wall(room, spec.get("wall"), at + ".wall")
-            width = 32 if spec.get("width") is None else length(spec["width"], at + ".width")
+            width = (36 if windows else 32) if spec.get("width") is None else length(spec["width"], at + ".width")
             if not 12 <= width <= span(wall):
                 raise Problem(at + ".width", "Expected 12 to %d inches, the length of that wall." % span(wall))
             middle = self.read_at(spec.get("at"), wall, at + ".at", width / 2)
@@ -994,9 +1007,14 @@ class Update(Book):
             door = {"id": fresh, "wall": wall["id"], "at": whole(span(wall) - middle if backwards else middle), "width": width, "flip": 0}
             if spec.get("opening") not in (None, False, True):
                 raise Problem(at + ".opening", "Expected true or false.")
-            if spec.get("opening"):
+            if spec.get("type") not in (None, "single", "double", "sliding", "opening"):
+                raise Problem(at + ".type", "Expected single, double, sliding or opening.")
+            kind = "window" if windows else "opening" if spec.get("opening") else spec.get("type") or door_kind(door)
+            if kind == "opening":
                 door["open"] = True
-            else:
+            elif kind != door_kind(door):
+                door["kind"] = kind
+            if kind in ("single", "double"):
                 names = self.hinge_names(wall)
                 hinge = norm(spec.get("hinge")) if isinstance(spec.get("hinge"), str) else ""
                 if spec.get("hinge") is not None and hinge not in names:
@@ -1017,7 +1035,7 @@ class Update(Book):
             else:
                 fresh += 1
             doors.append(same[1] if same else door)
-        room["doors"] = doors
+        room["doors"] = sorted(others + doors, key=lambda door: places.get(door["id"], len(places)))
 
     def set_counters(self, room, value, where):
         if not isinstance(value, list) or len(value) > 100:
@@ -1769,7 +1787,7 @@ GLYPHS = {
     ".": "00000000000C0C", ",": "0000000C0C0408", ":": "000C0C000C0C00", "(": "02040808080402", ")": "08040202020408", "&": "0C12140815120D", "#": "0A0A1F0A1F0A0A",
     "+": "0004041F040400", "?": "0E110102040004", "=": "00001F001F0000", ";": "000C0C000C0408", " ": "00000000000000",
 }
-INK, FAINT, PAPER, ROOM, COUNTER, WALL, DOOR = (43, 38, 80), (226, 224, 236), (255, 255, 255), (244, 242, 252), (217, 212, 236), (52, 46, 92), (150, 140, 190)
+INK, FAINT, PAPER, ROOM, COUNTER, WALL, DOOR, GLASS = (43, 38, 80), (226, 224, 236), (255, 255, 255), (244, 242, 252), (217, 212, 236), (52, 46, 92), (150, 140, 190), (47, 111, 176)
 LINKED, LOOSE = (91, 71, 214), (196, 98, 16)
 
 
@@ -1903,14 +1921,26 @@ def draw_door(canvas, shape, door, at, scale):
     ux, uy = (b[0] - a[0]) / size, (b[1] - a[1]) / size
     c, half = (a[0] + ux * door["at"], a[1] + uy * door["at"]), door["width"] / 2
     canvas.line(at((c[0] - ux * half, c[1] - uy * half)), at((c[0] + ux * half, c[1] + uy * half)), 7, ROOM)
-    if door.get("open"):
+    kind = door_kind(door)
+
+    def bar(start, end, off, width, color):
+        """A line along the opening, some pixels to one side of the wall's middle."""
+        canvas.line(*((p[0] - uy * off, p[1] + ux * off) for p in (at((c[0] + ux * v, c[1] + uy * v)) for v in (start, end))), width, color)
+    if kind == "window":
+        bar(-half, half, 0, 9, GLASS)
+        bar(-half, half, 0, 5, PAPER)
+        bar(-half, half, 0, 1, GLASS)
+        return
+    if kind in ("opening", "sliding"):
         for end in (-half, half):
             p = at((c[0] + ux * end, c[1] + uy * end))
             canvas.line((p[0] + uy * 6, p[1] - ux * 6), (p[0] - uy * 6, p[1] + ux * 6), 3, WALL)
+        if kind == "sliding":
+            bar(-half, half * .1, -3, 2, DOOR)
+            bar(-half * .1, half, 3, 2, DOOR)
         return
     side = -1 if door["flip"] & 2 else 1
-    pair = door.get("pair", door["width"] >= 48)
-    for end, leaf in ((-1, half), (1, half)) if pair else ((1 if door["flip"] & 1 else -1, door["width"]),):
+    for end, leaf in ((-1, half), (1, half)) if kind == "double" else ((1 if door["flip"] & 1 else -1, door["width"]),):
         hinge = c[0] + ux * half * end, c[1] + uy * half * end
         path = []
         for i in range(13):
@@ -1977,7 +2007,7 @@ the same request twice changes nothing. A request is all or nothing. If any part
 - Everything inside a room is measured from **that room's own top-left corner**.
 - `wall` is `"north"`, `"east"`, `"south"` or `"west"`. If a room has several walls on one side, use the wall's number:
   wall 1 runs from the first outline corner to the second, wall 2 from the second to the third, and so on.
-- `at` is the distance along the wall to the **middle** of the door or device, from the wall's west end (north and
+- `at` is the distance along the wall to the **middle** of the door, window or device, from the wall's west end (north and
   south walls) or north end (east and west walls). `"middle"` works. Standing in the room and facing the wall, measure
   from your **left** on the north and east walls, and from your **right** on the south and west walls.
 
@@ -2004,9 +2034,10 @@ the same request twice changes nothing. A request is all or nothing. If any part
     {
       "name": "Kitchen", "floor": "1st floor", "x": 0, "y": 0, "width": "14'", "depth": "12'",
       "doors": [
-        {"wall": "east", "at": 100, "width": 32, "hinge": "south", "swing": "in"},
-        {"wall": "south", "at": "middle", "width": 72, "opening": true}
+        {"wall": "east", "at": 100, "width": 32, "type": "single", "hinge": "south", "swing": "in"},
+        {"wall": "south", "at": "middle", "width": 72, "type": "opening"}
       ],
+      "windows": [{"wall": "north", "at": 84, "width": 36}],
       "counters": [{"x": 0, "y": 0, "width": 120, "depth": 25}]
     },
     {
@@ -2035,9 +2066,11 @@ convert them and tell the user.
 - `fed_by` makes a subpanel. `new_name` renames a panel, room or floor.
 
 **Rooms.** Give `width` (west to east) and `depth` (north to south), or an `outline` of corners in order. `extra_walls` such as
-`[[60, 0, 60, 40]]` are for walls inside a room. `doors` and `counters` replace the room's whole list when you send them.
-Use `"opening": true` for a doorway without a door, the open side between two rooms in an open plan, or a garage door.
-An opening can be as wide as its wall. Draw a door in each of the two rooms it connects; the floor shows it once.
+`[[60, 0, 60, 40]]` are for walls inside a room. `doors`, `windows` and `counters` each replace the room's whole list when you send them.
+A door's `type` is `single`, `double`, `sliding` (any door that doesn't swing: sliding, folding, pocket, barn or garage) or
+`opening` (a doorway without a door, or the open side between two rooms in an open plan). Without one, it is single, or double
+from 48 inches. Any width up to the whole wall works. Draw a door in each of the two rooms it connects; the floor shows it once.
+Windows only need a wall, a place and a width, and are blue in the pictures.
 Hallways, closets, stairs, bathrooms and the garage are rooms too.
 
 **Fitting rooms together.** Place rooms so walls they share lie on the same line. Within 10 inches they are joined and
@@ -2060,8 +2093,8 @@ name them, use a different name for each one in a room, because a name that is a
 3. **Map or satellite view.** Work out the scale from the map's scale bar, or ask for one measured wall. Trace the footprint of the
    ground floor. A roof overhangs the walls by about 1 to 2 feet on each side, and covers porches and garages too.
 4. **Walkthrough video.** Take frames often, and note the order of rooms, which way the camera turns, and what is on each
-   wall. List the rooms, which ones touch, and where the doors are. Estimate sizes from known things: interior doors are 28 to 32
-   inches wide and 80 high, counters 25 deep and 36 high, base cabinets 12 to 36 wide, a toilet needs about 30, a bathtub is 60 by 30,
+   wall. List the rooms, which ones touch, and where the doors and windows are. Estimate sizes from known things: interior doors are 28 to 32
+   inches wide and 80 high, sliding patio doors 60 to 96 wide, counters 25 deep and 36 high, base cabinets 12 to 36 wide, a toilet needs about 30, a bathtub is 60 by 30,
    a queen bed 60 by 80, a stove 30, a fridge 36, and ceilings 96 or 108 high.
 5. **Fit the plan** into the footprint. Room widths across the house should add up to its width, with about 5 inches for each inside wall.
    Send the rooms of one floor, then look at the picture of the floor. Fix it before you go on.

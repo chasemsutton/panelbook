@@ -110,13 +110,13 @@
           <button class="icon-btn" id="previousSlot" aria-label="Previous breaker"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 15 6-6 6 6"/></svg></button>
           <button class="icon-btn" id="nextSlot" aria-label="Next breaker"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button></header>
           <button class="button primary" id="assignOutlets"><span data-icon="outlet"></span>Assign outlets</button>
-          <button class="button" id="toggleEditor" aria-expanded="false">Breaker settings<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 15 6-6 6 6"/></svg></button>
+          <button class="button" id="toggleEditor" aria-expanded="false">Settings<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 15 6-6 6 6"/></svg></button>
           <div class="editor">
-            <label>Type<select id="breakerType"><option value="single">Single pole · 1 space</option><option value="double">Double pole · 2 spaces</option><option value="tandem">Tandem · ½ + ½ space</option><option value="quad">Quad tandem · 2 spaces</option></select></label>
-            <label>Amps<div class="amp-entry"><input id="selectedAmps" aria-label="Selected breaker amperage" inputmode="numeric" placeholder="—" autocomplete="off">A</div></label>
-            <label id="gaugeRow">Wire gauge<select id="selectedGauge"></select></label>
+            <label>Breaker type<select id="breakerType"><option value="single">Single pole · 1 space</option><option value="double">Double pole · 2 spaces</option><option value="tandem">Tandem · ½ + ½ space</option><option value="quad">Quad tandem · 2 spaces</option></select></label>
+            <label>Breaker amps<div class="amp-entry"><input id="selectedAmps" aria-label="Selected breaker amperage" inputmode="numeric" placeholder="—" autocomplete="off">A</div></label>
+            <label id="gaugeRow">Circuit wire<select id="selectedGauge"></select></label>
             <div id="linkedPanels" class="linked-panels"></div>
-            <div class="pair" id="moveControls"><button class="button" id="moveBtn"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h17l-4-4M21 17H4l4 4"/></svg>Move / swap</button><button id="unassignBtn" class="button">Unassign</button></div>
+            <div class="pair" id="moveControls"><button class="button" id="moveBtn"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h17l-4-4M21 17H4l4 4"/></svg><span id="moveLabel"></span></button><button id="unassignBtn" class="button">Unassign</button></div>
           </div>
           <div id="connected"></div>
         </section>
@@ -172,6 +172,7 @@
     <dialog id="moveDialog" class="app-dialog" aria-labelledby="moveTitle">
       <form method="dialog"><h2 id="moveTitle"></h2>
         <label class="dialog-field">Move<select id="moveKind"><option value="circuit">Circuit only</option><option value="breaker">Whole breaker with circuits</option></select></label>
+        <p id="moveHint"></p>
         <label class="dialog-field">Destination<select id="moveTarget"></select></label>
         <div class="dialog-actions"><button class="button" value="cancel">Cancel</button><button class="button primary" value="move">Move / swap</button></div>
       </form>
@@ -207,7 +208,7 @@
         <button class="button" id="houseEdit">Arrange</button></header>
       <div class="plan-stage"><svg id="houseCanvas" role="img" aria-label="Plan of this floor"></svg>
         <div class="plan-empty"><p id="houseEmptyText"></p><button class="button primary" id="houseStart">Put rooms together</button></div>
-        <button class="button" id="houseFit">Show all</button>
+        <button class="button" id="houseFit">Reset view</button>
         <p id="houseMessage" class="plan-message" role="status" aria-live="polite"></p></div>
       <div id="houseTools" class="plan-tools" role="toolbar" aria-label="Arrange tools">
         <button data-tool="move"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2v20M2 12h20M9 5l3-3 3 3M9 19l3 3 3-3M5 9l-3 3 3 3M19 9l3 3-3 3"/></svg>Move rooms</button>
@@ -237,12 +238,13 @@
         <button class="button" id="planEdit">Edit plan</button></header>
       <div class="plan-stage"><svg id="planCanvas" role="img" aria-label="Plan of the room and its outlets"></svg>
         <div id="planEmpty" class="plan-empty"><p>This room has no plan yet.</p><button class="button primary" id="planDraw">Draw this room</button></div>
-        <button class="button" id="planFit" hidden>Show all</button>
+        <button class="button" id="planFit" hidden>Reset view</button>
         <p id="planMessage" class="plan-message" role="status" aria-live="polite"></p></div>
       <div id="planTools" class="plan-tools" role="toolbar" aria-label="Plan tools">
         <button data-tool="move"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 3 14 8-6 2-3 6z"/></svg>Select</button>
         <button data-tool="wall"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20V5h16" stroke-width="3.4"/></svg>Wall</button>
         <button data-tool="door"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 20V5M5 20h15A15 15 0 0 0 5 5"/></svg>Door</button>
+        <button data-tool="window"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 8h20v8H2zM2 12h20"/></svg>Window</button>
         <button data-tool="counter"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h18v10H3zM14 7v10"/></svg>Counter</button>
         <button data-tool="outlet"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 2h14v20H5zM9 8v3m6-3v3m-5 5q2-3 4 0"/></svg>Outlet</button>
       </div>
