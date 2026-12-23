@@ -1,3 +1,24 @@
+# Panelbook 0.6.0-beta.9
+
+- Adding outlets is simpler. Each press of **Outlet**, **Switch**, **Light** or
+  **Other** adds one near the middle of the room, clear of the others and already
+  selected. Drag it into place. Tapping or dragging on the plan never adds anything.
+- Outlets that are not on the plan yet go on the same way, from a list below the
+  buttons.
+- Cleaner room drawings: walls join properly at corners, doors and windows line up with
+  their walls, and counters that touch are drawn as one.
+- Clearer outlet, switch and light symbols. They are outlined until their breaker is
+  known, then filled in with its number.
+- On phones, a room stays the same size when you start or finish editing it.
+- One consistent look for buttons, menus and text fields, with short animations. They
+  are off if your device is set to reduce motion.
+
+Reload open Panelbook tabs after updating.
+
+Hosted beta image: `ghcr.io/chasemsutton/panelbook:beta`. Redeploy to update.
+
+---
+
 # Panelbook 0.6.0-beta.8
 
 - Outlets and walls are now edited separately. **Edit room** changes walls, doors,

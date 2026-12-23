@@ -28,7 +28,7 @@ function app(runtime = {}) {
       assignCircuit, swapBreakers, undoMove, setRating, setSpaces, totals, newCircuit, commitName,
       applyBatch, groupRooms, makePoints, matchingPoints, reviewItems, finishMove,
       buildGrid, buildSlot, compareRow, halfSpace,
-      shapeWalls, reshape, moveWall, moveCorner, setWallLength, wallLength, snapSpot, dragSpot, anchorOf, markOf, wallWidth, labelSpot, snapCorner, floorOutline,
+      wallLines, freeSpot, boundsOf, cornersOf, insideOutline, shapeWalls, reshape, moveWall, moveCorner, setWallLength, wallLength, snapSpot, dragSpot, anchorOf, markOf, wallWidth, labelSpot, snapCorner, floorOutline,
       assertRooms, assertFloors, setRoom, pointName, numberPoint, hasWords, pointWords, kindOf, changeCircuit, fitFloor, toFloor, addMatch, joinGap, turnRooms, linkedRooms, placeRoom, settleFloor, mergeHomes, planMarkup, tokenRights,
       homeRooms:()=>workbook.homes[0].rooms,
       plans(rooms,floors=[]) { workbook.homes[0].rooms=rooms;workbook.homes[0].floors=floors; },
@@ -680,8 +680,48 @@ test("dragging an outlet slides it along its wall until it is pulled away", () =
   const by = (x,y) => plain(a.dragSpot(room,mark,start,{x,y},1));
   assert.deepEqual(by(20,6),{x:81,y:0},"a wobble keeps it on the wall");
   assert.deepEqual(by(-54,0),{x:6,y:0},"it can go right up to the corner");
-  assert.deepEqual(by(0,45),{x:60,y:66},"pulled away it stands free");
-  assert.deepEqual(by(75,40),{x:144,y:63},"and lands on another wall when its edge gets there");
+  assert.deepEqual(by(0,45),{x:60,y:60},"pulled away it stands free");
+  assert.deepEqual(by(75,40),{x:144,y:57},"and lands on another wall when its edge gets there");
+});
+
+test("a new outlet lands near the middle, clear of walls and of the ones already there", () => {
+  const a = app(), rooms = [roomOf(a,1,144,120),{...roomOf(a,2,1,1),walls:a.shapeWalls("ell",240,200)},roomOf(a,3,40,200)];
+  for (const room of rooms) for (const scale of [.4,1]) {
+    const b = a.boundsOf(a.cornersOf(room)), box = {x:b.x-60,y:b.y-60,w:b.w+120,h:b.h+120,scale}, placed = [];
+    const many = room.id===3||scale===1 ? 3 : 8;
+    for (let i=0;i<many;i++) {
+      const e = {p:{kind:["outlet","switch","light"][i%3]},c:i%2?{assignment:"14a"}:undefined}, spot = a.freeSpot(room,placed,e,box);
+      const m = a.markOf(e,{...spot},scale);
+      assert.ok(Number.isInteger(spot.x)&&Number.isInteger(spot.y)&&a.insideOutline(spot,a.floorOutline(room)));
+      assert.equal(a.anchorOf(room,spot).wall,undefined,"it stands free until it is dragged to a wall");
+      for (const o of placed) {
+        const n = a.markOf(o,a.anchorOf(room,o.p.spot),scale);
+        assert.ok(Math.abs(n.x-m.x)>=(n.w+m.w)/2*scale||Math.abs(n.y-m.y)>=(n.h+m.h)/2*scale,`room ${room.id} at ${scale}: ${i} overlaps`);
+      }
+      placed.push({...e,p:{...e.p,spot}});
+    }
+    if (room.id!==2) assert.ok(Math.hypot(placed[0].p.spot.x-b.w/2,placed[0].p.spot.y-b.h/2)<2,"the first is in the middle");
+  }
+  const near = a.freeSpot(rooms[0],[],{p:{kind:"outlet"}},{x:0,y:0,w:60,h:60,scale:.2});
+  assert.ok(Math.hypot(near.x-30,near.y-30)<4,"zoomed in, it lands in the middle of the part that is on screen");
+  const ell = rooms[1], floor = a.floorOutline(ell), empty = [[2,2],[238,2],[238,198],[2,198]].find(([x,y])=>!a.insideOutline({x,y},floor));
+  assert.ok(empty,"an L-shaped room has a corner without floor");
+  const away = a.freeSpot(ell,[],{p:{kind:"outlet"}},{x:empty[0]-15,y:empty[1]-15,w:30,h:30,scale:.1});
+  assert.ok(a.insideOutline(away,floor),"with no floor on screen it still lands in the room");
+});
+
+test("walls that meet are drawn as one line and openings side by side leave nothing between them", () => {
+  const a = app(), room = roomOf(a,1,144,120);
+  assert.equal(a.wallLines(room).length,1);
+  room.walls.push({id:9,x1:72,y1:0,x2:72,y2:60});
+  assert.deepEqual(plain(a.wallLines(room)).map(l=>l.length),[5,2],"a wall inside the room is a line of its own");
+  const all = room.walls.flatMap(w=>[[w.x1,w.y1],[w.x2,w.y2]].map(String));
+  assert.ok(all.every(p=>a.wallLines(room).flat().some(q=>String([q.x,q.y])===p)),"no corner is lost");
+  room.walls.pop();
+  room.doors = [{id:1,wall:1,at:40,width:40,flip:0,open:true},{id:2,wall:1,at:81,width:41,flip:0,open:true},{id:3,wall:1,at:124,width:40,flip:0,open:true}];
+  const gaps = [...a.planMarkup(room,[],{scale:1}).matchAll(/class="gap"[^>]*d="M([\d.]+) 0L([\d.]+) 0"/g)].map(m=>[+m[1],+m[2]]);
+  assert.ok(gaps[1][0]<=gaps[0][1],"no sliver of wall between the first two");
+  assert.ok(gaps[2][1]<144&&gaps[2][1]>140,"the wall around the corner keeps its full thickness");
 });
 
 test("room names sit where there is space for them", () => {

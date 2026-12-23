@@ -188,11 +188,11 @@
       <div class="directory-heading"><div><h2>Rooms</h2><p>Draw each room and place its outlets, switches and lights. <span id="pointCount">0</span> recorded in this panel.</p></div><button id="addRoomBtn" class="button primary" type="button">+ Add room</button></div>
       <div class="room-tools">
         <div class="segments"><button id="roomView" aria-pressed="true">Rooms</button><button id="listView" aria-pressed="false">Table</button></div>
+        <input type="search" id="roomSearch" placeholder="Find a room or outlet" aria-label="Search rooms and outlets">
         <button class="button undo-batch" hidden>↶ Undo</button>
         <button id="addPointBtn" class="button" type="button">+ Add outlets</button><button class="button" id="organizeBtn">Set rooms</button>
       </div>
       <div id="roomBoard">
-        <div class="filters"><input type="search" id="roomSearch" placeholder="Find a room, outlet or circuit" aria-label="Search rooms and outlets"></div>
         <div id="roomGroups"></div>
       </div>
       <div class="directory-search"><label>Search outlets / switches<input id="pointSearch" type="search" placeholder="Search outlets / switches" autocomplete="off"></label><label>Search in<select id="pointSearchColumn"><option value="all">All fields</option><option value="circuitId">Circuit</option><option value="name">Friendly name</option><option value="room">Room</option><option value="location">Location / description</option><option value="id">No.</option><option value="verification">Verification</option><option value="protection">Protection / reset location</option></select></label><label>Search scope<select id="pointSearchScope"><option value="panel">This panel</option><option value="tree">All panels in this tree</option><option value="home">All panels in this location / home</option></select></label><p id="pointSearchStatus" class="search-status" role="status" aria-live="polite" hidden></p></div>
@@ -241,21 +241,21 @@
         <button class="button" id="planFit" hidden>Reset view</button>
         <p id="planMessage" class="plan-message" role="status" aria-live="polite"></p></div>
       <div id="planTools" class="plan-tools" role="toolbar" aria-label="Plan tools">
-        <button data-tool="move"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 3 14 8-6 2-3 6z"/></svg>Select</button>
+        <button data-tool="move" data-for="room"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 3 14 8-6 2-3 6z"/></svg>Select</button>
         <button data-tool="wall" data-for="room"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20V5h16" stroke-width="3.4"/></svg>Wall</button>
         <button data-tool="door" data-for="room"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 20V5M5 20h15A15 15 0 0 0 5 5"/></svg>Door</button>
         <button data-tool="window" data-for="room"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 8h20v8H2zM2 12h20"/></svg>Window</button>
         <button data-tool="counter" data-for="room"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h18v10H3zM14 7v10"/></svg>Counter</button>
-        <button data-tool="outlet" data-for="outlets" data-arm="new:outlet"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7.5 3.5h9a10 10 0 0 1 0 17h-9a10 10 0 0 1 0-17zM8.7 8v4M15.3 8v4M10.4 17v-.6a1.6 1.6 0 0 1 3.2 0v.6z"/></svg>Outlet</button>
-        <button data-tool="outlet" data-for="outlets" data-arm="new:switch"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 2.5h8a2 2 0 0 1 2 2v15a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2v-15a2 2 0 0 1 2-2zM10 7h4v10h-4zM10 12h4M12 8.7v1.6"/></svg>Switch</button>
-        <button data-tool="outlet" data-for="outlets" data-arm="new:light"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18h6M10.2 21.5h3.6M9 18c0-2.2-.7-3-1.7-4.2a6.6 6.6 0 1 1 9.4 0C15.7 15 15 15.8 15 18"/></svg>Light</button>
-        <button data-tool="outlet" data-for="outlets" data-arm="new:other"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 2.5v5M15 2.5v5M6 7.5h12V11a6 6 0 0 1-12 0zM12 17v4.5"/></svg>Other</button>
+        <button data-add="outlet" data-for="outlets" aria-label="Add an outlet"><span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7.5 3.5h9a10 10 0 0 1 0 17h-9a10 10 0 0 1 0-17zM8.7 8v4M15.3 8v4M10.4 17v-.6a1.6 1.6 0 0 1 3.2 0v.6z"/></svg><b class="plus"></b></span>Outlet</button>
+        <button data-add="switch" data-for="outlets" aria-label="Add a switch"><span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 2.5h8a2 2 0 0 1 2 2v15a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2v-15a2 2 0 0 1 2-2zM10 7h4v10h-4zM10 12h4M12 8.7v1.6"/></svg><b class="plus"></b></span>Switch</button>
+        <button data-add="light" data-for="outlets" aria-label="Add a light"><span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18h6M10.2 21.5h3.6M9 18c0-2.2-.7-3-1.7-4.2a6.6 6.6 0 1 1 9.4 0C15.7 15 15 15.8 15 18"/></svg><b class="plus"></b></span>Light</button>
+        <button data-add="other" data-for="outlets" aria-label="Add something else"><span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 2.5v5M15 2.5v5M6 7.5h12V11a6 6 0 0 1-12 0zM12 17v4.5"/></svg><b class="plus"></b></span>Other</button>
       </div>
       <div id="planPanel"></div>
     </dialog>
     <dialog class="app-dialog" id="placeDialog" tabindex="-1" autofocus aria-labelledby="placeTitle">
       <h2 id="placeTitle">This takes you to edit mode</h2>
-      <p>You add outlets, switches and lights by tapping the plan. Walls and doors stay put while you do.</p>
+      <p>Add outlets, switches and lights, then drag them into place. Walls and doors stay put while you do.</p>
       <div class="dialog-actions"><button class="button" data-close>Cancel</button><button id="placeGo" class="button primary">Continue</button></div>
     </dialog>
     <dialog id="picker" class="app-dialog" aria-labelledby="pickerTitle">
@@ -280,9 +280,9 @@
     <dialog class="app-dialog" id="pointEditor" tabindex="-1" autofocus aria-labelledby="pointTitle">
       <form id="pointForm">
         <div class="modal-heading"><h2 id="pointTitle">Add outlets</h2><button type="button" class="icon-btn" data-close aria-label="Cancel">×</button></div>
-        <label class="dialog-field">Room<input id="editRoom" list="roomNames" maxlength="80" placeholder="e.g. Kitchen"></label>
+        <div class="point-pair"><label class="dialog-field">Room<input id="editRoom" list="roomNames" maxlength="80" placeholder="e.g. Kitchen"></label>
+        <label class="dialog-field">Type<select id="editKind"><option value="">From its name</option><option value="outlet">Outlet</option><option value="switch">Switch</option><option value="light">Light</option><option value="other">Something else</option></select></label></div>
         <label class="dialog-field"><span id="nameLabel">Outlet or switch names · one per line</span><textarea rows="4" id="pointNames" placeholder="Counter left&#10;Counter right&#10;Overhead switch"></textarea></label>
-        <label class="dialog-field">Type<select id="editKind"><option value="">Work it out from the name</option><option value="outlet">Outlet</option><option value="switch">Switch</option><option value="light">Light</option><option value="other">Something else</option></select></label>
         <label class="dialog-field">Location notes<textarea id="pointNotes" rows="2" maxlength="500" placeholder="e.g. Left of sink"></textarea></label>
         <label class="dialog-field" id="editLink">Circuit<select id="editCircuit"></select></label>
         <p id="pointError" class="dialog-warning" role="alert"></p>
