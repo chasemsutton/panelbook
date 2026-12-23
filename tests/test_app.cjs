@@ -28,7 +28,7 @@ function app(runtime = {}) {
       assignCircuit, swapBreakers, undoMove, setRating, setSpaces, totals, newCircuit, commitName,
       applyBatch, groupRooms, makePoints, matchingPoints, reviewItems, finishMove,
       buildGrid, buildSlot, compareRow, halfSpace,
-      shapeWalls, reshape, moveWall, moveCorner, setWallLength, wallLength, snapSpot, snapCorner, floorOutline,
+      shapeWalls, reshape, moveWall, moveCorner, setWallLength, wallLength, snapSpot, dragSpot, anchorOf, markOf, wallWidth, labelSpot, snapCorner, floorOutline,
       assertRooms, assertFloors, setRoom, pointName, numberPoint, hasWords, pointWords, kindOf, changeCircuit, fitFloor, toFloor, addMatch, joinGap, turnRooms, linkedRooms, placeRoom, settleFloor, mergeHomes, planMarkup, tokenRights,
       homeRooms:()=>workbook.homes[0].rooms,
       plans(rooms,floors=[]) { workbook.homes[0].rooms=rooms;workbook.homes[0].floors=floors; },
@@ -651,6 +651,47 @@ test("outlets snap to nearby walls and wall ends snap to corners", () => {
   assert.deepEqual(plain(a.snapSpot(room,{x:70,y:58},14)),{x:72,y:60});
   assert.deepEqual(plain(a.snapCorner(room,{x:140,y:115},14)),{x:144,y:120});
   assert.deepEqual(plain(a.snapCorner(room,{x:80,y:61},14,{x:0,y:54})),{x:78,y:54},"nearly level walls are drawn level");
+});
+
+test("the edge of an outlet stays on its wall at every zoom", () => {
+  const a = app(), room = roomOf(a,1,144,120), e = {p:{kind:"outlet"},c:{assignment:"13/15"}};
+  for (const scale of [.1,.5,1,3]) for (const [x,y,edge] of [[60,0,m=>m.y-m.h/2*m.size],[60,120,m=>120-m.y-m.h/2*m.size],[0,50,m=>m.x-m.w/2*m.size],[144,50,m=>144-m.x-m.w/2*m.size]])
+    assert.ok(Math.abs(edge(a.markOf(e,a.anchorOf(room,{x,y}),scale))-a.wallWidth(scale)/2)<.001,`${x},${y} at ${scale}`);
+  const free = a.markOf(e,a.anchorOf(room,{x:70,y:60}),1);
+  assert.deepEqual([free.x,free.y],[70,60],"away from walls it is centred on its place");
+});
+
+test("an outlet in a wall inside the room keeps the side it is on", () => {
+  const a = app(), room = roomOf(a,1,144,120), e = {p:{kind:"outlet"}};
+  room.walls.push({id:5,x1:60,y1:0,x2:60,y2:80});
+  const west = a.snapSpot(room,{x:52,y:30},14), east = a.snapSpot(room,{x:68,y:30},14);
+  assert.deepEqual(plain([west,east]),[{x:60,y:30,face:"west"},{x:60,y:30,face:"east"}]);
+  assert.ok(a.markOf(e,a.anchorOf(room,west),1).x<60 && a.markOf(e,a.anchorOf(room,east),1).x>60);
+  assert.equal(a.snapSpot(room,{x:4,y:50},14).face,undefined,"an outside wall has only one side");
+  const p = {spot:{...west}};
+  a.reshape(room,[p],()=>a.moveWall(room,room.walls[4],12,0));
+  assert.deepEqual(plain(p.spot),{x:72,y:30,face:"west"},"it goes along when the wall moves");
+  assert.throws(()=>a.assertPanel({...panel(),points:[{...panel().points[0],room:"A",spot:{x:1,y:2,face:"up"}}]}),/position/);
+  assert.deepEqual(plain(a.assertPanel({...panel(),points:[{...panel().points[0],room:"A",spot:{x:1,y:2,face:"east"}}]}).points[0].spot),{x:1,y:2,face:"east"});
+});
+
+test("dragging an outlet slides it along its wall until it is pulled away", () => {
+  const a = app(), room = roomOf(a,1,144,120), e = {p:{kind:"outlet"}}, start = a.anchorOf(room,{x:60,y:0}), mark = a.markOf(e,start,1);
+  const by = (x,y) => plain(a.dragSpot(room,mark,start,{x,y},1));
+  assert.deepEqual(by(20,6),{x:81,y:0},"a wobble keeps it on the wall");
+  assert.deepEqual(by(-54,0),{x:6,y:0},"it can go right up to the corner");
+  assert.deepEqual(by(0,45),{x:60,y:66},"pulled away it stands free");
+  assert.deepEqual(by(75,40),{x:144,y:63},"and lands on another wall when its edge gets there");
+});
+
+test("room names sit where there is space for them", () => {
+  const a = app(), hall = {...roomOf(a,1,1,1),walls:[[0,0],[40,0],[40,200],[-160,200],[-160,170],[0,170]].map((p,i,all)=>({id:i+1,x1:p[0],y1:p[1],x2:all[(i+1)%all.length][0],y2:all[(i+1)%all.length][1]}))};
+  const at = a.labelSpot(hall,48,.5);
+  assert.ok(at && (at.x>12&&at.x<28&&at.y<200 || at.y>175&&at.y<195),"inside the hall, clear of its walls");
+  assert.equal(a.labelSpot(roomOf(a,2,20,20),80,2),null,"no name when it would not fit");
+  const narrow = a.labelSpot(roomOf(a,3,30,200),60,1.5);
+  assert.ok(narrow.turn===-90&&narrow.x===15,"along a narrow room when it does not fit across");
+  assert.equal(a.labelSpot(roomOf(a,4,200,120),60,1).turn,undefined);
 });
 
 test("room plans are validated and outlet positions leave with their room", () => {

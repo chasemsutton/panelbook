@@ -31,7 +31,7 @@ else:
     import agent_api
 
 
-VERSION = "0.6.0-beta.7"
+VERSION = "0.6.0-beta.8"
 ROOT = Path(sys.executable if getattr(sys, "frozen", False) else __file__).resolve().parent
 PROGRAM_LAYOUT = ROOT.name.lower() == "program"
 APP_ROOT = ROOT.parent if PROGRAM_LAYOUT else ROOT
@@ -176,7 +176,10 @@ def validate_spot(value):
     """An outlet's place on its room plan, in inches from that room's origin."""
     if not isinstance(value, dict) or any(type(value.get(key)) is not int or abs(value[key]) > PLAN_LIMIT for key in ("x", "y")):
         raise ApiError(400, "Invalid outlet position.")
-    return {"x": value["x"], "y": value["y"]}
+    # Which way it faces matters only on a wall with the room on both sides.
+    if value.get("face") not in (None, "north", "east", "south", "west"):
+        raise ApiError(400, "Invalid outlet position.")
+    return {"x": value["x"], "y": value["y"], **({"face": value["face"]} if value.get("face") else {})}
 
 
 def validate_rooms(rooms):

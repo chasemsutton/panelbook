@@ -212,6 +212,26 @@ def inward(room, wall):
     return n if keep else (-n[0], -n[1])
 
 
+FACES = {"north": (0, -1), "east": (1, 0), "south": (0, 1), "west": (-1, 0)}
+
+
+def two_sided(room, wall):
+    """Whether the room is on both sides of a wall."""
+    n, outline = inward(room, wall), outline_of(room)[0]
+    c = ((wall["x1"] + wall["x2"]) / 2, (wall["y1"] + wall["y2"]) / 2)
+    return inside((c[0] + n[0] * 3, c[1] + n[1] * 3), outline) == inside((c[0] - n[0] * 3, c[1] - n[1] * 3), outline)
+
+
+def facing(room, wall, face):
+    """The direction from a wall towards the side a device is on."""
+    n, f = inward(room, wall), FACES.get(face)
+    return (-n[0], -n[1]) if f and f[0] * n[0] + f[1] * n[1] < 0 and two_sided(room, wall) else n
+
+
+def compass(n):
+    return ("east" if n[0] > 0 else "west") if abs(n[0]) > abs(n[1]) else "south" if n[1] > 0 else "north"
+
+
 def side_of(room, wall):
     if wall["y1"] == wall["y2"]:
         return "north" if inward(room, wall)[1] > 0 else "south"
@@ -529,6 +549,8 @@ class Book:
             hit = nearest_wall(plan, spot, 1.5)
             if hit:
                 view.update(wall=self.wall_name(plan, hit[0]), at=whole(hit[1]))
+                if two_sided(plan, hit[0]):
+                    view["faces"] = compass(facing(plan, hit[0], point["spot"].get("face")))
             else:
                 ox, oy, _, _ = bounds(corners(plan))
                 view.update(x=spot[0] - ox, y=spot[1] - oy)
@@ -1511,7 +1533,7 @@ class Update(Book):
     # Outlets, switches, lights and other devices
 
     def set_device(self, spec, where):
-        check_fields(spec, where, ("id", "room", "kind", "name", "number", "wall", "at", "x", "y", "panel", "breaker", "circuit", "notes", "protection", "reset_at"),
+        check_fields(spec, where, ("id", "room", "kind", "name", "number", "wall", "at", "faces", "x", "y", "panel", "breaker", "circuit", "notes", "protection", "reset_at"),
                      ("label", "verified"))
         kind = spec.get("kind")
         if kind is not None and (not isinstance(kind, str) or kind not in KINDS):
@@ -1553,6 +1575,7 @@ class Update(Book):
             slack = 6 if before and not known and not (name and before["name"]) else 1.5
             if not old or math.hypot(old["x"] - spot[0], old["y"] - spot[1]) > slack:
                 point["spot"] = {"x": spot[0], "y": spot[1]}
+            self.set_face(plan, point, spec, where)
         elif any(key in spec for key in ("wall", "at", "x", "y")):
             point.pop("spot", None)
         if "notes" in spec:
@@ -1564,6 +1587,26 @@ class Update(Book):
         self.compare("devices", "devices", where, "%s %s" % (KINDS[kind_of(point)].lower(), quoted(label_of(point))), before, after)
         if before != after:
             self.touched_devices.append((panel, point))
+
+    def set_face(self, plan, point, spec, where):
+        """A wall inside the room has two sides, so remember which one the device is on."""
+        spot, face = point["spot"], spec.get("faces")
+        if face is not None and (not isinstance(face, str) or norm(face) not in FACES):
+            raise Problem(where + ".faces", "Expected north, east, south or west: the way someone looks when their back is to the wall.")
+        hit = nearest_wall(plan, (spot["x"], spot["y"]), 1.5)
+        if not hit or not two_sided(plan, hit[0]):
+            spot.pop("face", None)
+            return
+        n = inward(plan, hit[0])
+        ways = compass(n), compass((-n[0], -n[1]))
+        if face is not None:
+            f = FACES[norm(face)]
+            if abs(f[0] * n[0] + f[1] * n[1]) < .01:
+                raise Problem(where + ".faces", "A device on this wall faces %s or %s." % ways)
+            spot["face"] = norm(face)
+        elif spot.get("face") not in ways:
+            spot["face"] = ways[0]
+            self.warn(where, "Wall %d is inside %s, so this could be on either side of it. It was put on the %s side. Send faces with %s if it is on the other." % (hit[0]["id"], plan["name"], ways[0], ways[1]))
 
     def device_by_id(self, value, where):
         for panel, point in self.points():
@@ -1577,9 +1620,12 @@ class Update(Book):
             return [(panel, p) for panel, p in points if (panel["id"], p["id"]) not in self.claimed]
         here = open_points(self.points_in(room))
 
+        faces = norm(spec["faces"]) if isinstance(spec.get("faces"), str) else None
+
         def close(test):
+            # Two devices can sit back to back in a wall inside the room.
             options = [(math.hypot(p["spot"]["x"] - spot[0], p["spot"]["y"] - spot[1]), i) for i, (_, p) in enumerate(here)
-                       if p.get("spot") and test(p) and (not kind or kind_of(p) == kind)] if spot else []
+                       if p.get("spot") and test(p) and (not kind or kind_of(p) == kind) and faces in (None, p["spot"].get("face", faces))] if spot else []
             return here[min(options)[1]] if options and min(options)[0] <= 6 else None
         unnamed = lambda p: not p["name"].strip()
         if name:
@@ -1956,7 +2002,7 @@ def draw_device(canvas, book, panel, point, plan, p, named, size):
     circuit = book.circuit_by_id(panel, point["circuitId"])
     hit = nearest_wall(plan, (point["spot"]["x"], point["spot"]["y"]), 1.5)
     floor, item = book.floor_of(plan)
-    n = turned(inward(plan, hit[0]), item["turn"] if item and not named else 0) if hit else (0, 0)
+    n = turned(facing(plan, hit[0], point["spot"].get("face")), item["turn"] if item and not named else 0) if hit else (0, 0)
     text = {"outlet": "O", "switch": "S", "light": "L", "other": "D"}[kind_of(point)] + (circuit["assignment"] or "?" if circuit else "?")
     x, y = p[0] + n[0] * (4 + size * (len(text) * 3 + 2)), p[1] + n[1] * (5 + size * 6)
     canvas.text(x, y, text, PAPER, size, LINKED if circuit else LOOSE)
@@ -2078,7 +2124,8 @@ adjusted to meet, so you can ignore wall thickness. Read `review.problems` after
 rooms that overlap, mean a size or position is off.
 
 **Devices.** `kind` is `outlet`, `switch`, `light` or `other` (a smoke alarm, fan or hard-wired appliance; put what it is in `name`). One
-wall plate is one device. Names are optional when you give a place: Panelbook numbers them, as in "Kitchen outlet 3". If you do
+wall plate is one device. A wall inside a room (from `extra_walls`) has the room on both sides, so there also say which way the device
+`faces`: `north`, `east`, `south` or `west`, the way you look with your back against it. Names are optional when you give a place: Panelbook numbers them, as in "Kitchen outlet 3". If you do
 name them, use a different name for each one in a room, because a name that is already there updates that device. Link one with
 `breaker` (plus `panel` if there are several panels) or with `circuit`. To change one later, use its `id` from the GET.
 

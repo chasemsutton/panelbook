@@ -1,3 +1,26 @@
+# Panelbook 0.6.0-beta.8
+
+- Outlets and walls are now edited separately. **Edit room** changes walls, doors,
+  windows and counters. **Add outlets** and **Move outlets** only touch outlets,
+  switches and lights.
+- **Add outlets** says that it takes you to edit mode, then opens the outlet tools.
+- Tap something to select it before you can drag it. Dragging anything else moves the
+  view.
+- Outlets hold on to a wall by their edge, so they stay against it at every zoom. On a
+  wall inside a room they keep the side you put them on.
+- New outlet, switch, light and other symbols, with the breaker number underneath.
+- Editing an outlet on a phone or tablet no longer opens the keyboard by itself.
+- Room names in the whole-house view stay clear of walls, doors and counters, and run
+  along narrow rooms.
+- AI access: devices on a wall inside a room have a `faces` side.
+
+Reload open Panelbook tabs after updating. An older tab would drop the side an outlet
+faces.
+
+Hosted beta image: `ghcr.io/chasemsutton/panelbook:beta`. Redeploy to update.
+
+---
+
 # Panelbook 0.6.0-beta.7
 
 - Add **windows** to room plans.

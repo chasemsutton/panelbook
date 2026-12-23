@@ -235,20 +235,28 @@
       <header><button class="icon-btn" data-close aria-label="Back to rooms"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 5-7 7 7 7"/></svg></button>
         <input id="planName" maxlength="80" aria-label="Room name" autocomplete="off">
         <button class="icon-btn" id="planUndo" aria-label="Undo"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5 3 11l6 6M3 11h11q7 0 7 8"/></svg></button>
-        <button class="button" id="planEdit">Edit plan</button></header>
+        <button class="button" id="planEdit">Edit room</button></header>
       <div class="plan-stage"><svg id="planCanvas" role="img" aria-label="Plan of the room and its outlets"></svg>
         <div id="planEmpty" class="plan-empty"><p>This room has no plan yet.</p><button class="button primary" id="planDraw">Draw this room</button></div>
         <button class="button" id="planFit" hidden>Reset view</button>
         <p id="planMessage" class="plan-message" role="status" aria-live="polite"></p></div>
       <div id="planTools" class="plan-tools" role="toolbar" aria-label="Plan tools">
         <button data-tool="move"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 3 14 8-6 2-3 6z"/></svg>Select</button>
-        <button data-tool="wall"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20V5h16" stroke-width="3.4"/></svg>Wall</button>
-        <button data-tool="door"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 20V5M5 20h15A15 15 0 0 0 5 5"/></svg>Door</button>
-        <button data-tool="window"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 8h20v8H2zM2 12h20"/></svg>Window</button>
-        <button data-tool="counter"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h18v10H3zM14 7v10"/></svg>Counter</button>
-        <button data-tool="outlet"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 2h14v20H5zM9 8v3m6-3v3m-5 5q2-3 4 0"/></svg>Outlet</button>
+        <button data-tool="wall" data-for="room"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20V5h16" stroke-width="3.4"/></svg>Wall</button>
+        <button data-tool="door" data-for="room"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 20V5M5 20h15A15 15 0 0 0 5 5"/></svg>Door</button>
+        <button data-tool="window" data-for="room"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 8h20v8H2zM2 12h20"/></svg>Window</button>
+        <button data-tool="counter" data-for="room"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h18v10H3zM14 7v10"/></svg>Counter</button>
+        <button data-tool="outlet" data-for="outlets" data-arm="new:outlet"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7.5 3.5h9a10 10 0 0 1 0 17h-9a10 10 0 0 1 0-17zM8.7 8v4M15.3 8v4M10.4 17v-.6a1.6 1.6 0 0 1 3.2 0v.6z"/></svg>Outlet</button>
+        <button data-tool="outlet" data-for="outlets" data-arm="new:switch"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 2.5h8a2 2 0 0 1 2 2v15a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2v-15a2 2 0 0 1 2-2zM10 7h4v10h-4zM10 12h4M12 8.7v1.6"/></svg>Switch</button>
+        <button data-tool="outlet" data-for="outlets" data-arm="new:light"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18h6M10.2 21.5h3.6M9 18c0-2.2-.7-3-1.7-4.2a6.6 6.6 0 1 1 9.4 0C15.7 15 15 15.8 15 18"/></svg>Light</button>
+        <button data-tool="outlet" data-for="outlets" data-arm="new:other"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 2.5v5M15 2.5v5M6 7.5h12V11a6 6 0 0 1-12 0zM12 17v4.5"/></svg>Other</button>
       </div>
       <div id="planPanel"></div>
+    </dialog>
+    <dialog class="app-dialog" id="placeDialog" tabindex="-1" autofocus aria-labelledby="placeTitle">
+      <h2 id="placeTitle">This takes you to edit mode</h2>
+      <p>You add outlets, switches and lights by tapping the plan. Walls and doors stay put while you do.</p>
+      <div class="dialog-actions"><button class="button" data-close>Cancel</button><button id="placeGo" class="button primary">Continue</button></div>
     </dialog>
     <dialog id="picker" class="app-dialog" aria-labelledby="pickerTitle">
       <header>
@@ -269,7 +277,7 @@
       <ul id="linkChanges"></ul>
       <div class="dialog-actions"><button class="button" data-close autofocus>Go back</button><button id="confirmMoveLinks" class="button primary">Move outlets</button></div>
     </dialog>
-    <dialog class="app-dialog" id="pointEditor" aria-labelledby="pointTitle">
+    <dialog class="app-dialog" id="pointEditor" tabindex="-1" autofocus aria-labelledby="pointTitle">
       <form id="pointForm">
         <div class="modal-heading"><h2 id="pointTitle">Add outlets</h2><button type="button" class="icon-btn" data-close aria-label="Cancel">×</button></div>
         <label class="dialog-field">Room<input id="editRoom" list="roomNames" maxlength="80" placeholder="e.g. Kitchen"></label>

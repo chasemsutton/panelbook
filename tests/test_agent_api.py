@@ -211,6 +211,26 @@ class DocumentTests(unittest.TestCase):
         self.assertEqual((by_id["panels"][0]["points"][2]["name"], by_id["panels"][0]["points"][2]["spot"]), ("Window", {"x": 0, "y": 100}))
         self.assertIn("own top-left corner", refusal(home, {"devices": [{"room": "Den", "name": "Lamp", "x": 500, "y": 20}]}).problems[0]["message"])
 
+    def test_devices_on_a_wall_inside_a_room_have_a_side(self):
+        room = {"name": "Bedroom", "floor": "1", "x": 0, "y": 0, "width": 200, "depth": 120, "extra_walls": [[60, 0, 60, 120]]}
+        both = [{"room": "Bedroom", "kind": "outlet", "wall": 5, "at": 40, "faces": way} for way in ("west", "east")]
+        home, result = apply(empty_home(), {"rooms": [room], "devices": both + [{"room": "Bedroom", "kind": "outlet", "wall": "east", "at": 40}]})
+        self.assertEqual(result["warnings"], [])
+        self.assertEqual([p["spot"] for p in home["panels"][0]["points"]], [{"x": 60, "y": 40, "face": "west"}, {"x": 60, "y": 40, "face": "east"}, {"x": 200, "y": 40}])
+        seen = Book(home).describe()
+        self.assertEqual([d.get("faces") for d in seen["devices"]], ["west", "east", None])
+        # Either one alone is recognised by its side, and the whole home can be sent back.
+        self.assertEqual(apply(home, {"devices": both[1:]})[0], home)
+        self.assertEqual(apply(home, seen)[0], home)
+        # Without a side it picks one and says so. Moving the wall keeps the sides.
+        guessed, result = apply(home, {"devices": [{"room": "Bedroom", "kind": "switch", "wall": 5, "at": 90}]})
+        self.assertIn("either side", result["warnings"][0]["message"])
+        self.assertEqual(guessed["panels"][0]["points"][-1]["spot"]["face"], "east")
+        wider, _ = apply(home, {"rooms": [{"name": "Bedroom", "width": 240}]})
+        self.assertEqual([p["spot"].get("face") for p in wider["panels"][0]["points"]], ["west", "east", None])
+        self.assertIn("west", refusal(home, {"devices": [{**both[0], "faces": "north"}]}).problems[0]["message"])
+        self.assertIn("north, east", refusal(home, {"devices": [{**both[0], "faces": "up"}]}).problems[0]["message"])
+
     def test_privileges(self):
         home, _ = apply(empty_home(), EXAMPLE)
         self.assertEqual(refusal(home, {"rooms": [{"name": "Attic", "width": 200, "depth": 200}]}, ("panels", "change")).status, 403)

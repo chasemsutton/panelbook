@@ -553,6 +553,8 @@ meter::-webkit-meter-optimum-value { background:#9275ef }
 .selected .num { background:var(--focus); color:white }
 .glyph { width:32px; height:32px; border-radius:10px }
 .glyph.light { background:#fff2d3; color:#9a6007 }
+.glyph.switch { background:#e3f0ff; color:#2f5fae }
+.glyph.other { background:#def5f1; color:#17756a }
 .glyph.kitchen { background:#ffebe2; color:#b04d21 }
 .glyph.laundry,.glyph.bed { background:#e3f0ff; color:#306eac }
 .glyph.garage { background:#def5ed; color:#18765f }
@@ -1014,7 +1016,8 @@ dialog:focus { outline:none }
 .plan-row.picked,.plan-row.mate { background:var(--tint) }
 .plan-row.mate { background:#f8f6ff }
 .plan-row .plan-fields { padding:2px 8px 11px 65px }
-#planPanel>.button { margin-top:10px }
+.plan-more { margin-top:10px }
+#planPanel .plan-tray+*,#planPanel p+h3 { margin-top:12px }
 .plan-fields { display:flex; flex-wrap:wrap; align-items:end; gap:9px; margin:4px 0 }
 .plan-fields p { flex-basis:100% }
 .plan-fields+p { margin-top:9px }
@@ -1029,7 +1032,6 @@ dialog:focus { outline:none }
 .plan-tray { display:flex; flex-wrap:wrap; gap:7px; margin-top:9px }
 .plan-tray+p { margin-top:10px }
 .plan-tray button { display:flex; align-items:center; gap:8px; min-height:42px; border:1px solid var(--line); border-radius:10px; padding:4px 12px 4px 5px; font-weight:600; font-size:13px; text-align:left }
-.plan-tray .kind { padding-inline:12px; color:var(--focus) }
 .plan-added button { display:inline; padding:6px 0 }
 .plan-tray [aria-pressed=true] { background:var(--tint); border-color:var(--focus) }
 .plan-tray .breaker-tag { min-width:32px; min-height:30px; font-size:13px }
@@ -1046,21 +1048,24 @@ dialog:focus { outline:none }
 .plan-counter.picked { fill:#e2d9ff; stroke:var(--focus) }
 .plan-dot { fill:var(--focus); stroke:none }
 .plan-dot.loose { fill:#cf8a1f }
-.plan-spot rect { fill:#1d1c20; stroke:white; stroke-width:1.5 }
-.plan-spot text { fill:white; stroke:none; font:700 13px/1 "Segoe UI",system-ui,sans-serif; text-anchor:middle; dominant-baseline:central }
-.plan-spot.light rect { fill:#ffdf87; stroke:#7a5400 }
-.plan-spot.light text:not(.plan-name) { fill:#3d2a00 }
-.plan-spot.switch rect { fill:#d6e6ff; stroke:#2f5fae }
-.plan-spot.switch text:not(.plan-name) { fill:#17366d }
-.plan-spot.other rect { fill:#5d566f }
-.plan-spot.loose rect { fill:white; stroke:#b97514; stroke-dasharray:3 2 }
-.plan-spot.loose text:not(.plan-name) { fill:#8a5200 }
-.plan-spot path { fill:none; stroke:#8a5200; stroke-width:2.2; stroke-linejoin:round; stroke-linecap:round }
-.plan-spot:is(.picked,.mate) path { stroke:white }
-.plan-spot:is(.picked,.mate) rect { fill:var(--focus); stroke:white }
-.plan-spot:is(.picked,.mate) text:not(.plan-name) { fill:white }
-.plan-spot.picked rect { stroke:#2b1a70; stroke-width:2.5 }
+.plan-spot { --fill:#2b2839; --line:#2b2839; --on:white; --face:white }
+.plan-spot.switch { --fill:#2f5fae; --line:#2f5fae }
+.plan-spot.light { --fill:#ffd564; --line:#8a5f00; --on:#3d2a00 }
+.plan-spot.other { --fill:#17756a; --line:#17756a }
+.plan-spot.loose { --fill:#ffedcf; --line:#9a5c05; --on:#8a5200 }
+.plan-spot:is(.picked,.mate) { --fill:var(--focus); --line:var(--focus); --on:white; --face:#f3efff }
+.plan-spot rect { fill:var(--face); stroke:var(--line); stroke-width:1.6 }
+.plan-spot .strip { fill:var(--fill); stroke:none }
+.plan-spot .symbol { fill:none; stroke:var(--line); stroke-width:1.9; stroke-linejoin:round; stroke-linecap:round }
+.plan-spot text { fill:var(--on); stroke:none; font:700 12px/1 "Segoe UI",system-ui,sans-serif; text-anchor:middle; dominant-baseline:central }
+.plan-spot.loose rect { stroke-dasharray:3 2 }
+.plan-spot.small text { font-size:13px }
+.plan-spot.small:not(.loose) rect,.plan-spot.small:is(.picked,.mate) rect { fill:var(--fill); stroke:white; stroke-dasharray:none }
+.plan-spot.small.light:not(.loose,.picked,.mate) rect { stroke:var(--line) }
+.plan-spot.small:is(.picked,.mate) .symbol { stroke:white }
+.plan-spot.picked rect { stroke:#2b1a70; stroke-width:2.6 }
 .plan-spot.faded { opacity:.32 }
+.plan-spot.ghost { opacity:.75 }
 .plan-spot .plan-name,.plan-size { fill:var(--ink); stroke:var(--paper); stroke-width:4; stroke-linejoin:round; paint-order:stroke; font:600 12px/1 "Segoe UI",system-ui,sans-serif; text-anchor:middle; dominant-baseline:central }
 .plan-size { fill:#625c78 }
 .plan-size.picked { fill:var(--focus) }
@@ -1094,7 +1099,6 @@ circle.plan-join.off { fill:#cf8a1f }
 .house-card .room-thumb { width:min(46%,300px); flex:none; margin:0 }
 .house-card .room-thumb>svg:not(.plan) { width:30px; height:30px }
 .house-card strong,.house-card small { display:block }
-.plan-ghost { fill:#6945db55; stroke:var(--focus) }
 #looseCircuits:not(:empty) { display:flex; flex-wrap:wrap; align-items:center; gap:7px; padding:0 4px 12px; font-size:13px; color:#8a5200; font-weight:600 }
 #looseCircuits button { border:1.5px dashed #cf9a45; background:#fffaf0; border-radius:9px; padding:7px 11px; font-weight:600; font-size:13px; overflow-wrap:anywhere; text-align:left }
 .hint.table-link { padding-top:0 }

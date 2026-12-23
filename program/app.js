@@ -6,6 +6,7 @@
   // The circuit table opens from the breaker map; it has no tab of its own.
   const MOBILE_VIEWS = ["layout","points","circuits"];
   const phone = window.matchMedia("(max-width:700px)");
+  const touch = window.matchMedia("(pointer:coarse)");
   const SORT_FIELDS = {circuits:["assignment","name","voltage","amps","gauge","labelMode"],points:["circuitId","name","location","id"]};
   const GAUGES = {"14":15,"12":20,"10":30,"8":40,"6":55,"4":70,"2":95,"1/0":125};
   const VERIFICATION_LABELS = {unverified:"Unverified",confirmed:"Confirmed","needs-recheck":"Needs rechecking"};
@@ -576,10 +577,10 @@
     const points=data.points.map(p=>{
       if (!p || !Number.isSafeInteger(p.id) || p.id < 1 || p.id >= data.nextPointId || ids.has(p.id) || typeof p.name !== "string" || p.name.length > 160 || typeof p.location !== "string" || p.location.length > 500 || !(p.circuitId === null || Number.isSafeInteger(p.circuitId) && usedIds.has(p.circuitId))) throw Error("Invalid or duplicate point of consumption.");
       if(p.room!==undefined && (typeof p.room!=="string"||p.room.length>80))throw Error("Invalid room name.");
-      if(p.spot!=null && ![p.spot.x,p.spot.y].every(v=>Number.isInteger(v)&&Math.abs(v)<=PLAN_LIMIT))throw Error("Invalid outlet position.");
+      if(p.spot!=null && (![p.spot.x,p.spot.y].every(v=>Number.isInteger(v)&&Math.abs(v)<=PLAN_LIMIT)||p.spot.face!==undefined&&!Object.hasOwn(FACES,p.spot.face)))throw Error("Invalid outlet position.");
       if(p.kind!==undefined&&!Object.hasOwn(KINDS,p.kind)||p.number!==undefined&&!(Number.isInteger(p.number)&&p.number>0&&p.number<=9999))throw Error("Invalid outlet type or number.");
       ids.add(p.id);
-      return {id:p.id,circuitId:p.circuitId,name:p.name,location:p.location,...(p.kind?{kind:p.kind}:{}),...(p.number?{number:p.number}:{}),...(p.room?.trim()?{room:p.room.trim(),...(p.spot?{spot:{x:p.spot.x,y:p.spot.y}}:{})}:{}),
+      return {id:p.id,circuitId:p.circuitId,name:p.name,location:p.location,...(p.kind?{kind:p.kind}:{}),...(p.number?{number:p.number}:{}),...(p.room?.trim()?{room:p.room.trim(),...(p.spot?{spot:{x:p.spot.x,y:p.spot.y,...(p.spot.face?{face:p.spot.face}:{})}}:{})}:{}),
         verification:assertVerification(p.verification===undefined?{}:p.verification,p.circuitId!==null),protection:p.protection==null?null:assertProtection(p.protection)};
     });
     for(const record of [...circuits,...points]){
@@ -1258,9 +1259,10 @@
     renderAll(); el("circuitRows").querySelector(`[data-circuit-id="${id}"] [data-field="name"]`)?.focus();
   }
   const symbols = {
-    outlet:"M5 2h14v20H5z M9 8v3m6-3v3m-5 5q2-3 4 0",
-    switch:"M5 2h14v20H5z M10 8h4v8h-4z M10 12h4",
-    light:"M9 17h6m-5 4h4M9 14C1 5 11 0 16 5q4 4-1 9",
+    outlet:"M7.5 3.5h9a10 10 0 0 1 0 17h-9a10 10 0 0 1 0-17zM8.7 8v4M15.3 8v4M10.4 17v-.6a1.6 1.6 0 0 1 3.2 0v.6z",
+    switch:"M8 2.5h8a2 2 0 0 1 2 2v15a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2v-15a2 2 0 0 1 2-2zM10 7h4v10h-4zM10 12h4M12 8.7v1.6",
+    light:"M9 18h6M10.2 21.5h3.6M9 18c0-2.2-.7-3-1.7-4.2a6.6 6.6 0 1 1 9.4 0C15.7 15 15 15.8 15 18",
+    other:"M9 2.5v5M15 2.5v5M6 7.5h12V11a6 6 0 0 1-12 0zM12 17v4.5",
     kitchen:"M4 3v6q0 3 3 3t3-3V3M7 3v18m12 0V3q-5 2-5 10h5",
     laundry:"M4 2h16v20H4z M4 7h16 M8 4.5h.1 M16 14a4 4 0 1 1-8 0 4 4 0 1 1 8 0",
     garage:"M3 21V8l9-5 9 5v13M7 21V11h10v10M7 15h10M7 19h10",
@@ -1285,7 +1287,7 @@
   function kindOf(p) {
     return KINDS[p.kind]?p.kind:/switch|dimmer/i.test(p.name||"")?"switch":/light|lamp|sconce|chandelier/i.test(p.name||"")?"light":"outlet";
   }
-  const symbolOf = p => ({switch:"switch",light:"light",other:"bolt"})[kindOf(p)]||symbolFor(p.name||"");
+  const symbolOf = kindOf;
   // Naming an outlet is optional. One without a name goes by its room, type and number.
   function pointName(p,short=false) {
     if(p.name?.trim())return p.name;
@@ -1465,7 +1467,8 @@
     el("deletePoint").hidden=readonly||!p;
     el("pointForm").oninput=()=>el("locatePoint").hidden=true;
     el("pointEditor").showModal();
-    if(!readonly)el(room||p?"pointNames":"editRoom").focus();
+    // On a touch screen the keyboard would cover the form before anyone has read it.
+    if(!readonly&&!touch.matches)el(room||p?"pointNames":"editRoom").focus();
   }
   function savePoint(event){
     event.preventDefault();
@@ -1601,6 +1604,26 @@
     }
     return best;
   }
+  // Which way an outlet faces, kept only for a wall with the room on both sides.
+  const FACES = {north:{x:0,y:-1},east:{x:1,y:0},south:{x:0,y:1},west:{x:-1,y:0}};
+  const flipped = n => ({x:-n.x,y:-n.y});
+  const facing = n => Math.abs(n.x)>Math.abs(n.y)?n.x>0?"east":"west":n.y>0?"south":"north";
+  // Where an outlet touches its wall and the way it faces, or just its place when it isn't on one.
+  function anchorOf(room,spot) {
+    const hit=nearestWall(room,spot,1.5);
+    if(!hit)return {x:spot.x,y:spot.y};
+    const {n,both}=wallSides(room,hit.wall),face=FACES[spot.face];
+    return {x:hit.x,y:hit.y,wall:hit.wall,n:both&&face&&face.x*n.x+face.y*n.y<0?flipped(n):n};
+  }
+  // Markers stay the same size on screen, so on a wall it is their edge that stays put, not their middle.
+  const wallWidth = scale => Math.max(Math.min(5,10*scale),4*scale);
+  function markOf(e,at,scale,small=false,tag=1) {
+    const key=e.c?.assignment||"?",w=small?Math.max(26,key.length*8+10):Math.max(30,key.length*7+10),h=small?26:40,size=scale*tag;
+    const off=at.n?(Math.abs(at.n.x)*w/2+Math.abs(at.n.y)*h/2)*size+wallWidth(scale)/2:0;
+    return {x:at.x+(at.n?.x||0)*off,y:at.y+(at.n?.y||0)*off,w,h,size,off};
+  }
+  // How far outside a marker a tap is, in inches. Fingers get a little extra room around it.
+  const missedBy = (mark,p) => Math.max(0,Math.abs(p.x-mark.x)-mark.w/2*mark.size,Math.abs(p.y-mark.y)-mark.h/2*mark.size);
   // Until someone chooses, a wide door is drawn as a pair.
   const doorKind = d => d.open?"open":d.kind||(d.width>=48?"double":"single");
   const swings = d => ["single","double"].includes(doorKind(d));
@@ -1641,7 +1664,7 @@
     room.doors=room.doors.filter(d=>room.walls.some(w=>w.id===d.wall));
     for(const [p,id] of held){
       const w=room.walls.find(w=>w.id===id);
-      if(w){const {x,y}=onWall(w,p.spot);p.spot={x:Math.round(x),y:Math.round(y)};}
+      if(w){const {x,y}=onWall(w,p.spot);p.spot={...p.spot,x:Math.round(x),y:Math.round(y)};}
     }
     for(const {c,sides,carried} of counters)for(const [axis,size] of [["x","w"],["y","h"]]){
       const [low,high]=sides[axis].map(id=>room.walls.find(w=>w.id===id)?.[axis+"1"]),from=c[axis];
@@ -1702,10 +1725,22 @@
     if(hit && (!from || Math.hypot(hit.x-from.x,hit.y-from.y)>reach))return {x:Math.round(hit.x),y:Math.round(hit.y)};
     return q;
   }
-  function snapSpot(room,p,reach) {
-    const hit=nearestWall(room,p,reach);
-    const place=hit?alongWall(hit.wall,Math.min(wallLength(hit.wall),snap(hit.at,3))):{x:snap(p.x),y:snap(p.y)};
-    return {x:Math.round(place.x),y:Math.round(place.y)};
+  function snapSpot(room,p,reach,hit=nearestWall(room,p,reach)) {
+    if(!hit)return {x:snap(p.x),y:snap(p.y)};
+    const place=alongWall(hit.wall,Math.min(wallLength(hit.wall),snap(hit.at,3))),{n,both}=wallSides(room,hit.wall);
+    const behind=(p.x-hit.x)*n.x+(p.y-hit.y)*n.y<0;
+    return {x:Math.round(place.x),y:Math.round(place.y),...(both?{face:facing(behind?flipped(n):n)}:{})};
+  }
+  // A marker that looks like it touches a wall is on it: this is half its height and a little more.
+  const spotReach = scale => Math.max(6,26*scale);
+  // Move an outlet with the finger that holds it. It slides along its wall until it is clearly pulled away.
+  function dragSpot(room,mark,anchor,by,scale) {
+    const at={x:mark.x+by.x,y:mark.y+by.y};
+    if(anchor.wall){
+      const wall=room.walls.find(w=>w.id===anchor.wall.id),hit=onWall(wall,{x:anchor.x+by.x,y:anchor.y+by.y});
+      if(hit.distance<=8*scale)return snapSpot(room,{x:hit.x+anchor.n.x,y:hit.y+anchor.n.y},0,hit);
+    }
+    return snapSpot(room,at,spotReach(scale));
   }
   function snapBox(room,box,reach) {
     const {w,h}=box;
@@ -1760,10 +1795,18 @@
     return {x:x+w/2-width*scale/2,y:y+h/2-height*scale/2,w:width*scale,h:height*scale,scale};
   }
   const planLabel = (x,y,text,name,scale,turn=0) => `<text class="${name}" transform="translate(${+x.toFixed(1)} ${+y.toFixed(1)}) scale(${+scale.toFixed(4)})${turn?` rotate(${turn})`:""}">${escapeHTML(text)}</text>`;
+  const markMarkup = ({x,y,w,h,size},e,classes,small,name) => {
+    const type=kindOf(e.p),key=escapeHTML(e.c?.assignment||"?"),r=type==="light"?h/2:small?6:8,n=v=>+v.toFixed(1);
+    const strip=`M${-w/2} ${h/2-16}h${w}v${16-r}a${r} ${r} 0 0 1 ${-r} ${r}h${2*r-w}a${r} ${r} 0 0 1 ${-r} ${-r}z`;
+    const symbol=(cx,cy,k)=>`<path class="symbol" transform="translate(${n(cx-12*k)} ${n(cy-12*k)}) scale(${k})" d="${symbols[type]}"/>`;
+    return `<g class="plan-spot ${type}${e.c?.assignment?"":" loose"}${small?" small":""}${classes}" transform="translate(${n(x)} ${n(y)}) scale(${+size.toFixed(4)})">
+        <rect x="${-w/2}" y="${-h/2}" width="${w}" height="${h}" rx="${Math.min(r,w/2)}"/>${small?e.c?.assignment?`<text>${key}</text>`:symbol(0,0,.75):
+        `<path class="strip" d="${strip}"/>${symbol(0,-7.5,.8)}<text y="12.5">${key}</text>`}${name?`<text class="plan-name" y="${h/2+11}">${escapeHTML(name)}</text>`:""}</g>`;
+  };
   const planMarkup = (room,entries,options) => planLayers(room,entries,options).flat().join("");
   // Floor, counters, walls, doors, then labels and outlets, so rooms that share walls can be drawn together.
-  function planLayers(room,entries,{scale,edit=false,pick=null,thumb=false,tag=1}) {
-    const n=value=>+value.toFixed(1),at=p=>n(p.x)+" "+n(p.y),wide=Math.max(Math.min(5,10*scale),(thumb?1.6:4)*scale);
+  function planLayers(room,entries,{scale,edit="",pick=null,thumb=false,small=false,tag=1}) {
+    const n=value=>+value.toFixed(1),at=p=>n(p.x)+" "+n(p.y),wide=thumb?Math.max(Math.min(5,10*scale),1.6*scale):wallWidth(scale);
     const picked=(kind,item)=>pick?.kind===kind&&pick.id===item.id?" picked":"";
     const outline=floorOutline(room),floors=[],counters=[],walls=[],doors=[],parts=[];
     if(outline.length)floors.push(`<path class="plan-floor" d="M${outline.map(at).join("L")}Z"/>`);
@@ -1788,7 +1831,7 @@
       }
       doors.push(`<g class="plan-door${kind==="window"?" window":""}${picked("door",d)}"><path class="gap" stroke-width="${n(wide+scale)}" d="${bar(0,length,0)}"/><path stroke-width="${n(thin*scale)}" d="${lines}"/></g>`);
     }
-    if(edit){
+    if(edit==="room"){
       const all=room.walls.flatMap(wallEnds),middle={x:all.reduce((t,p)=>t+p.x,0)/all.length,y:all.reduce((t,p)=>t+p.y,0)/all.length};
       for(const w of room.walls){
         const length=wallLength(w);
@@ -1805,13 +1848,13 @@
     const lit=e=>pick?.kind==="spot"&&(pick.id===e.key?2:pick.mates?.includes(e.key)?1:0);
     for(const e of [...entries].sort((a,b)=>lit(a)-lit(b))){
       if(!e.p.spot)continue;
-      const {x,y}=e.p.spot,type=kindOf(e.p),light=type==="light",key=e.c?.assignment||"?";
-      if(thumb){parts.push(`<circle class="plan-dot${e.c?"":" loose"}" cx="${n(x)}" cy="${n(y)}" r="${n(3.6*scale)}"/>`);continue;}
-      const chosen=pick?.kind==="spot"&&pick.id===e.key,mate=pick?.mates?.includes(e.key),size=Math.max(26,key.length*8+10);
-      const faded=!edit&&pick?.kind==="spot"&&!chosen&&!mate;
-      parts.push(`<g class="plan-spot${e.c?"":" loose"}${type==="outlet"?"":" "+type}${chosen?" picked":mate?" mate":""}${faded?" faded":""}" transform="translate(${n(x)} ${n(y)}) scale(${+(scale*tag).toFixed(4)})">
-        <rect x="${-size/2}" y="-13" width="${size}" height="26" rx="${light?13:6}"/>${e.c||type==="other"?`<text>${escapeHTML(key)}</text>`:`<path transform="translate(-8.4 -8.4) scale(.7)" d="${symbols[type]}"/>`}
-        ${chosen||mate||!edit&&!pick&&scale<.4?`<text class="plan-name" y="24">${escapeHTML(pointName(e.p,true))}</text>`:""}</g>`);
+      const place=e.at||anchorOf(room,e.p.spot);
+      if(thumb){parts.push(`<circle class="plan-dot${e.c?"":" loose"}" cx="${n(place.x)}" cy="${n(place.y)}" r="${n(3.6*scale)}"/>`);continue;}
+      const chosen=pick?.kind==="spot"&&pick.id===e.key,mate=pick?.mates?.includes(e.key);
+      // While the walls are being changed, outlets are only shown for reference.
+      const faded=edit==="room"||!edit&&pick?.kind==="spot"&&!chosen&&!mate;
+      parts.push(markMarkup(markOf(e,place,scale,small,tag),e,(chosen?" picked":mate?" mate":"")+(faded?" faded":""),small,
+        chosen||mate||!edit&&!pick&&scale<.4?pointName(e.p,true):""));
     }
     const grip=p=>`<circle class="plan-grip" cx="${n(p.x)}" cy="${n(p.y)}" r="${n(8*scale)}" stroke-width="${n(2.5*scale)}"/>`;
     if(edit&&pick?.kind==="wall")parts.push(...room.walls.filter(w=>w.id===pick.id).flatMap(wallEnds).map(grip));
@@ -1914,14 +1957,15 @@
   }
   const wheelZoom = (e,scale) => scale*Math.exp(e.deltaY*(e.ctrlKey?.01:.0015));
   function openRoom(name,key="") {
-    planView={name,edit:false,tool:"move",pick:null,arm:"",history:[],drag:null,box:null,zoomed:false,touches:new Map(),pinch:null};
+    // Editing is either of the room itself or of the outlets in it, never both at once.
+    planView={name,edit:"",tool:"move",pick:null,arm:"",history:[],drag:null,box:null,zoomed:false,touches:new Map(),pinch:null};
     el("planDialog").showModal();
     if(key)pickSpot(key);
     renderPlan();
   }
   function pickSpot(key) {
     const entries=roomEntries(planView.name),e=entries.find(e=>e.key===key);
-    planView.pick=e?{kind:"spot",id:key,mates:e.c?entries.filter(o=>o!==e&&o.panel===e.panel&&o.c===e.c).map(o=>o.key):[]}:null;
+    planView.pick=e?{kind:"spot",id:key,mates:e.c&&!planView.edit?entries.filter(o=>o!==e&&o.panel===e.panel&&o.c===e.c).map(o=>o.key):[]}:null;
   }
   // When zoomed in, bring an outlet chosen from the list into view.
   function showSpot() {
@@ -1954,6 +1998,14 @@
     keepPlan(before);
     renderPlan();
     return result;
+  }
+  // Undo only reaches back over the kind of change being made, so it can't move a wall while placing outlets.
+  function editPlan(edit,tool="move") {
+    if(edit&&edit!==planView.lastEdit)Object.assign(planView,{history:[],lastEdit:edit});
+    const keep=edit==="outlets"&&planView.pick?.id;
+    Object.assign(planView,{edit,added:"",pick:null});
+    if(keep)pickSpot(keep);
+    if(tool==="outlet")setTool(tool);else{planView.tool=tool;renderPlan();}
   }
   function planItem() {
     const {pick,name}=planView,room=roomPlan(name);
@@ -1989,18 +2041,20 @@
     canvas.setAttribute("viewBox",[x,y,w,h].join(" "));
     canvas.innerHTML=`<defs><pattern id="planGrid" width="${square}" height="${square}" patternUnits="userSpaceOnUse"><path d="M${square} 0H0V${square}" fill="none" stroke-width="${scale}"/></pattern></defs>
       ${edit?`<rect class="plan-grid" x="${x}" y="${y}" width="${w}" height="${h}" fill="url(#planGrid)"/>`:""}${planMarkup(room,entries,{scale,edit,pick})}
-      ${drag?.ghost?`<circle class="plan-ghost" cx="${drag.ghost.x}" cy="${drag.ghost.y}" r="${11*scale}" stroke-width="${2*scale}"/>`:""}`;
+      ${drag?.ghost?markMarkup(markOf(armed(),anchorOf(room,drag.ghost),scale),armed()," ghost"):""}`;
     el("planFit").hidden=!planView.zoomed;
   }
+  // What the next tap puts on the plan: an outlet that has no place yet, or a new one.
+  const armed = () => roomEntries(planView.name).find(e=>e.key===planView.arm)||{p:{kind:planView.arm.slice(4)||"outlet"}};
   const feetFields = (label,field,value) => `<fieldset class="feet"><legend>${label}</legend><label><input inputmode="numeric" data-plan-feet="${field}" aria-label="${label}, feet" value="${Math.floor(value/12)}">ft</label><label><input inputmode="numeric" data-plan-inches="${field}" aria-label="${label}, inches" value="${value%12}">in</label></fieldset>`;
   function planEditor() {
-    const {tool,pick,arm,name}=planView,item=planItem(),room=roomPlan(name),remove=(text="Delete")=>`<button class="button danger-button" data-plan-act="delete">${text}</button>`;
+    const {tool,pick,arm,name,edit}=planView,item=planItem(),room=roomPlan(name),remove=(text="Delete")=>`<button class="button danger-button" data-plan-act="delete">${text}</button>`;
     if(tool==="outlet"){
       const waiting=roomEntries(name).filter(e=>!e.p.spot);
       const last=roomEntries(name).find(e=>e.key===planView.added);
-      return `${last?`<p class="plan-added">Added ${escapeHTML(pointName(last.p,true))}. <button class="detail-link" data-plan-act="added">Name it or set its breaker</button></p>`:`<p>${arm.startsWith("new")?`Tap each place there is ${{outlet:"an outlet",switch:"a switch",light:"a light",other:"something else"}[arm.slice(4)]}. Names are optional.`:"Tap where it is on the plan. It snaps to nearby walls."}</p>`}
-        <div class="plan-tray">${Object.entries(KINDS).map(([kind,label])=>`<button class="kind" data-arm="new:${kind}" aria-pressed="${arm==="new:"+kind}">+ ${kind==="other"?"Other":label}</button>`).join("")}${waiting.map(e=>
-        `<button data-arm="${e.key}" aria-pressed="${arm===e.key}">${breakerTag(e.c)}${escapeHTML(pointName(e.p,true))}</button>`).join("")}</div>`;
+      return `${last?`<p class="plan-added">Added ${escapeHTML(pointName(last.p,true))}. <button class="detail-link" data-plan-act="added">Name it or set its breaker</button></p>`:`<p>${arm.startsWith("new")?`Tap each place there is ${{outlet:"an outlet",switch:"a switch",light:"a light",other:"something else, such as a fan or smoke alarm"}[arm.slice(4)]}. Names are optional.`:"Tap where it is on the plan. It snaps to nearby walls."}</p>`}
+        ${waiting.length?`<h3>Not on the plan yet</h3><div class="plan-tray">${waiting.map(e=>
+        `<button data-arm="${e.key}" aria-pressed="${arm===e.key}">${breakerTag(e.c)}${escapeHTML(pointName(e.p,true))}</button>`).join("")}</div>`:""}`;
     }
     if(tool==="wall")return "<p>Drag to draw a wall. Ends snap to other walls and to 6 inches.</p>";
     if(tool==="door"||tool==="window")return `<p>Tap a wall to add a ${tool}, then slide it into place.</p>`;
@@ -2012,8 +2066,9 @@
         `<option value="${value}"${value===kind?" selected":""}>${label}</option>`).join("")}</select></label>`}<label class="plan-select">Width, inches<input inputmode="numeric" data-plan-field="width" value="${item.width}" autocomplete="off"></label>${kind==="single"?'<button class="button" data-plan-act="hinge">Swap hinge</button>':""}${swings(item)?'<button class="button" data-plan-act="side">Swing other way</button>':""}${remove()}</div><p>Drag it along the wall, or drag an end to change its width.</p>`;
     }
     if(pick?.kind==="counter"&&item)return `<h3>Counter</h3><div class="plan-fields">${feetFields("Width","w",item.w)}${feetFields("Depth","h",item.h)}${remove()}</div>`;
-    if(pick?.kind==="spot"&&item)return `<h3>${escapeHTML(pointName(item.p,true))}</h3><p>${escapeHTML(planCircuit(item))}</p><div class="plan-fields"><button class="button" data-plan-act="edit">Edit outlet</button>${item.p.name||item.c?remove("Take off plan"):remove()}</div>`;
-    return `<p>${room.walls.length?"Drag anything to move it, or tap it for its size and options. Pinch or scroll to zoom, and drag an empty spot to move around.":"Choose Wall, then drag to draw your first wall."}</p><div class="plan-fields"><button class="button danger-button" data-plan-act="erase">Delete this plan</button></div>`;
+    if(pick?.kind==="spot"&&item)return `<h3>${escapeHTML(pointName(item.p,true))}</h3><p>${escapeHTML(planCircuit(item))}</p><div class="plan-fields"><button class="button" data-plan-act="edit">Edit outlet</button>${item.p.name||item.c?remove("Take off plan"):remove()}</div><p>Drag it to move it.</p>`;
+    if(edit==="outlets")return `<p>${roomEntries(name).some(e=>e.p.spot)?"Tap an outlet to select it, then drag it to move it.":"Choose Outlet, Switch, Light or Other to add the first one."} Walls and doors stay put.</p>`;
+    return `<p>${room.walls.length?"Tap something to select it. Then drag it to move it, or change its size here. Pinch or scroll to zoom, and drag anywhere else to move around.":"Choose Wall, then drag to draw your first wall."}</p><div class="plan-fields"><button class="button danger-button" data-plan-act="erase">Delete this plan</button></div>`;
   }
   function planCircuit({c,panel}) {
     if(!c)return "Breaker not known yet";
@@ -2026,54 +2081,77 @@
       return `<div class="plan-row${chosen?" picked":pick?.mates?.includes(e.key)?" mate":""}"><button data-entry="${e.key}" aria-expanded="${chosen}">${breakerTag(e.c)}<span><strong>${escapeHTML(pointName(e.p,true))}</strong><small>${escapeHTML(planCircuit(e))}${plan&&!e.p.spot?" · <b>Not on plan</b>":""}</small></span></button>
         ${chosen?`<div class="plan-fields">${e.p.location?`<p>${escapeHTML(e.p.location)}</p>`:""}<button class="button" data-plan-act="edit">${readonly?"Details":"Edit outlet"}</button>${e.c?.assignment?'<button class="button" data-plan-act="breaker">Show breaker</button>':""}</div>`:""}</div>`;
     });
-    return `${rows.join("")||'<p class="empty">No outlets in this room yet.</p>'}${readonly?"":'<button class="button" data-plan-act="add">+ Add outlets</button>'}`;
+    return `${rows.join("")||'<p class="empty">No outlets in this room yet.</p>'}${readonly?"":`<div class="plan-fields plan-more"><button class="button" data-plan-act="add">+ Add outlets</button>${plan&&roomEntries(name).some(e=>e.p.spot)?'<button class="button" data-plan-act="move">Move outlets</button>':""}</div>`}`;
   }
   function renderPlan() {
     if(!planView)return;
-    const {name,edit,tool,history}=planView,plan=roomPlan(name),dialog=el("planDialog");
+    const {name,edit,tool,arm,history}=planView,plan=roomPlan(name),dialog=el("planDialog");
     const readonly=home().role==="viewer";
-    dialog.classList.toggle("editing",edit);
+    dialog.classList.toggle("editing",!!edit);
     dialog.classList.toggle("no-plan",!plan);
     el("planName").value=name;
-    el("planName").readOnly=!edit;
+    el("planName").readOnly=edit!=="room";
     el("planUndo").hidden=!edit;
     el("planUndo").disabled=!history.length;
     el("planEdit").hidden=readonly||!plan;
-    el("planEdit").textContent=edit?"Done":"Edit plan";
-    el("planEdit").classList.toggle("primary",edit);
+    el("planEdit").textContent=edit?"Done":"Edit room";
+    el("planEdit").classList.toggle("primary",!!edit);
     el("planDraw").hidden=readonly;
     el("planTools").hidden=!edit;
-    for(const button of el("planTools").querySelectorAll("[data-tool]"))button.setAttribute("aria-pressed",button.dataset.tool===tool);
+    for(const button of el("planTools").querySelectorAll("[data-tool]")){
+      button.hidden=!!button.dataset.for&&button.dataset.for!==edit;
+      button.setAttribute("aria-pressed",button.dataset.tool===tool&&(tool!=="outlet"||button.dataset.arm===arm));
+    }
     el("planPanel").innerHTML=edit?planEditor():planList();
     el("planFit").hidden=true;
     drawPlan();
   }
-  function setTool(tool) {
+  function setTool(tool,arm="") {
     planView.tool=tool;planView.pick=null;planView.added="";
-    if(tool==="outlet")planView.arm=roomEntries(planView.name).find(e=>!e.p.spot)?.key||"new:outlet";
+    if(tool==="outlet")planView.arm=arm||roomEntries(planView.name).find(e=>!e.p.spot)?.key||"new:outlet";
     renderPlan();
   }
-  function planHit(room,p) {
-    const {scale}=planView.box,{pick,edit,name}=planView,item=planItem();
-    if(edit&&item&&["wall","counter","door"].includes(pick.kind)){
+  const doorReach = (room,d,scale) => Math.max(16*scale,swings(d)?doorLeaves(room,d)[0].size/2:0);
+  function doorGap(room,d,p) {
+    const [a,b]=doorEnds(room,d);
+    return onWall({x1:a.x,y1:a.y,x2:b.x,y2:b.y},p).distance;
+  }
+  const overCounter = (c,p) => p.x>=c.x&&p.x<=c.x+c.w&&p.y>=c.y&&p.y<=c.y+c.h;
+  // Only what is already selected can be dragged, so a stray finger moves the view and nothing else.
+  function pickedAt(room,p) {
+    const {scale}=planView.box,{pick,edit}=planView,item=planItem();
+    if(!edit||!item)return null;
+    if(pick.kind!=="spot"){
       const corners={wall:()=>wallEnds(item),counter:()=>boxCorners(item),door:()=>doorEnds(room,item)}[pick.kind]();
       const corner=corners.map((c,i)=>({i,d:Math.hypot(c.x-p.x,c.y-p.y)})).sort((a,b)=>a.d-b.d)[0];
       // A door keeps its middle for sliding it along, and a small one on screen has no ends to grab.
       const reach=pick.kind!=="door"?20*scale:item.width>=44*scale?Math.min(20*scale,item.width/3):-1;
       if(corner.d<=reach)return {...pick,corner:corner.i};
     }
-    const spot=roomEntries(name).filter(e=>e.p.spot).map(e=>({e,d:Math.hypot(e.p.spot.x-p.x,e.p.spot.y-p.y)})).sort((a,b)=>a.d-b.d)[0];
-    if(spot&&spot.d<=24*scale)return {kind:"spot",id:spot.e.key};
-    if(!edit)return null;
+    const on={
+      spot:()=>item.p.spot&&missedBy(markOf(item,anchorOf(room,item.p.spot),scale),p)<=10*scale,
+      door:()=>doorGap(room,item,p)<=doorReach(room,item,scale),
+      wall:()=>onWall(item,p).distance<=14*scale,
+      counter:()=>overCounter(item,p)
+    }[pick.kind]();
+    return on?{kind:pick.kind,id:pick.id}:null;
+  }
+  // The nearest thing a tap could mean: outlets, or the parts of the room while that is being edited.
+  function planHit(room,p) {
+    const {scale}=planView.box,{edit,name}=planView;
+    if(edit!=="room"){
+      const spot=roomEntries(name).filter(e=>e.p.spot).map(e=>{
+        const mark=markOf(e,anchorOf(room,e.p.spot),scale);
+        return {e,missed:missedBy(mark,p),d:Math.hypot(mark.x-p.x,mark.y-p.y)};
+      }).filter(s=>s.missed<=8*scale).sort((a,b)=>a.missed-b.missed||a.d-b.d)[0];
+      return spot?{kind:"spot",id:spot.e.key}:null;
+    }
     // On the wall, or where the door swings.
-    const door=room.doors.map(d=>{
-      const [a,b]=doorEnds(room,d),{distance}=onWall({x1:a.x,y1:a.y,x2:b.x,y2:b.y},p);
-      return {id:d.id,distance,reach:Math.max(16*scale,swings(d)?doorLeaves(room,d)[0].size/2:0)};
-    }).filter(d=>d.distance<=d.reach).sort((a,b)=>a.distance-b.distance)[0];
+    const door=room.doors.map(d=>({id:d.id,distance:doorGap(room,d,p),reach:doorReach(room,d,scale)})).filter(d=>d.distance<=d.reach).sort((a,b)=>a.distance-b.distance)[0];
     if(door)return {kind:"door",id:door.id};
     const wall=nearestWall(room,p,14*scale);
     if(wall)return {kind:"wall",id:wall.wall.id};
-    const counter=[...room.counters].reverse().find(c=>p.x>=c.x&&p.x<=c.x+c.w&&p.y>=c.y&&p.y<=c.y+c.h);
+    const counter=[...room.counters].reverse().find(c=>overCounter(c,p));
     return counter?{kind:"counter",id:counter.id}:null;
   }
   const placeOnPlan = e => placeIn(el("planCanvas"),planView.box,{x:e.clientX,y:e.clientY});
@@ -2097,7 +2175,7 @@
       const shape={x:Math.min(from.x,to.x),y:Math.min(from.y,to.y),w:Math.abs(to.x-from.x),h:Math.abs(to.y-from.y)};
       if(shape.w<6||shape.h<6)return;
       if(item)Object.assign(item,shape);else room.counters.push({id:nextPlanId(room.counters),...shape});
-    }else if(kind==="new-spot")drag.ghost=snapSpot(room,p,reach);
+    }else if(kind==="new-spot")drag.ghost=snapSpot(room,p,spotReach(box.scale));
     else if(!item)return;
     else if(kind==="wall")reshape(room,points,()=>{
       if(corner===undefined)moveWall(room,item,dx,dy);
@@ -2120,7 +2198,7 @@
       Object.assign(item,snapBox(room,{x:x+p.x-drag.from.x,y:y+p.y-drag.from.y,w:item.w,h:item.h},reach));
       for(const o of carried)o.spot={x:o.spot.x+item.x-x,y:o.spot.y+item.y-y};
     }
-    else if(kind==="spot")item.p.spot=snapSpot(room,p,reach);
+    else if(kind==="spot")item.p.spot=dragSpot(room,drag.mark,drag.anchor,{x:p.x-drag.from.x,y:p.y-drag.from.y},box.scale);
     drawPlan(false);
   }
   function startDoor(room,p,reach,tool) {
@@ -2150,14 +2228,17 @@
     const before=planSnapshot(),drag={from:p,before,pick},pan={kind:"pan",from:p,at:{x:e.clientX,y:e.clientY}};
     if(!edit){view.drag=pan;return;}
     if(tool==="move"){
-      const hit=planHit(room,p);
+      const hit=pickedAt(room,p);
       if(!hit){view.drag=pan;return;}
-      if(hit.kind==="spot")pickSpot(hit.id);else view.pick={kind:hit.kind,id:hit.id};
-      renderPlan();
       Object.assign(drag,hit);
+      if(hit.kind==="spot"){
+        const e=planItem();
+        drag.anchor=anchorOf(room,e.p.spot);
+        drag.mark=markOf(e,drag.anchor,box.scale);
+      }
     }else if(tool==="wall")Object.assign(drag,{kind:"new-wall",start:snapCorner(room,p,reach)});
     else if(tool==="counter")Object.assign(drag,{kind:"new-counter",start:snapBox(room,{...p,w:0,h:0},reach)});
-    else if(tool==="outlet")Object.assign(drag,{kind:"new-spot",ghost:snapSpot(room,p,reach)});
+    else if(tool==="outlet")Object.assign(drag,{kind:"new-spot",ghost:snapSpot(room,p,spotReach(box.scale))});
     else if(tool==="door"||tool==="window"){
       const door=startDoor(room,p,reach*2,tool);
       if(!door){view.drag=pan;return;}
@@ -2178,12 +2259,14 @@
       zoomPlan(drag.from,at,view.box.scale);
     }else if(drag)dragPlan(placeOnPlan(e));
   }
-  // A tap that didn't land on anything the tool can use, or any tap on a finished plan.
+  // A tap selects. With the other tools it only gets here when it landed on nothing they can use.
   function tapPlan(p) {
     const {edit,tool,pick,name}=planView;
     if(edit&&(tool==="door"||tool==="window")){notify("Tap on a wall that is at least 2 feet long.");return;}
-    const hit=!edit&&planHit(roomPlan(name),p);
-    if(hit&&hit.id!==pick?.id)pickSpot(hit.id);else planView.pick=null;
+    const hit=planHit(roomPlan(name),p);
+    if(!hit||!edit&&hit.id===pick?.id)planView.pick=null;
+    else if(hit.kind==="spot")pickSpot(hit.id);
+    else planView.pick={kind:hit.kind,id:hit.id};
     renderPlan();
     if(!edit)el("planPanel").querySelector(".picked")?.scrollIntoView({block:"nearest"});
   }
@@ -2195,6 +2278,7 @@
     if(drag.kind==="pan"){planView.drag=null;if(!drag.moved)tapPlan(drag.from);return;}
     dragPlan(placeOnPlan(e));
     planView.drag=null;
+    if(planView.tool==="move"&&!drag.moved){tapPlan(drag.from);return;}
     const room=roomPlan(planView.name);
     if(drag.kind==="new-spot"){placeOutlet(drag.ghost);return;}
     if(drag.kind==="new-counter"&&!drag.moved){
@@ -2256,7 +2340,11 @@
     if(action==="delete")deletePicked();
     else if(action==="hinge")changePlan(()=>{item.flip^=1;});
     else if(action==="side")changePlan(()=>{item.flip^=2;});
-    else if(action==="add")editPoint(null,planView.name);
+    else if(action==="add"){
+      if(!roomPlan(planView.name)){editPoint(null,planView.name);return;}
+      el("placeDialog").showModal();
+      if(!touch.matches)el("placeGo").focus();
+    }else if(action==="move")editPlan("outlets");
     else if(action==="edit"||action==="added"){
       if(item.panel!==state)choosePanel(item.panel.id);
       editPoint(item.p);
@@ -2269,7 +2357,7 @@
       for(const {p} of roomEntries(planView.name))delete p.spot;
       home().rooms=home().rooms.filter(r=>r!==roomPlan(planView.name));
       pruneFloors();
-      Object.assign(planView,{edit:false,pick:null,history:[],zoomed:false});
+      Object.assign(planView,{edit:"",pick:null,history:[],zoomed:false});
       if(!roomEntries(planView.name).length)el("planDialog").close();
       renderAll();
     }
@@ -2326,7 +2414,7 @@
     home().rooms=[...(home().rooms||[]),{id:nextPlanId(home().rooms||[]),name,walls:shapeWalls(shape,w,h),doors:[],counters:[]}];
     el("roomDialog").close();
     if(!el("planDialog").open)openRoom(name);
-    planView.edit=true;planView.tool=shape==="blank"?"wall":"move";
+    planView.edit=planView.lastEdit="room";planView.tool=shape==="blank"?"wall":"move";
     renderAll();
   }
   // Whole house. Each floor keeps where its rooms sit and which walls or corners they share.
@@ -2350,12 +2438,13 @@
     return inside;
   }
   // The direction from a wall into its room.
-  function inwardOf(room,wall) {
+  const inwardOf = (room,wall) => wallSides(room,wall).n;
+  function wallSides(room,wall) {
     const length=wallLength(wall)||1,n={x:-(wall.y2-wall.y1)/length,y:(wall.x2-wall.x1)/length};
     const c=alongWall(wall,length/2),outline=floorOutline(room),box=boundsOf(cornersOf(room));
     const [front,back]=[3,-3].map(side=>insideOutline({x:c.x+n.x*side,y:c.y+n.y*side},outline));
     const keep=front!==back?front:(box.x+box.w/2-c.x)*n.x+(box.y+box.h/2-c.y)*n.y>=0;
-    return keep?n:{x:-n.x,y:-n.y};
+    return {n:keep?n:flipped(n),both:front===back};
   }
   // The coordinates two rooms have in common, on each axis of the floor.
   function joinPins(floor,join) {
@@ -2512,12 +2601,11 @@
         doors.push({id,glass,...c});
         return true;
       });
-      const entries=edit?[]:roomEntries(plan.name).filter(e=>e.p.spot).map(e=>({...e,p:{...e.p,spot:houseSpot(plan,room,fit,e.p.spot,scale)}}));
-      planLayers(room,entries,{scale,thumb,pick,tag:Math.max(.72,Math.min(1,.9/scale))}).forEach((layer,i)=>layers[i].push(...layer));
+      const entries=edit?[]:roomEntries(plan.name).filter(e=>e.p.spot).map(e=>({...e,at:houseAnchor(plan,fit,e.p.spot)}));
+      planLayers(room,entries,{scale,thumb,pick,...houseMarks(scale)}).forEach((layer,i)=>layers[i].push(...layer));
       if(edit&&pick?.kind==="room"&&pick.id===id)layers[0].push(`<path class="plan-floor picked" d="M${floorOutline(room).map(p=>n(p.x)+" "+n(p.y)).join("L")||"0 0"}Z"/>`);
-      const box=boundsOf(cornersOf(room));
-      const roomy=box.w/scale*.92/(plan.name.length*6.8);
-      if(!thumb&&roomy>.55)layers[1].push(planLabel(box.x+box.w/2,box.y+box.h/2,plan.name,"plan-room",scale*Math.min(1.1,roomy)));
+      const label=!thumb&&labelSpot(room,plan.name.length*6.8+12,scale);
+      if(label)layers[1].push(planLabel(label.x,label.y,plan.name,"plan-room",scale*label.size,label.turn));
       if(edit&&tool==="match")for(const p of cornersOf(room))extra.push(`<circle class="plan-corner" cx="${n(p.x)}" cy="${n(p.y)}" r="${n(5*scale)}" stroke-width="${n(1.5*scale)}"/>`);
     }
     if(edit){
@@ -2532,11 +2620,44 @@
     return layers.flat().join("")+extra.join("");
   }
   // Outlets on a wall sit just inside their own room, so a shared wall shows which side each is on.
-  function houseSpot(plan,room,fit,spot,scale) {
-    const p=toFloor(fit,spot),hit=nearestWall(plan,spot,1.5);
-    if(!hit)return p;
-    const n=inwardOf(room,room.walls.find(w=>w.id===hit.wall.id));
-    return {x:p.x+n.x*11*scale,y:p.y+n.y*11*scale};
+  function houseAnchor(plan,fit,spot) {
+    const {x,y,n}=anchorOf(plan,spot);
+    return {...toFloor(fit,{x,y}),...(n?{n:turned(n,fit.turn)}:{})};
+  }
+  // Up close, outlets look the way they do in their room. From further away there is only space for the breaker.
+  const houseMarks = scale => ({small:scale>.6,tag:Math.max(.72,Math.min(1,.9/scale))});
+  // The roomiest place for a room's name. In a narrow room it can run along the walls instead of across.
+  function labelSpot(room,width,scale) {
+    const w=width/2*scale,h=10*scale;
+    // It may cover a counter when there is no other place for it, but never a wall or a door.
+    for(const counters of room.counters.length?[room.counters,[]]:[[]]){
+      const across=roomiest(room,counters,w,h),along=across.size<.65?roomiest(room,counters,h,w):across;
+      const best=along.size>across.size?{...along,turn:-90}:across;
+      if(best.size>.55)return best;
+    }
+    return null;
+  }
+  // How far a box of w by h around p (both halves) can grow before it touches the line.
+  function growth(p,[a,b],w,h) {
+    const x=(a.x-p.x)/w,y=(a.y-p.y)/h,dx=(b.x-a.x)/w,dy=(b.y-a.y)/h;
+    let least=Infinity;
+    for(const t of [0,1,-x/dx,-y/dy,(y-x)/(dx-dy),(-x-y)/(dx+dy)])if(t>=0&&t<=1)least=Math.min(least,Math.max(Math.abs(x+t*dx),Math.abs(y+t*dy)));
+    return least;
+  }
+  function roomiest(room,counters,w,h) {
+    const outline=floorOutline(room),box=boundsOf(cornersOf(room)),steps=20;
+    const lines=[...room.walls.map(wallEnds),...room.doors.filter(swings).flatMap(d=>doorLeaves(room,d)).flatMap(l=>[[l.hinge,l.tip],[l.tip,l.latch]]),
+      ...counters.map(boxCorners).flatMap(all=>all.map((p,i)=>[p,all[(i+1)%4]]))];
+    let best={size:0,score:-Infinity};
+    for(let i=1;i<steps;i++)for(let j=1;j<steps;j++){
+      const p={x:box.x+box.w*i/steps,y:box.y+box.h*j/steps},off=Math.hypot(i/steps-.5,j/steps-.5);
+      if(2-off<=best.score||outline.length&&!insideOutline(p,outline)||counters.some(c=>overCounter(c,p)))continue;
+      // Past a comfortable gap, nearer the middle is better than roomier.
+      let free=2;
+      for(const line of lines){free=Math.min(free,growth(p,line,w,h));if(free-off<=best.score)break;}
+      if(free-off>best.score)best={...p,size:Math.min(1.1,free),score:free-off};
+    }
+    return best;
   }
   function openHouse() {
     houseView={floor:houseFloors()[0]?.id||0,edit:false,tool:"move",pick:null,first:null,last:0,history:[],box:null,zoomed:false,touches:new Map(),drag:null,pinch:null};
@@ -2677,10 +2798,10 @@
   function houseAt(p) {
     const {scale}=houseView.box,{rooms}=layoutFloor(currentFloor());
     let spot=null;
-    if(!houseView.edit)for(const {plan,fit,room} of rooms)for(const e of roomEntries(plan.name)){
+    if(!houseView.edit)for(const {plan,fit} of rooms)for(const e of roomEntries(plan.name)){
       if(!e.p.spot)continue;
-      const q=houseSpot(plan,room,fit,e.p.spot,scale),d=Math.hypot(q.x-p.x,q.y-p.y);
-      if(d<=20*scale&&(!spot||d<spot.d))spot={d,e};
+      const {small,tag}=houseMarks(scale),mark=markOf(e,houseAnchor(plan,fit,e.p.spot),scale,small,tag),d=missedBy(mark,p)*100+Math.hypot(mark.x-p.x,mark.y-p.y);
+      if(missedBy(mark,p)<=7*scale&&(!spot||d<spot.d))spot={d,e};
     }
     if(spot)return {spot:spot.e};
     const inside=rooms.filter(({room})=>{
@@ -2892,7 +3013,8 @@
       }else openRoom(card.dataset.room);
     };
     const dialog=el("planDialog"),canvas=el("planCanvas");
-    el("planEdit").onclick=()=>{Object.assign(planView,{edit:!planView.edit,tool:"move",pick:null});renderPlan();};
+    el("planEdit").onclick=()=>editPlan(planView.edit?"":"room");
+    el("placeGo").onclick=()=>{el("placeDialog").close();editPlan("outlets","outlet");};
     el("planUndo").onclick=()=>{
       const last=planView.history.pop();
       if(!last)return;
@@ -2905,7 +3027,7 @@
     };
     el("planName").onchange=e=>renameRoom(e.target.value);
     el("planName").onkeydown=e=>{if(e.key==="Enter"){e.preventDefault();e.target.blur();}};
-    el("planTools").onclick=e=>{const tool=e.target.closest("[data-tool]")?.dataset.tool;if(tool)setTool(tool);};
+    el("planTools").onclick=e=>{const button=e.target.closest("[data-tool]");if(button)setTool(button.dataset.tool,button.dataset.arm);};
     el("planPanel").onclick=e=>{
       const button=e.target.closest("button");
       if(!button)return;
