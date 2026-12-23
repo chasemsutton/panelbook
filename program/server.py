@@ -31,7 +31,7 @@ else:
     import agent_api
 
 
-VERSION = "0.6.0-beta.9"
+VERSION = "0.6.0-beta.10"
 ROOT = Path(sys.executable if getattr(sys, "frozen", False) else __file__).resolve().parent
 PROGRAM_LAYOUT = ROOT.name.lower() == "program"
 APP_ROOT = ROOT.parent if PROGRAM_LAYOUT else ROOT
@@ -176,7 +176,7 @@ def validate_spot(value):
     """An outlet's place on its room plan, in inches from that room's origin."""
     if not isinstance(value, dict) or any(type(value.get(key)) is not int or abs(value[key]) > PLAN_LIMIT for key in ("x", "y")):
         raise ApiError(400, "Invalid outlet position.")
-    # Which way it faces matters only on a wall with the room on both sides.
+    # Which way it faces: on a wall with the room on both sides, or when it is on the outside of the room.
     if value.get("face") not in (None, "north", "east", "south", "west"):
         raise ApiError(400, "Invalid outlet position.")
     return {"x": value["x"], "y": value["y"], **({"face": value["face"]} if value.get("face") else {})}
@@ -381,6 +381,11 @@ def validate_home(home):
                 if point["kind"] not in ("outlet", "switch", "light", "other"):
                     raise ApiError(400, "Invalid outlet type.")
                 extra["kind"] = point["kind"]
+            if point.get("icon") is not None:
+                if not isinstance(point["icon"], str) or point["icon"] not in agent_api.ICONS:
+                    raise ApiError(400, "Invalid outlet icon.")
+                if point.get("kind") == "other":
+                    extra["icon"] = point["icon"]
             if point.get("number") is not None:
                 if type(point["number"]) is not int or not 1 <= point["number"] <= 9999:
                     raise ApiError(400, "Invalid outlet number.")

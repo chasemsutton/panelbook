@@ -28,8 +28,8 @@ function app(runtime = {}) {
       assignCircuit, swapBreakers, undoMove, setRating, setSpaces, totals, newCircuit, commitName,
       applyBatch, groupRooms, makePoints, matchingPoints, reviewItems, finishMove,
       buildGrid, buildSlot, compareRow, halfSpace,
-      wallLines, freeSpot, boundsOf, cornersOf, insideOutline, shapeWalls, reshape, moveWall, moveCorner, setWallLength, wallLength, snapSpot, dragSpot, anchorOf, markOf, wallWidth, labelSpot, snapCorner, floorOutline,
-      assertRooms, assertFloors, setRoom, pointName, numberPoint, hasWords, pointWords, kindOf, changeCircuit, fitFloor, toFloor, addMatch, joinGap, turnRooms, linkedRooms, placeRoom, settleFloor, mergeHomes, planMarkup, tokenRights,
+      wallLines, freeSpot, crossWall, buildingsOf, frameHouse, tieFor, boxAround, boundsOf, cornersOf, insideOutline, shapeWalls, reshape, moveWall, moveCorner, setWallLength, wallLength, snapSpot, dragSpot, anchorOf, markOf, wallWidth, labelSpot, snapCorner, floorOutline,
+      assertRooms, assertFloors, setRoom, ICONS, iconOf, editLabel, pointName, numberPoint, hasWords, pointWords, kindOf, changeCircuit, fitFloor, toFloor, addMatch, joinGap, turnRooms, linkedRooms, placeRoom, settleFloor, mergeHomes, planMarkup, tokenRights,
       homeRooms:()=>workbook.homes[0].rooms,
       plans(rooms,floors=[]) { workbook.homes[0].rooms=rooms;workbook.homes[0].floors=floors; },
       testTapSelection(grid,onSelect) {
@@ -667,7 +667,7 @@ test("an outlet in a wall inside the room keeps the side it is on", () => {
   const west = a.snapSpot(room,{x:52,y:30},14), east = a.snapSpot(room,{x:68,y:30},14);
   assert.deepEqual(plain([west,east]),[{x:60,y:30,face:"west"},{x:60,y:30,face:"east"}]);
   assert.ok(a.markOf(e,a.anchorOf(room,west),1).x<60 && a.markOf(e,a.anchorOf(room,east),1).x>60);
-  assert.equal(a.snapSpot(room,{x:4,y:50},14).face,undefined,"an outside wall has only one side");
+  assert.equal(a.snapSpot(room,{x:4,y:50},14).face,undefined,"inside is the usual side of an outer wall");
   const p = {spot:{...west}};
   a.reshape(room,[p],()=>a.moveWall(room,room.walls[4],12,0));
   assert.deepEqual(plain(p.spot),{x:72,y:30,face:"west"},"it goes along when the wall moves");
@@ -682,6 +682,55 @@ test("dragging an outlet slides it along its wall until it is pulled away", () =
   assert.deepEqual(by(-54,0),{x:6,y:0},"it can go right up to the corner");
   assert.deepEqual(by(0,45),{x:60,y:60},"pulled away it stands free");
   assert.deepEqual(by(75,40),{x:144,y:57},"and lands on another wall when its edge gets there");
+});
+
+test("an outlet can be on the outside of an outer wall", () => {
+  const a = app(), room = roomOf(a,1,144,120), e = {p:{kind:"outlet"}};
+  const inside = a.snapSpot(room,{x:140,y:60},14), out = a.snapSpot(room,{x:152,y:60},14);
+  assert.deepEqual(plain([inside,out]),[{x:144,y:60},{x:144,y:60,face:"east"}]);
+  assert.equal(a.anchorOf(room,out).outside,true);
+  assert.ok(a.markOf(e,a.anchorOf(room,out),1).x>144 && a.markOf(e,a.anchorOf(room,inside),1).x<144);
+  assert.deepEqual(plain([a.crossWall(room,inside),a.crossWall(room,out)]),[out,inside].map(plain),"a button puts it on the other side");
+  // Dragging has to go clearly past the wall, and then it keeps that side while it slides.
+  const at = spot => { const anchor=a.anchorOf(room,spot);return [a.markOf(e,anchor,1),anchor]; };
+  const [mark,anchor] = at(inside), past = 144-mark.x;
+  assert.equal(a.dragSpot(room,mark,anchor,{x:past+3,y:0},1).face,undefined);
+  assert.equal(a.dragSpot(room,mark,anchor,{x:past+9,y:0},1).face,"east");
+  assert.deepEqual(plain(a.dragSpot(room,...at(out),{x:5,y:21},1)),{x:144,y:81,face:"east"});
+  const p = {spot:{...out}};
+  a.reshape(room,[p],()=>a.moveWall(room,room.walls[1],12,0));
+  assert.deepEqual(plain(p.spot),{x:156,y:60,face:"east"},"it goes along when the wall moves");
+});
+
+test("the house comes first and other buildings only count when they are near", () => {
+  const a = app(), at = (id,x,y,w,h) => { const r=roomOf(a,id,w,h);for(const wall of r.walls){wall.x1+=x;wall.x2+=x;wall.y1+=y;wall.y2+=y;}return {id,plan:{name:"Room "+id},room:r}; };
+  const house = [at(1,0,0,144,120),at(2,144,0,144,120)], barn = at(3,1400,0,600,500), rooms = [barn,...house];
+  assert.deepEqual(plain(a.buildingsOf(rooms).map(b=>[b.name,b.ids])),[["House",[1,2]],["Room 3",[3]]],"more rooms make the house, not more floor");
+  const alone = a.frameHouse(house,360,500,30);
+  assert.deepEqual(plain(a.frameHouse(rooms,360,500,30)),plain(alone),"a barn far off does not change the view");
+  assert.ok(a.frameHouse(rooms,360,500,30,true).scale>alone.scale*3);
+  // Beside a tall house there is room for a shed anyway.
+  const close = a.frameHouse([...house,at(4,40,300,60,60)],360,500,30);
+  assert.ok(close.scale===alone.scale&&close.y+close.h>360);
+});
+
+test("a separate building is measured corner to corner from the rest", () => {
+  const a = app(), rooms = [roomOf(a,1,144,120),roomOf(a,2,144,120),roomOf(a,3,96,72)];
+  rooms.forEach((r,i)=>{r.name="Room "+(i+1);r.doors=[];r.counters=[];});
+  const floor = {id:1,name:"1st floor",rooms:[{room:1,x:72,y:60,turn:0},{room:2,x:216,y:60,turn:0},{room:3,x:700,y:-200,turn:0}],joins:[{id:1,kind:"wall",a:1,aw:2,ae:0,b:2,bw:4,be:0}]};
+  a.plans(rooms,[floor]);
+  const at = () => { const fits=a.fitFloor(floor);return floor.rooms.map(r=>({id:r.room,plan:rooms[r.room-1],room:a.placeRoom(rooms[r.room-1],fits.get(r.room))})); };
+  const tie = a.tieFor(floor,at(),3);
+  const whole = p => ({x:Math.round(p.x)+0,y:Math.round(p.y)+0});
+  assert.deepEqual(plain([whole(tie.from),whole(tie.to),tie.by,tie.sign]),[{x:288,y:0},{x:652,y:-164},{x:364,y:-164},{x:1,y:-1}],"from the nearest corner of the house to the nearest one of the shed");
+  assert.equal(a.tieFor(floor,at(),1),null,"the house itself is not measured from the shed");
+  floor.rooms[2].x += 480-tie.by.x;
+  assert.deepEqual([a.tieFor(floor,at(),3).by.x,a.tieFor(floor,at(),3).by.y],[480,-164]);
+  floor.rooms.push({room:4,x:1000,y:-200,turn:0});
+  rooms.push({...roomOf(a,4,96,72),name:"Room 4",doors:[],counters:[]});
+  a.plans(rooms,[floor]);
+  floor.joins.push({id:2,kind:"wall",a:3,aw:2,ae:0,b:4,bw:4,be:0});
+  assert.deepEqual([...a.tieFor(floor,at(),4).ids].sort(),[3,4],"rooms joined to it go along");
 });
 
 test("a new outlet lands near the middle, clear of walls and of the ones already there", () => {
@@ -704,6 +753,8 @@ test("a new outlet lands near the middle, clear of walls and of the ones already
   }
   const near = a.freeSpot(rooms[0],[],{p:{kind:"outlet"}},{x:0,y:0,w:60,h:60,scale:.2});
   assert.ok(Math.hypot(near.x-30,near.y-30)<4,"zoomed in, it lands in the middle of the part that is on screen");
+  const sliver = {x:-54,y:20,w:60,h:60,scale:.2}, moved = a.freeSpot(rooms[0],[],{p:{kind:"outlet"}},sliver), mark = a.markOf({p:{}},a.anchorOf(rooms[0],moved),.2);
+  assert.ok(mark.x+mark.w*.1<=6||moved.x>40,"with only a sliver of floor on screen, it is never half out of view");
   const ell = rooms[1], floor = a.floorOutline(ell), empty = [[2,2],[238,2],[238,198],[2,198]].find(([x,y])=>!a.insideOutline({x,y},floor));
   assert.ok(empty,"an L-shaped room has a corner without floor");
   const away = a.freeSpot(ell,[],{p:{kind:"outlet"}},{x:empty[0]-15,y:empty[1]-15,w:30,h:30,scale:.1});
@@ -878,6 +929,33 @@ test("outlets without a name go by room, type and number and can be searched for
   assert.equal(clean.points.find(o=>o.id===sw.id).kind,"switch");
   assert.equal(clean.points.find(o=>o.id===sw.id).number,1);
   assert.throws(()=>a.assertPanel({...plain(p),points:[{...plain(sw),kind:"oven"}]}),/type/);
+});
+
+test("devices wired in for good can have an icon and go by it until they are named", () => {
+  const a = app(), p = panel();
+  a.configure(p);
+  const add = extra => {const point = {id:p.nextPointId++,circuitId:null,name:"",location:"",kind:"other",...extra};p.points.push(point);a.numberPoint(point);return point;};
+  const plain1 = add({room:"Kitchen"}), dish = add({room:"Kitchen",icon:"dishwasher"}), ev = add({room:"Garage",icon:"ev-charger"}), fans = [1,2].map(()=>add({room:"Kitchen",icon:"fan"}));
+  assert.deepEqual([plain1,dish,ev,...fans].map(o=>a.pointName(o)),["Kitchen device 1","Kitchen dishwasher","Garage EV charger","Kitchen fan","Kitchen fan 2"]);
+  assert.deepEqual([plain1,dish,ev].map(o=>a.editLabel(o)),["Edit device","Edit dishwasher","Edit EV charger"]);
+  assert.equal(a.pointName(fans[1],true),"Fan 2");
+  assert.equal(a.pointName({...dish,name:"Bosch"}),"Bosch");
+  assert.ok(a.hasWords(a.pointWords({...dish,name:"Bosch"}),"kitchen dishwasher"),"found by what it is, too");
+  assert.equal(a.iconOf({kind:"outlet",icon:"fan"}),"","only devices have an icon");
+  const clean = a.assertPanel(plain(p)).points;
+  assert.equal(clean.find(o=>o.id===dish.id).icon,"dishwasher");
+  assert.ok(!Object.hasOwn(a.assertPanel({...plain(p),points:[{...plain(dish),kind:"outlet"}]}).points[0],"icon"));
+  for (const icon of ["toaster","constructor",""]) assert.throws(()=>a.assertPanel({...plain(p),points:[{...plain(dish),icon}]}),/type/);
+  assert.equal(a.makePoints([""],"Hall","",null,0,"other","smoke-alarm")[0].icon,"smoke-alarm");
+  assert.ok(!Object.hasOwn(a.makePoints([""],"Hall","",null,0,"light","smoke-alarm")[0],"icon"));
+  // Each has a picture of its own, and the API offers the same ones.
+  const room = roomOf(a,1,144,120), drawn = icon => a.planMarkup(room,[{key:"1",p:{...dish,icon,spot:{x:40,y:40}}}],{scale:1}).match(/class="symbol[^>]* d="([^"]+)"/)[1];
+  assert.equal(new Set([...Object.keys(a.ICONS),undefined].map(drawn)).size,20);
+  // Names on the plan never cover another device.
+  const named = spots => (a.planMarkup(room,spots.map(([x,y],i)=>({key:String(i),p:{...dish,id:i,spot:{x,y}}})),{scale:.2}).match(/class="plan-name"/g)||[]).length;
+  assert.deepEqual([named([[40,40]]),named([[40,40],[80,40]]),named([[40,40],[46,40]]),named([[40,40],[40,46]])],[1,2,1,1]);
+  const api = fs.readFileSync(path.join(__dirname,"../program/agent_api.py"),"utf8").match(/^ICONS = (\{[^}]*\})/m)[1];
+  assert.deepEqual(JSON.parse(api),plain(a.ICONS));
 });
 
 test("counters stay against the wall they were drawn on, with the outlets on them", () => {

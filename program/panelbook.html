@@ -208,6 +208,7 @@
         <button class="button" id="houseEdit">Arrange</button></header>
       <div class="plan-stage"><svg id="houseCanvas" role="img" aria-label="Plan of this floor"></svg>
         <div class="plan-empty"><p id="houseEmptyText"></p><button class="button primary" id="houseStart">Put rooms together</button></div>
+        <div id="houseAway" class="plan-away"></div>
         <button class="button" id="houseFit">Reset view</button>
         <p id="houseMessage" class="plan-message" role="status" aria-live="polite"></p></div>
       <div id="houseTools" class="plan-tools" role="toolbar" aria-label="Arrange tools">
@@ -219,7 +220,7 @@
     <dialog id="roomDialog" class="app-dialog" tabindex="-1" autofocus aria-labelledby="roomFormTitle">
       <form id="roomForm">
         <div class="modal-heading"><h2 id="roomFormTitle">Add a room</h2><button type="button" class="icon-btn" data-close aria-label="Cancel">×</button></div>
-        <label class="dialog-field" id="roomNameField">Room name<input id="roomName" list="roomNames" maxlength="80" placeholder="e.g. Kitchen" autocomplete="off"></label>
+        <label class="dialog-field" id="roomNameField">Room name<input id="roomName" list="roomNames" maxlength="80" placeholder="e.g. Kitchen or Shed" autocomplete="off"></label>
         <fieldset class="room-shapes"><legend>Start with</legend>
           <label><input type="radio" name="roomShape" value="box" checked><svg viewBox="0 0 40 30" aria-hidden="true"><path d="M4 4h32v22H4z"/></svg>Rectangle</label>
           <label><input type="radio" name="roomShape" value="ell"><svg viewBox="0 0 40 30" aria-hidden="true"><path d="M4 4h17v10h15v12H4z"/></svg>L-shape</label>
@@ -258,17 +259,23 @@
       <p>Add outlets, switches and lights, then drag them into place. Walls and doors stay put while you do.</p>
       <div class="dialog-actions"><button class="button" data-close>Cancel</button><button id="placeGo" class="button primary">Continue</button></div>
     </dialog>
-    <dialog id="picker" class="app-dialog" aria-labelledby="pickerTitle">
+    <dialog id="picker" class="app-dialog" tabindex="-1" autofocus aria-labelledby="pickerTitle">
       <header>
-        <div class="modal-heading"><div><div class="eyebrow" id="pickerContext"></div><h2 id="pickerTitle">Assign outlets</h2></div><button class="icon-btn" data-close aria-label="Cancel">×</button></div>
+        <div class="modal-heading"><div><div class="eyebrow" id="pickerContext"></div><h2 id="pickerTitle">Assign outlets</h2></div><div id="pickView" class="segments" role="group" aria-label="Show as"><button data-view="map">Map</button><button data-view="list">List</button></div><button class="icon-btn" data-close aria-label="Cancel">×</button></div>
         <label class="dialog-field" id="newCircuitField">New circuit name<input id="pickerName" maxlength="100" placeholder="e.g. Kitchen lighting"></label>
         <label class="dialog-field" id="roomField">Move selected outlets to<input list="roomNames" maxlength="80" id="targetRoom" placeholder="Type a room or choose an existing one"></label>
-        <div class="filters"><input type="search" id="pickSearch" placeholder="Search rooms, outlets or circuits" aria-label="Search outlets" autofocus>
-          <select id="pickFilter" aria-label="Show outlets"><option value="all">All outlets</option><option value="free">Unassigned</option><option value="selected">Selected</option><option value="missing">No room</option></select>
+        <div class="filters" id="pickFilters"><input type="search" id="pickSearch" placeholder="Search rooms, outlets or circuits" aria-label="Search outlets">
+          <select id="pickFilter" aria-label="Show outlets"><option value="all">All outlets</option><option value="free">Unassigned</option><option value="selected">Selected</option><option value="missing">No room</option><option value="unplaced">Not on the map</option></select>
           <button class="button" id="pickAdd">+ Add outlets</button>
         </div>
       </header>
       <div id="pickGroups"></div>
+      <div id="pickMap" hidden>
+        <div id="pickTabs"></div>
+        <div id="pickCards" class="room-grid"></div>
+        <div id="pickStage" class="plan-stage"><svg id="pickCanvas" role="img" aria-label="Plan to choose outlets on. The list has the same outlets as buttons."></svg><div id="pickAway" class="plan-away"></div><button class="button" id="pickFit">Reset view</button></div>
+        <div class="pick-line"><p id="pickNote" role="status" aria-live="polite"></p><button id="pickOff" class="detail-link"></button></div>
+      </div>
       <footer><div role="status"><strong id="pickCount"></strong><small id="pickSummary"></small></div><button class="button" data-close>Cancel</button><button class="button primary" id="applyPick">Apply</button></footer>
     </dialog>
     <dialog class="app-dialog" id="confirmLinks" aria-labelledby="confirmLinksTitle">
@@ -282,6 +289,7 @@
         <div class="modal-heading"><h2 id="pointTitle">Add outlets</h2><button type="button" class="icon-btn" data-close aria-label="Cancel">×</button></div>
         <div class="point-pair"><label class="dialog-field">Room<input id="editRoom" list="roomNames" maxlength="80" placeholder="e.g. Kitchen"></label>
         <label class="dialog-field">Type<select id="editKind"><option value="">From its name</option><option value="outlet">Outlet</option><option value="switch">Switch</option><option value="light">Light</option><option value="other">Something else</option></select></label></div>
+        <div class="dialog-field" id="editIcon" role="group" aria-label="Icon" hidden><span>Icon</span><button type="button" id="iconNow"></button><div id="iconGrid"></div></div>
         <label class="dialog-field"><span id="nameLabel">Outlet or switch names · one per line</span><textarea rows="4" id="pointNames" placeholder="Counter left&#10;Counter right&#10;Overhead switch"></textarea></label>
         <label class="dialog-field">Location notes<textarea id="pointNotes" rows="2" maxlength="500" placeholder="e.g. Left of sink"></textarea></label>
         <label class="dialog-field" id="editLink">Circuit<select id="editCircuit"></select></label>

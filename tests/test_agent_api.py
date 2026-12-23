@@ -211,6 +211,31 @@ class DocumentTests(unittest.TestCase):
         self.assertEqual((by_id["panels"][0]["points"][2]["name"], by_id["panels"][0]["points"][2]["spot"]), ("Window", {"x": 0, "y": 100}))
         self.assertIn("own top-left corner", refusal(home, {"devices": [{"room": "Den", "name": "Lamp", "x": 500, "y": 20}]}).problems[0]["message"])
 
+    def test_appliances_go_by_their_icon(self):
+        spec = {"room": "Kitchen", "icon": "dishwasher", "wall": "north", "at": 30, "panel": "Main panel", "breaker": "1"}
+        home = apply(empty_home(), EXAMPLE)[0]
+        first = apply(home, {"devices": [spec, {"room": "Kitchen", "kind": "other", "wall": "north", "at": 60}]})[0]
+        self.assertEqual(apply(first, {"devices": [spec]})[0], first)
+        book = Book(first)
+        found = {d["label"]: d for d in book.describe()["devices"] if d["kind"] == "other" and not d["name"]}
+        self.assertEqual({key: d.get("icon") for key, d in found.items()}, {"Kitchen dishwasher": "dishwasher", "Kitchen device 1": None})
+        # What GET returns goes straight back, a second one gets a number, and another icon counts from the start.
+        self.assertEqual(apply(first, json.loads(json.dumps(book.describe())), ADD_ONLY)[0], first)
+        second = apply(first, {"devices": [{**spec, "at": 100}, {"id": found["Kitchen device 1"]["id"], "icon": "fan"}]})[0]
+        labels = {agent_api.label_of(p) for _, p in Book(second).points_in("Kitchen") if p.get("kind") == "other"}
+        self.assertEqual(labels, {"Kitchen dishwasher", "Kitchen dishwasher 2", "Kitchen fan"})
+        dish = found["Kitchen dishwasher"]["id"]
+        for change, label, icon in (({"icon": None}, "Kitchen device 1", None), ({"kind": "light"}, "Kitchen light 1", None), ({"icon": "ev-charger"}, "Kitchen EV charger", "ev-charger"),
+                                    ({"notes": "Under the counter"}, "Kitchen dishwasher", "dishwasher")):
+            changed = Book(apply(second, {"devices": [{"id": dish, **change}]})[0])
+            point = Update(changed.home, ALL).device_by_id(dish, "")[1]
+            self.assertEqual((agent_api.label_of(point), point.get("icon")), (label, icon))
+        for spec, field in (({"icon": "toaster"}, "icon"), ({"icon": 5}, "icon"), ({"icon": "fan", "kind": "light"}, "icon")):
+            self.assertIn(field, json.dumps(refusal(home, {"devices": [{"room": "Kitchen", "wall": "north", "at": 30, **spec}]}).problems))
+        point = {**first["panels"][0]["points"][-1], "icon": "toaster"}
+        with self.assertRaises(Exception):
+            validate_home({**first, "panels": [{**first["panels"][0], "points": [point]}, *first["panels"][1:]]})
+
     def test_devices_on_a_wall_inside_a_room_have_a_side(self):
         room = {"name": "Bedroom", "floor": "1", "x": 0, "y": 0, "width": 200, "depth": 120, "extra_walls": [[60, 0, 60, 120]]}
         both = [{"room": "Bedroom", "kind": "outlet", "wall": 5, "at": 40, "faces": way} for way in ("west", "east")]
@@ -230,6 +255,33 @@ class DocumentTests(unittest.TestCase):
         self.assertEqual([p["spot"].get("face") for p in wider["panels"][0]["points"]], ["west", "east", None])
         self.assertIn("west", refusal(home, {"devices": [{**both[0], "faces": "north"}]}).problems[0]["message"])
         self.assertIn("north, east", refusal(home, {"devices": [{**both[0], "faces": "up"}]}).problems[0]["message"])
+
+    def test_devices_can_be_on_the_outside_of_a_wall(self):
+        def device(**fields):
+            return {"room": "Garage", "kind": "outlet", "wall": "south", **fields}
+        room = {"name": "Garage", "floor": "1", "x": 0, "y": 0, "width": 200, "depth": 120}
+        home, result = apply(empty_home(), {"rooms": [room], "devices": [device(at=40), device(at=40, faces="south"), device(at=90, faces="north")]})
+        self.assertEqual([p["spot"] for p in home["panels"][0]["points"]], [{"x": 40, "y": 120}, {"x": 40, "y": 120, "face": "south"}, {"x": 90, "y": 120}])
+        self.assertEqual([w["at"] for w in result["warnings"]], ["devices[1]"])
+        self.assertIn("outside of Garage", result["warnings"][0]["message"])
+        seen = Book(home).describe()
+        self.assertEqual([d.get("faces") for d in seen["devices"]], [None, "south", None])
+        again, result = apply(home, seen)
+        self.assertEqual((again, result["warnings"]), (home, []))
+        # Back to back they are told apart by side, and one keeps its side when it moves along the wall.
+        named, _ = apply(home, {"devices": [device(at=40, faces="south", name="Porch")]})
+        self.assertEqual([p["name"] for p in named["panels"][0]["points"]], ["", "Porch", ""])
+        moved, _ = apply(home, {"devices": [{"id": seen["devices"][1]["id"], "wall": "south", "at": 60}]})
+        self.assertEqual(moved["panels"][0]["points"][1]["spot"], {"x": 60, "y": 120, "face": "south"})
+        inside, _ = apply(home, {"devices": [{"id": seen["devices"][1]["id"], "wall": "south", "at": 60, "faces": "north"}]})
+        self.assertEqual(inside["panels"][0]["points"][1]["spot"], {"x": 60, "y": 120})
+
+    def test_a_shed_keeps_its_distance_from_the_house(self):
+        house = {"name": "Kitchen", "floor": "1", "x": 0, "y": 0, "width": 200, "depth": 120}
+        home, result = apply(empty_home(), {"rooms": [house, {"name": "Shed", "floor": "1", "x": 900, "y": 300, "width": 120, "depth": 96}]})
+        self.assertEqual((result["warnings"], result["review"]["problems"], home["floors"][0]["joins"]), ([], [], []))
+        shed = next(r for r in Book(home).describe()["rooms"] if r["name"] == "Shed")
+        self.assertEqual((shed["x"], shed["y"]), (900, 300))
 
     def test_privileges(self):
         home, _ = apply(empty_home(), EXAMPLE)

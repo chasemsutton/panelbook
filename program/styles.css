@@ -804,6 +804,17 @@ dialog:focus { outline:none }
 #pickerTitle { font-size:25px }
 #pickerContext { overflow-wrap:anywhere; letter-spacing:.07em; font-size:12px }
 #pickGroups { overflow:auto; padding:0 26px 20px; background:var(--paper); overscroll-behavior:contain }
+#picker .modal-heading>div:first-child { margin-right:auto; min-width:0 }
+#pickView { flex:none; margin-right:10px }
+#pickMap { display:flex; flex-direction:column; min-height:0; background:var(--paper) }
+#pickStage { flex:1 }
+#pickCards { flex:1; overflow:auto; overscroll-behavior:contain; align-content:start; padding:16px 26px }
+#pickTabs:not(:empty) { display:flex; align-items:center; gap:4px; overflow:auto; scrollbar-width:none; padding:8px 14px; background:white; border-bottom:1px solid var(--line) }
+#pickTabs strong { font-size:17px; letter-spacing:-.02em; margin-left:6px }
+.pick-line { display:flex; align-items:center; gap:12px; min-height:46px; padding:5px 26px; background:white; border-top:1px solid var(--line) }
+.pick-line p { flex:1; min-width:0; margin:0; font-size:13px; color:var(--ink) }
+.pick-line button { flex:none; margin:0; padding:8px 0 }
+.room-card small.on { color:var(--focus); font-weight:600 }
 #picker footer { border-top:1px solid var(--line) }
 #picker footer>div { margin-right:auto }
 #applyPick { min-width:106px }
@@ -972,7 +983,8 @@ dialog:focus { outline:none }
 }
 @media screen and (max-height:500px) { .inspector { position:static; max-height:none } }
 /* Rooms and their plans */
-#roomGroups { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(210px,100%),1fr)); gap:14px; margin-top:18px }
+#roomGroups,.room-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(210px,100%),1fr)); gap:14px }
+#roomGroups { margin-top:18px }
 #roomGroups .empty { grid-column:1/-1 }
 .room-card { display:flex; flex-direction:column; align-items:stretch; gap:4px; text-align:left; background:white; border:1px solid var(--line); border-radius:16px; padding:8px 8px 13px; overflow-wrap:anywhere }
 @media (hover:hover) { .room-card:not(:disabled):hover { border-color:#ac97f4 } }
@@ -1029,6 +1041,13 @@ dialog:focus { outline:none }
 .plan-head .count { margin-left:3px }
 .plan-head .button { flex:none; padding-inline:11px; white-space:nowrap }
 .point-pair { display:grid; grid-template-columns:1fr 1fr; gap:10px }
+#iconNow { display:flex; align-items:center; gap:10px; width:100%; min-height:46px; padding:6px 13px 6px 8px; border:1px solid #dcd8e6; border-radius:10px; background:white; color:var(--ink); font-size:15px; font-weight:600; text-align:left }
+#iconNow span:nth-child(2) { flex:1 }
+#iconNow b { color:var(--focus); font-size:13px }
+#iconGrid { display:grid; grid-template-columns:repeat(auto-fill,minmax(76px,1fr)); gap:6px }
+#iconGrid button { display:flex; flex-direction:column; align-items:center; gap:5px; min-height:66px; padding:9px 2px 7px; border:1px solid var(--line); border-radius:11px; background:white; color:var(--ink); font-size:11.5px; font-weight:600; line-height:1.2; text-align:center }
+#iconGrid svg { width:26px; height:26px; flex:none; fill:none; stroke:#17756a; stroke-width:1.7; stroke-linejoin:round; stroke-linecap:round }
+#iconGrid [aria-pressed=true] { border-color:#bbabfa; background:var(--tint) }
 .button.tinted { background:var(--tint); border-color:transparent; color:var(--focus); box-shadow:none }
 .plan-chosen { display:flex; align-items:center; gap:11px; margin-bottom:11px }
 .plan-chosen>div { flex:1; min-width:0 }
@@ -1088,6 +1107,7 @@ dialog:focus { outline:none }
 .plan-spot text { fill:var(--on); stroke:none; font:700 12px/1 "Segoe UI",system-ui,sans-serif; text-anchor:middle; dominant-baseline:central }
 .plan-spot.loose { --plate:white; --on:var(--type) }
 .plan-spot.loose .plate { stroke:var(--type) }
+.plan-spot .fitted { stroke-width:2.1 }
 .plan-spot.small .symbol { stroke-width:2.4 }
 .plan-spot:is(.picked,.mate) { --plate:var(--focus); --on:white }
 .plan-spot:is(.picked,.mate) .plate { stroke:white }
@@ -1110,11 +1130,25 @@ circle.plan-join.off { fill:#cf8a1f }
 .plan-first { stroke:var(--focus); fill:var(--focus); stroke-linecap:round }
 #houseFloors { flex:1; min-width:0; display:flex; gap:4px; overflow:auto; scrollbar-width:none }
 #houseFloors span { font-size:20px; font-weight:700; letter-spacing:-.03em; padding:4px 8px }
-#houseFloors button { flex:none; position:relative; padding:8px 13px; min-height:39px; border-radius:10px; font-weight:600; font-size:14px; color:var(--muted) }
-#houseFloors [aria-pressed=true] { background:var(--tint); color:var(--focus) }
+:is(#houseFloors,#pickTabs) button:not(.icon-btn) { flex:none; position:relative; padding:8px 13px; min-height:39px; border-radius:10px; font-weight:600; font-size:14px; color:var(--muted) }
+:is(#houseFloors,#pickTabs) [aria-pressed=true] { background:var(--tint); color:var(--focus) }
 #houseFloors i { position:absolute; top:5px; right:5px; width:8px; height:8px; border-radius:50%; background:var(--focus) }
-#houseFit,#planFit { position:absolute; right:12px; bottom:12px }
+#houseFit,#planFit,#pickFit { position:absolute; right:12px; bottom:12px }
 #housePanel input { min-height:39px; width:150px; font-size:16px; border:1px solid #dcd8e6; border-radius:9px; padding:5px 10px; color:var(--ink) }
+/* Arrows to buildings that are out of view. */
+.plan-away button { position:absolute; display:flex; align-items:center; gap:6px; max-width:170px; min-height:36px; padding:5px 13px 5px 9px; border:1px solid var(--line); border-radius:18px; background:white; box-shadow:0 2px 9px #1723381f; font-size:13px; font-weight:600 }
+.plan-away svg { flex:none; width:18px; height:18px }
+.plan-away svg path { stroke:var(--focus); stroke-width:2; fill:none }
+.plan-away span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+.plan-away i { position:absolute; top:-3px; right:3px; width:10px; height:10px; border-radius:50%; background:var(--focus); border:2px solid white }
+.plan-gap { stroke:var(--focus); fill:none }
+.plan-tie { fill:white; stroke:var(--focus) }
+.tie-head { display:flex; align-items:baseline; gap:10px }
+.tie-head h3 { flex:1; min-width:0 }
+.tie-head .detail-link { flex:none; padding:4px 0 6px }
+.tie-fields { gap:9px 18px; margin-bottom:12px }
+#housePanel .feet input { width:54px; padding:5px 8px }
+.feet legend button { margin-left:4px; padding:2px 8px; border-radius:7px; background:var(--tint); color:var(--focus); font-size:12px; font-weight:600 }
 .house-breaker { display:flex; align-items:center; gap:11px; margin-bottom:8px }
 .house-breaker h3,.house-breaker p { margin:0 }
 .house-breaker .button { margin-left:auto; flex:none }
@@ -1138,7 +1172,10 @@ circle.plan-join.off { fill:#cf8a1f }
 [data-remove-circuit] { margin-top:18px }
 #deletePoint { margin-right:auto }
 @media screen and (max-width:700px) {
-  #roomGroups { grid-template-columns:1fr 1fr; gap:9px; margin-top:10px }
+  #roomGroups,.room-grid { grid-template-columns:1fr 1fr; gap:9px }
+  #roomGroups { margin-top:10px }
+  #pickCards { padding:12px }
+  .pick-line { padding:5px 13px }
   .room-card { padding:6px 6px 11px; border-radius:14px }
   .room-card strong { font-size:15px }
   .room-tools .button { font-size:12px; padding:7px 9px }
@@ -1153,8 +1190,11 @@ circle.plan-join.off { fill:#cf8a1f }
   .plan-dialog>div:last-child { grid-area:3/1; border-left:0; border-top:1px solid var(--line); padding:12px 14px calc(12px + env(safe-area-inset-bottom)); height:var(--under) }
   .plan-dialog .plan-tools { align-self:start; height:68px; border-bottom:1px solid var(--line); background:white; z-index:1 }
   .plan-dialog.editing>div:last-child { margin-top:68px; height:calc(var(--under) - 68px); border-top:0 }
+  /* With nothing waiting for a place, moving outlets needs less room, so the plan gets it. */
+  .plan-dialog.compact { --under:calc(192px + env(safe-area-inset-bottom)) }
   .plan-head { top:-12px; margin-top:-12px }
   #houseDialog { --under:calc(212px + env(safe-area-inset-bottom)) }
+  #houseDialog.editing { --under:calc(250px + env(safe-area-inset-bottom)) }
 }
 @media print { body>.topbar,body>.page,.message { display:none!important } }
 

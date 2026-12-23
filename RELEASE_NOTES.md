@@ -1,3 +1,28 @@
+# Panelbook 0.6.0-beta.10
+
+- Outlets can be on the outside of an outer wall. Drag one through the wall, or select
+  it and choose **Put outside**.
+- **Other** devices can have an icon: EV charger, water heater, dishwasher, disposal,
+  range, smoke alarm and more. Add one, then choose the icon under **Edit device**.
+  Without a name, it goes by its icon.
+- **Assign outlets** opens on a map of the house, or on a card for each room if they are
+  not put together yet. **List** is still there. On phones the keyboard no longer opens
+  by itself.
+- Sheds and other separate buildings: the house view starts close to the house, with an
+  arrow at the edge that points to a building out of view.
+- In **Arrange**, tap a separate building to type its horizontal and vertical distance
+  from the house, and choose the corners to measure between.
+- Less empty space below the buttons for adding outlets, so the plan is bigger.
+- Names on a plan no longer cover other outlets.
+- AI access can put outlets on the outside of walls and set icons.
+
+Reload open Panelbook tabs after updating. A tab that is still on an older version
+drops icons and moves outside outlets back inside when it saves.
+
+Hosted beta image: `ghcr.io/chasemsutton/panelbook:beta`. Redeploy to update.
+
+---
+
 # Panelbook 0.6.0-beta.9
 
 - Adding outlets is simpler. Each press of **Outlet**, **Switch**, **Light** or
