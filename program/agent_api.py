@@ -35,6 +35,9 @@ WIRE_AMPS = {
                  "1/0": 100, "2/0": 115, "3/0": 130, "4/0": 150, "250": 170}}
 PROTECTION = ("none", "gfci", "afci", "dual")
 PLAN_LIMIT, FLOOR_LIMIT = 2400, 20000
+# How high the app shows windows and ceilings until someone enters it, in inches from the floor.
+SILL, CEILING, HIGHEST = 36, 96, 240
+MOST_SWITCHES = 12
 SHARED_WALL_GAP = 10
 NO_CHECK = {"status": "unverified", "verifiedAt": "", "verifiedBy": ""}
 NO_PROTECTION = {"type": "unknown", "deviceKind": "custom", "devicePointId": None, "device": "", "resetLocation": ""}
@@ -73,6 +76,17 @@ def norm(value):
 
 def whole(value):
     return int(math.floor(value + .5))
+
+
+def only_adds(old, new):
+    """Whether everything that was recorded still is, so that nothing was overwritten."""
+    if old is None or old == "":
+        return True
+    if isinstance(old, dict) and isinstance(new, dict):
+        return all(only_adds(value, new.get(key)) for key, value in old.items())
+    if isinstance(old, list) and isinstance(new, list):
+        return all(any(item == other or isinstance(item, dict) and only_adds(item, other) for other in new) for item in old)
+    return old == new
 
 
 def next_id(items):
@@ -484,6 +498,27 @@ class Book:
     def circuit_by_id(panel, circuit_id):
         return next((c for c in panel["circuits"] if c["id"] == circuit_id), None)
 
+    @staticmethod
+    def on_circuit(panel, circuit):
+        """Every device on it, also an outlet of which only the bottom half is."""
+        return [p for p in panel["points"] if circuit["id"] in (p["circuitId"], (p.get("bottom") or {}).get("circuitId"))]
+
+    def switches(self, part):
+        """The switches that control a device, or half an outlet. A link to one that was deleted means nothing."""
+        if not part.get("switches"):
+            return []
+        links = {p["link"]: (panel, p) for panel, p in self.points() if p.get("link") and kind_of(p) == "switch"}
+        return [links[link] for link in part["switches"] if link in links]
+
+    def halves(self, point):
+        """The parts of a device that have their own breaker and switches: one, or two for an outlet with different halves."""
+        if kind_of(point) == "switch":
+            return []
+        bottom = point.get("bottom") if kind_of(point) == "outlet" else None
+        if bottom and bottom["circuitId"] == point["circuitId"] and {id(p) for _, p in self.switches(point)} == {id(p) for _, p in self.switches(bottom)}:
+            bottom = None
+        return [("top half", point), ("bottom half", bottom)] if bottom else [("", point)]
+
     # Descriptions
 
     def protection_view(self, panel, record, itself=None):
@@ -535,9 +570,11 @@ class Book:
         extra = [[wall["x1"] - ox, wall["y1"] - oy, wall["x2"] - ox, wall["y2"] - oy] for wall in room["walls"] if wall["id"] not in ids]
         if extra:
             view["extra_walls"] = extra
+        if room.get("ceiling"):
+            view["ceiling"] = room["ceiling"]
         for key in ("doors", "windows"):
             view[key] = [self.door_view(room, door) for door in room["doors"] if (door_kind(door) == "window") == (key == "windows")]
-        view["counters"] = [{"x": c["x"] - ox, "y": c["y"] - oy, "width": c["w"], "depth": c["h"]} for c in room["counters"]]
+        view["counters"] = [{"x": c["x"] - ox, "y": c["y"] - oy, "width": c["w"], "depth": c["h"], **({"height": c["top"]} if c.get("top") else {})} for c in room["counters"]]
         return view
 
     def wall_name(self, room, wall):
@@ -564,7 +601,9 @@ class Book:
         view = {"wall": self.wall_name(room, wall), "at": whole(size - door["at"] if backwards else door["at"]), "width": door["width"]}
         kind = door_kind(door)
         if kind == "window":
-            return view
+            return {**view, **{key: door[key] for key in ("top", "bottom") if door.get(key) is not None}}
+        if door.get("top"):
+            view["height"] = door["top"]
         view["type"] = kind
         if kind in ("sliding", "opening"):
             return view
@@ -601,9 +640,23 @@ class Book:
         if point.get("height"):
             view["height"] = point["height"]
         view.update(panel=panel["name"] if circuit else None, breaker=circuit["assignment"] or None if circuit else None, circuit=circuit["name"] if circuit else None)
+        view.update(self.switch_view(panel, point))
         if point["location"]:
             view["notes"] = point["location"]
         view.update(self.protection_view(panel, point, point["id"]))
+        return view
+
+    def switch_view(self, panel, point):
+        """What switches a device, and the bottom half of an outlet when that differs from the top."""
+        def by(part):
+            ids = [self.device_id(*switch) for switch in self.switches(part)]
+            return {"switched_by": ids} if ids else {}
+        parts = self.halves(point)
+        view = by(point) if parts else {}
+        if len(parts) > 1:
+            bottom = parts[1][1]
+            circuit = self.circuit_by_id(panel, bottom["circuitId"])
+            view["bottom"] = {"breaker": circuit["assignment"] or None if circuit else None, "circuit": circuit["name"] if circuit else None, **by(bottom)}
         return view
 
     def box_of(self, point):
@@ -639,7 +692,7 @@ class Book:
             for key in keys:
                 circuit = self.circuit_at(panel, key)
                 if circuit or key in panel["ratings"] or not key.isdigit():
-                    extra = {"verified": circuit["verification"]["status"] == "confirmed", "devices": sum(p["circuitId"] == circuit["id"] for p in panel["points"])} if circuit else {}
+                    extra = {"verified": circuit["verification"]["status"] == "confirmed", "devices": len(self.on_circuit(panel, circuit))} if circuit else {}
                     breakers.append({**self.breaker_view(panel, key), **extra})
             loose = [{"circuit": c["name"], "volts": c["voltage"], **({"wire": wire_of(c)} if c["gauge"] else {})} for c in panel["circuits"] if not c["assignment"]]
             panels.append({"id": panel["id"], **self.panel_view(panel), "breakers": breakers, **({"unassigned_circuits": loose} if loose else {})})
@@ -694,9 +747,9 @@ class Book:
         feeders = {(p["parentPanelId"], p["parentCircuitId"]) for p in self.panels}
         missing("circuits_without_devices", ["%s, %s" % (place(panel, c["assignment"]) if c["assignment"] else "no breaker", c["name"] or "unnamed")
                                              for panel in self.panels for c in sorted(panel["circuits"], key=lambda c: key_order(c["assignment"]))
-                                             if (panel["id"], c["id"]) not in feeders and not any(p["circuitId"] == c["id"] for p in panel["points"])])
+                                             if (panel["id"], c["id"]) not in feeders and not self.on_circuit(panel, c)])
         points = self.points()
-        missing("devices_without_a_breaker", [self.place_label(p) for _, p in points if p["circuitId"] is None])
+        missing("devices_without_a_breaker", [self.place_label(p) + (" (%s)" % name if name else "") for _, p in points for name, part in self.halves(p) or [("", p)] if part["circuitId"] is None])
         missing("devices_not_on_a_plan", [self.place_label(p) for _, p in points if not p.get("spot")])
         missing("rooms_without_a_plan", sorted({p["room"] for _, p in points if p.get("room") and not self.plan(p["room"])}))
         missing("rooms_not_on_a_floor", [room["name"] for room in self.rooms if not self.floor_of(room)[0]])
@@ -766,8 +819,14 @@ class Update(Book):
             self.attempt(where, self.fill_panel, panel, spec, where)
         for panel, spec, where, before, blank in found:
             self.attempt(where, self.finish_panel, panel, spec, where, before, blank)
-        self.each(document.get("devices"), "devices", self.set_device)
+        # A switch can come after what it controls.
+        devices = self.each(document.get("devices"), "devices", self.set_device)
+        for item in devices:
+            self.attempt(item[3], self.set_switches, *item[1:4])
+        for item in devices:
+            self.attempt(item[3], self.finish_device, *item)
         self.check_boxes()
+        self.check_switches()
         if self.problems:
             count = len(self.problems)
             raise AgentError(400, "%s Nothing was saved. Fix %s and send the whole request again." % ("1 problem." if count == 1 else "%d problems." % count, "it" if count == 1 else "them"), self.problems[:60])
@@ -830,13 +889,25 @@ class Update(Book):
                 self.log(area, group, "unchanged", "")
             return
         for key in changed:
-            old, new = before.get(key), after.get(key)
-            grown = isinstance(old, list) and isinstance(new, list) and all(item in new for item in old)
-            if old is not None and old != "" and not grown:
+            if not only_adds(before.get(key), after.get(key)):
                 self.allow(area)
-                self.allow_change(where + "." + key, "%s already has %s set to %s." % (label[0].upper() + label[1:], key, shown(old)))
-        details = ["%s %s → %s" % (key, shown(before.get(key)), shown(after.get(key))) for key in changed]
+                self.allow_change(where + "." + key, "%s already has %s set to %s." % (label[0].upper() + label[1:], key, self.tell(key, before.get(key))))
+        details = []
+        for key in changed:
+            old, new = before.get(key), after.get(key)
+            same = isinstance(old, list) and isinstance(new, list) and len(old) == len(new) and key != "switched_by"
+            details.append("%s changed" % key if same else "%s %s → %s" % (key, self.tell(key, old), self.tell(key, new)))
         self.log(area, group, "changed", "%s: %s" % (label[0].upper() + label[1:], ", ".join(details)))
+
+    def tell(self, key, value):
+        """A value in words. Switches go by their names instead of their ids."""
+        names = {self.device_id(panel, p): label_of(p) for panel, p in self.points()} if value and key in ("switched_by", "bottom") else {}
+        if key == "switched_by":
+            return ", ".join(names.get(item, item) for item in value or []) or "nothing"
+        if key == "bottom" and value:
+            on = "breaker " + value["breaker"] if value["breaker"] else value["circuit"] or "no breaker"
+            return on + (", switched by " + self.tell("switched_by", value["switched_by"]) if value.get("switched_by") else "")
+        return shown(value)
 
     # Home and floors
 
@@ -877,7 +948,7 @@ class Update(Book):
     # Rooms
 
     def set_room(self, spec, where):
-        check_fields(spec, where, ("name", "new_name", "floor", "x", "y", "turn", "width", "depth", "outline", "extra_walls", "doors", "windows", "counters"),
+        check_fields(spec, where, ("name", "new_name", "floor", "x", "y", "turn", "width", "depth", "outline", "extra_walls", "ceiling", "doors", "windows", "counters"),
                      ("walls", "shares_walls_with"))
         name = words(spec, "name", where, 80, True)
         room, before = self.plan(name), None
@@ -902,6 +973,10 @@ class Update(Book):
                 self.set_doors(room, spec[key], where + "." + key, key == "windows")
         if spec.get("counters") is not None:
             self.set_counters(room, spec["counters"], where + ".counters")
+        self.read_high(spec, "ceiling", room, "ceiling", where, 48)
+        tops = [item["top"] for item in room["doors"] + room["counters"] if item.get("top")]
+        if max(tops, default=0) > room.get("ceiling", CEILING) and any(spec.get(key) is not None for key in ("doors", "windows", "counters", "ceiling")):
+            self.warn(where, "Something in %s reaches %d inches, above its ceiling at %d. Check it, or send the room's ceiling." % (room["name"], max(tops), room.get("ceiling", CEILING)))
         self.set_place(room, spec, where, before)
         renamed = words(spec, "new_name", where, 80)
         if renamed and renamed != room["name"]:
@@ -1080,8 +1155,23 @@ class Update(Book):
             raise Problem(where, "This wall is %d inches long, so at must be from %d to %d." % (size, math.ceil(half), math.floor(size - half)))
         return max(half, min(size - half, at))
 
+    @staticmethod
+    def read_high(spec, field, item, key, where, low=1):
+        """An optional height from the floor. Without one the usual height counts, and null goes back to that."""
+        if field not in spec:
+            return
+        value = None if spec[field] is None else length(spec[field], where + "." + field)
+        if value is None:
+            item.pop(key, None)
+        elif low <= value <= HIGHEST:
+            item[key] = value
+        else:
+            raise Problem(where + "." + field, "Expected %d to %d inches from the floor." % (low, HIGHEST))
+
     def set_doors(self, room, value, where, windows=False):
         """Replace the room's doors, or its windows. Each leaves the other alone."""
+        def place(view):
+            return {key: item for key, item in view.items() if key not in ("top", "bottom", "height")}
         others = [door for door in room["doors"] if (door_kind(door) == "window") != windows]
         if not isinstance(value, list) or len(value) + len(others) > 100:
             raise Problem(where, "Expected a list of %s, up to 100 doors and windows in a room." % ("windows" if windows else "doors"))
@@ -1089,7 +1179,7 @@ class Update(Book):
         fresh, places = next_id(room["doors"]), {door["id"]: i for i, door in enumerate(room["doors"])}
         for i, spec in enumerate(value):
             at = "%s[%d]" % (where, i)
-            check_fields(spec, at, ("wall", "at", "width") if windows else ("wall", "at", "width", "type", "opening", "hinge", "swing"))
+            check_fields(spec, at, ("wall", "at", "width", "top", "bottom") if windows else ("wall", "at", "width", "height", "type", "opening", "hinge", "swing"))
             wall = self.find_wall(room, spec.get("wall"), at + ".wall")
             width = (36 if windows else 32) if spec.get("width") is None else length(spec["width"], at + ".width")
             if not 12 <= width <= span(wall):
@@ -1121,35 +1211,46 @@ class Update(Book):
                 door["flip"] = (1 if first == backwards else 0) | (0 if faces_in == (spec.get("swing") != "out") else 2)
             # A door that looks the same is the same one, and keeps its number.
             view = self.door_view(room, door)
-            same = next((pair for pair in old if pair[0] == view), None)
+            same = next((pair for pair in old if place(pair[0]) == view), None)
             if same:
                 old.remove(same)
+                door = same[1]
             else:
                 fresh += 1
-            doors.append(same[1] if same else door)
+                # One that only got wider or moved a little is as high as before.
+                near = next((o for _, o in old if o["wall"] == door["wall"] and abs(o["at"] - door["at"]) < (o["width"] + width) / 2), {})
+                door.update({key: near[key] for key in ("top", "bottom") if near.get(key) is not None})
+            was = door.get("top"), door.get("bottom")
+            self.read_high(spec, "top" if windows else "height", door, "top", at)
+            self.read_high(spec, "bottom", door, "bottom", at, 0)
+            if windows and (door.get("top"), door.get("bottom")) != was and door.get("top") and door["top"] < door.get("bottom", SILL) + 6:
+                raise Problem(at + ".top", "The top of a window has to be at least 6 inches above its bottom, which is at %d%s." % (door.get("bottom", SILL), "" if "bottom" in door else " until you send it"))
+            doors.append(door)
         room["doors"] = sorted(others + doors, key=lambda door: places.get(door["id"], len(places)))
 
     def set_counters(self, room, value, where):
         if not isinstance(value, list) or len(value) > 100:
             raise Problem(where, "Expected a list of counters.")
         ox, oy, w, h = bounds(corners(room))
-        old = [((c["x"], c["y"], c["w"], c["h"]), c["id"]) for c in room["counters"]]
-        counters, fresh = [], next_id(room["counters"])
+        old, counters, fresh = list(room["counters"]), [], next_id(room["counters"])
         for i, spec in enumerate(value):
             at = "%s[%d]" % (where, i)
-            check_fields(spec, at, ("x", "y", "width", "depth"))
+            check_fields(spec, at, ("x", "y", "width", "depth", "height"))
             sizes = [length(spec[key], at + "." + key) if spec.get(key) is not None else None for key in ("x", "y", "width", "depth")]
             if None in sizes or sizes[2] < 1 or sizes[3] < 1:
                 raise Problem(at, "A counter needs x and y for its top-left corner, measured from the room's top-left corner, plus width (west to east) and depth (north to south).")
             if not self.inside_room(room, sizes[0], sizes[1], 6) or not self.inside_room(room, sizes[0] + sizes[2], sizes[1] + sizes[3], 6):
                 raise Problem(at, "This counter leaves the room, which is %d by %d inches." % (w, h))
-            box = (sizes[0] + ox, sizes[1] + oy, sizes[2], sizes[3])
-            number = next((pair[1] for pair in old if pair[0] == box), None)
-            if number is None:
-                number, fresh = fresh, fresh + 1
+            box = {"x": sizes[0] + ox, "y": sizes[1] + oy, "w": sizes[2], "h": sizes[3]}
+            same = next((c for c in old if all(c[key] == value for key, value in box.items())), None)
+            if same:
+                old.remove(same)
             else:
-                old.remove((box, number))
-            counters.append({"id": number, "x": box[0], "y": box[1], "w": box[2], "h": box[3]})
+                # One that only changed size, from the same corner, is as high as before.
+                near = next((c for c in old if (c["x"], c["y"]) == (box["x"], box["y"])), {})
+                same, fresh = {"id": fresh, **box, **({"top": near["top"]} if near.get("top") else {})}, fresh + 1
+            self.read_high(spec, "height", same, "top", at)
+            counters.append(same)
         room["counters"] = counters
 
     def set_place(self, room, spec, where, before):
@@ -1609,7 +1710,9 @@ class Update(Book):
     # Outlets, switches, lights and other devices
 
     def set_device(self, spec, where):
-        check_fields(spec, where, ("id", "room", "kind", "icon", "name", "number", "wall", "at", "faces", "x", "y", "height", "gang", "panel", "breaker", "circuit", "notes", "protection", "reset_at"),
+        if isinstance(spec, dict) and "controls" in spec:
+            raise Problem(where + ".controls", "Links go the other way: list this switch in switched_by of each light, outlet or other device that it controls.")
+        check_fields(spec, where, ("id", "room", "kind", "icon", "name", "number", "wall", "at", "faces", "x", "y", "height", "gang", "panel", "breaker", "circuit", "switched_by", "bottom", "notes", "protection", "reset_at"),
                      ("label", "verified"))
         kind = spec.get("kind")
         if kind is not None and (not isinstance(kind, str) or kind not in KINDS):
@@ -1671,8 +1774,18 @@ class Update(Book):
             point["icon"] = icon
         elif "icon" in spec or kind_of(point) != "other":
             point.pop("icon", None)
+        if kind_of(point) != "switch":
+            point.pop("link", None)
+        else:
+            point.pop("switches", None)
+        if kind_of(point) != "outlet":
+            point.pop("bottom", None)
+        # What the bottom half is on so far: the same as the rest, unless it was different already.
+        was = panel["id"], (point.get("bottom") or point)["circuitId"]
         if link and (link[1] is not self.circuit_by_id(panel, point["circuitId"])):
             panel, point = self.link_device(panel, point, *link)
+        if "bottom" in spec:
+            panel, point = self.set_bottom(panel, point, spec, where, before, was)
         if spot:
             old, mates = point.get("spot"), self.box_of(point)
             # A device recognised by its place is already there. Moving one a little takes its id or name.
@@ -1701,10 +1814,102 @@ class Update(Book):
         self.set_protection(panel, point, spec, where, point["id"])
         self.number_device(point)
         self.claimed.add((panel["id"], point["id"]))
-        after = self.device_view(panel, point)
+        return panel, point, spec, where, before, self.device_view(panel, point)
+
+    def finish_device(self, panel, point, spec, where, before, after):
+        """Record what changed, once the switches are known too."""
+        self.tidy_halves(point)
+        after = {**{key: value for key, value in after.items() if key not in ("switched_by", "bottom")}, **self.switch_view(panel, point)}
         self.compare("devices", "devices", where, "%s %s" % (KINDS[kind_of(point)].lower(), quoted(label_of(point))), before, after)
         if before != after:
             self.touched_devices.append((panel, point))
+
+    def set_bottom(self, panel, point, spec, where, before, was):
+        """Give the bottom half of an outlet its own breaker or switches. The rest of the device is then its top half."""
+        value, at = spec["bottom"], where + ".bottom"
+        if value is None:
+            point.pop("bottom", None)
+            return panel, point
+        check_fields(value, at, ("breaker", "circuit", "switched_by", "panel"))
+        if kind_of(point) != "outlet":
+            raise Problem(at, "Only an outlet has a bottom half of its own.")
+        now = (before or {}).get("bottom")
+        given = value if value.get("panel") is not None or point["circuitId"] is None and was[1] is None else {**value, "panel": panel["name"]}
+        link = self.read_link(given, at, {**now, "panel": panel["name"]} if now else {})
+        if link and link[1] and link[0] is not panel:
+            if point["circuitId"] is not None:
+                raise Problem(at + ".panel", "Both halves of an outlet have to be on the same panel. The top half is on %s." % panel["name"])
+            panel, point = self.link_device(panel, point, *link)
+            point["circuitId"] = None
+        if not point.get("bottom"):
+            stays = was[1] if was[0] == panel["id"] else None
+            # Whatever switched the whole outlet still switches this half, unless the switches are sent again.
+            point["bottom"] = {"circuitId": point["circuitId"] if stays is None else stays, **({"switches": list(point["switches"])} if point.get("switches") and "switched_by" not in spec else {})}
+        bottom = point["bottom"]
+        if link:
+            circuit_id = link[1]["id"] if link[1] else None
+            if before and not now and was[1] not in (None, circuit_id):
+                self.allow_change(at, "This whole outlet is already on a breaker.")
+            if bottom["circuitId"] != circuit_id:
+                bottom["circuitId"] = circuit_id
+                self.invalidate(point)
+        return panel, point
+
+    def set_switches(self, point, spec, where):
+        """Link a device, or each half of an outlet, to the switches that control it."""
+        for given, part, at in ((spec, point, where), (spec.get("bottom") or {}, point.get("bottom"), where + ".bottom")):
+            if "switched_by" not in given or part is None:
+                continue
+            at, names = at + ".switched_by", given["switched_by"] or []
+            names = [names] if isinstance(names, str) else names
+            if not isinstance(names, list) or len(names) > MOST_SWITCHES:
+                raise Problem(at, "Expected a list of up to %d switches, each by its id or its name." % MOST_SWITCHES)
+            if names and kind_of(point) == "switch":
+                raise Problem(at, "This is a switch itself. When several switches work the same light, list all of them in switched_by of the light.")
+            found = [self.find_switch(name, point.get("room"), at) for name in names]
+            links = list(dict.fromkeys(switch.setdefault("link", secrets.randbelow(2 ** 40) + 1) for switch in found))
+            part.pop("switches", None)
+            if links:
+                part["switches"] = links
+
+    def find_switch(self, value, room, where):
+        """A switch by its id, by its name in this room, or by its name or label anywhere."""
+        text = norm(value) if isinstance(value, str) else ""
+        points = self.points()
+        for test in (lambda panel, p: self.device_id(panel, p) == text,
+                     lambda panel, p: norm(p.get("room")) == norm(room) and text in (norm(p["name"]), norm(label_of({**p, "room": ""}))),
+                     lambda panel, p: text in (norm(label_of(p)), norm(self.place_label(p)))):
+            found = [(panel, p) for panel, p in points if text and test(panel, p)]
+            switches = [(panel, p) for panel, p in found if kind_of(p) == "switch"]
+            if len(switches) == 1:
+                return switches[0][1]
+            if switches:
+                raise Problem(where, "%d switches are called %s. Use an id: %s." % (len(switches), quoted(value.strip()[:100]), ", ".join("%s (%s)" % (self.device_id(*item), item[1].get("room") or "no room") for item in switches[:10])))
+            if found:
+                raise Problem(where, "%s is not a switch but %s." % (quoted(value.strip()[:100]), {"outlet": "an outlet", "light": "a light"}.get(kind_of(found[0][1]), "another device")))
+        names = [self.place_label(p) for _, p in points if kind_of(p) == "switch"]
+        close = difflib.get_close_matches(str(value), names, 3, .4)
+        raise Problem(where, "No switch is called %s. Use the id or name of a switch, or add it under devices; the same request is fine.%s" % (quoted(str(value)[:100]), " Close matches: %s." % ", ".join(quoted(name) for name in close) if close else ""))
+
+    def tidy_halves(self, point):
+        if point.get("bottom") and len(self.halves(point)) < 2:
+            del point["bottom"]
+
+    def check_switches(self):
+        """Point out a switch on another breaker than what it turns on."""
+        touched = {id(point) for _, point in self.touched_devices}
+        for panel, point in self.points() if touched else ():
+            for half, part in self.halves(point):
+                circuit = self.circuit_by_id(panel, part["circuitId"])
+                for source, switch in self.switches(part):
+                    other = self.circuit_by_id(source, switch["circuitId"])
+                    if circuit and other and circuit is not other and touched & {id(point), id(switch)}:
+                        self.warn("devices", "%s%s is on %s, but its switch %s is on %s. A switch and what it turns on are nearly always on the same breaker. Check both." % (
+                            quoted(label_of(point)), " (%s)" % half if half else "", self.circuit_words(circuit), quoted(label_of(switch)), self.circuit_words(other)))
+
+    @staticmethod
+    def circuit_words(circuit):
+        return "breaker " + circuit["assignment"] if circuit["assignment"] else quoted(circuit["name"])
 
     def set_face(self, plan, point, spec, where):
         """Remember the side a device is on: of a wall inside the room, or the outside of an outer wall."""
@@ -1912,6 +2117,13 @@ class Update(Book):
             record["protection"] = {**protection, "deviceKind": "custom", "devicePointId": None, "device": text[:160], "resetLocation": protection["resetLocation"] or reset[:500]}
             self.invalidate(record)
         self.invalidate(point)
+        bottom = point.get("bottom")
+        if bottom:
+            # The bottom half follows, unless it is on a breaker of its own.
+            if bottom["circuitId"] == point["circuitId"]:
+                bottom["circuitId"] = circuit["id"] if circuit else None
+            elif circuit and target is not panel:
+                bottom["circuitId"] = None
         if circuit is None:
             point["circuitId"] = None
         else:
@@ -1961,9 +2173,14 @@ class Update(Book):
         panel, circuit = self.read_link(spec, where) or (None, None)
         if circuit is None:
             raise Problem(where, "Say which circuit by its breaker or its name.")
-        linked = [p for p in panel["points"] if p["circuitId"] == circuit["id"]]
+        linked = self.on_circuit(panel, circuit)
         for point in linked:
-            self.link_device(panel, point, None, None)
+            if point["circuitId"] == circuit["id"]:
+                self.link_device(panel, point, None, None)
+            if (point.get("bottom") or {}).get("circuitId") == circuit["id"]:
+                point["bottom"]["circuitId"] = None
+                self.invalidate(point)
+            self.tidy_halves(point)
         for child in self.panels:
             if child["parentPanelId"] == panel["id"] and child["parentCircuitId"] == circuit["id"]:
                 child["parentCircuitId"] = None
@@ -2199,7 +2416,8 @@ def draw_device(canvas, book, panel, point, plan, p, named, size):
     hit = nearest_wall(plan, (point["spot"]["x"], point["spot"]["y"]), 1.5)
     floor, item = book.floor_of(plan)
     n = turned(facing(plan, hit[0], point["spot"].get("face")), item["turn"] if item and not named else 0) if hit else (0, 0)
-    text = {"outlet": "O", "switch": "S", "light": "L", "other": "D"}[kind_of(point)] + (circuit["assignment"] or "?" if circuit else "?")
+    circuits = [book.circuit_by_id(panel, part["circuitId"]) for _, part in book.halves(point)] or [circuit]
+    text = {"outlet": "O", "switch": "S", "light": "L", "other": "D"}[kind_of(point)] + "+".join(c["assignment"] or "?" if c else "?" for c in circuits)
     x, y = p[0] + n[0] * (4 + size * (len(text) * 3 + 2)), p[1] + n[1] * (5 + size * 6)
     # Devices in one box go side by side along the wall, in the order someone sees who faces it.
     box, aside = book.box_of(point), abs(n[0]) > abs(n[1])
@@ -2210,7 +2428,7 @@ def draw_device(canvas, book, panel, point, plan, p, named, size):
     # One above another: the lowest is the furthest from the wall.
     tier = book.above(plan, point)
     x, y = x + n[0] * tier * size * (62 if named else 34), y + n[1] * tier * size * (24 if named else 11)
-    canvas.text(x, y, text, PAPER, size, LINKED if circuit else LOOSE)
+    canvas.text(x, y, text, PAPER, size, LINKED if all(circuits) else LOOSE)
     if named:
         canvas.text(x, y + (-1 if n[1] < 0 else 1) * size * (11 if aside else 11 + 9 * i), (point["name"].strip() or label_of({**point, "room": ""}))[:26], INK, size)
 
@@ -2299,8 +2517,10 @@ the same request twice changes nothing. A request is all or nothing. If any part
   "devices": [
     {"room": "Kitchen", "kind": "outlet", "name": "Left of sink", "wall": "north", "at": 40, "panel": "Main panel", "breaker": "1"},
     {"room": "Kitchen", "kind": "outlet", "wall": "north", "at": 100},
-    {"room": "Kitchen", "kind": "light", "name": "Ceiling light", "x": 84, "y": 72, "notes": "Switch by the hall door"},
-    {"room": "Living room", "kind": "switch", "wall": 1, "at": 20}
+    {"room": "Kitchen", "kind": "switch", "name": "Door switch", "wall": "east", "at": 76},
+    {"room": "Kitchen", "kind": "light", "name": "Ceiling light", "x": 84, "y": 72, "switched_by": ["Door switch"]},
+    {"room": "Living room", "kind": "switch", "name": "Lamp switch", "wall": 1, "at": 20},
+    {"room": "Living room", "kind": "outlet", "wall": 1, "at": 90, "bottom": {"switched_by": ["Lamp switch"]}}
   ]
 }
 ```
@@ -2323,6 +2543,9 @@ A door's `type` is `single`, `double`, `sliding` (any door that doesn't swing: s
 `opening` (a doorway without a door, or the open side between two rooms in an open plan). Without one, it is single, or double
 from 48 inches. Any width up to the whole wall works. Draw a door in each of the two rooms it connects; the floor shows it once.
 Windows only need a wall, a place and a width, and are blue in the pictures.
+Heights are optional, in inches from the floor. Send one only when it was measured or clearly isn't the usual: a window's `top` (80) and `bottom` (36),
+the `height` of the top of a door or opening (80), a counter's `height` (36; a fridge or a tall cabinet is a counter of about 70 to 84), and the room's `ceiling` (96).
+Without them Panelbook shows the usual height. If you send a list again without heights, what is still in the same place keeps its own. `null` goes back to the usual one.
 Hallways, closets, stairs, bathrooms and the garage are rooms too. So is a shed or another outbuilding: give it the same `floor`, and
 the `x` and `y` where it stands from the house. Rooms more than 10 inches apart stay apart.
 
@@ -2342,6 +2565,15 @@ leftmost as you face the wall, then `2`, `3` and so on. One plate with a switch 
 the number of inches from the floor to the middle of a device. It is optional, so send it only when it was measured or can be seen well: without
 one, Panelbook shows the usual height for its kind. A switch right above an outlet has the same `wall` and `at` but its own box, so neither gets a `gang`.
 
+**Lights and switches.** A light goes where the lamp itself is, not where its switch is: give a ceiling light `x` and `y`. The switch is a device of its own.
+Say what a switch controls in `switched_by` of the light, fan, outlet or other device: a list of switches, each by its `id`, by its name if it is in the same
+room, or as `"Hall: Stair switch"`. Give a switch a name if you want to refer to it in the same request. List all of them when several switches work one light. It is optional, so
+only send it when the user says so or the video shows it. A switch and what it turns on are nearly always on the same breaker, so if you know the breaker of one, send it for the other too.
+
+**Outlets with two different halves.** Often a switch turns on only one half of an outlet, and sometimes the halves are on two breakers. Then add `bottom` with what is different about the bottom half:
+`breaker` (or `circuit`), `switched_by`, or both. Everything else about the outlet is then about its top half. If a switch only works the top half, send
+`"switched_by": ["Lamp switch"], "bottom": {}`. `"bottom": null` makes the whole outlet one again. Leave `bottom` out for an ordinary outlet.
+
 A device of kind `other` can also have an `icon`: `ev-charger`, `water-heater`, `dishwasher`, `disposal`, `range`,
 `oven`, `range-hood`, `microwave`, `refrigerator`, `washer`, `dryer`, `air-conditioner`, `furnace`, `heater`, `fan`,
 `smoke-alarm`, `door-opener`, `pump`, `hot-tub`. Without a name it then goes by its icon, as in "Kitchen dishwasher",
@@ -2360,10 +2592,11 @@ so only add a name if that isn't enough. Leave `icon` out for anything else, and
 4. **Walkthrough video.** Take frames often, and note the order of rooms, which way the camera turns, and what is on each
    wall. List the rooms, which ones touch, and where the doors and windows are. Estimate sizes from known things: interior doors are 28 to 32
    inches wide and 80 high, sliding patio doors 60 to 96 wide, counters 25 deep and 36 high, base cabinets 12 to 36 wide, a toilet needs about 30, a bathtub is 60 by 30,
-   a queen bed 60 by 80, a stove 30, a fridge 36, and ceilings 96 or 108 high.
+   a queen bed 60 by 80, a stove 30, a fridge 36, and ceilings 96 or 108 high. Note which switch turns on what whenever someone shows it.
 5. **Fit the plan** into the footprint. Room widths across the house should add up to its width, with about 5 inches for each inside wall.
    Send the rooms of one floor, then look at the picture of the floor. Fix it before you go on.
-6. **Devices**, one room at a time. Go around the walls clockwise. Look at the room picture to check left and right.
+6. **Devices**, one room at a time. Go around the walls clockwise. Look at the room picture to check left and right. In the pictures, an outlet whose halves
+   are on two breakers shows both, top first, as in `O17A+6A`.
 7. GET the home again. Fix `review.problems`, then tell the user what you filled in, what you estimated, and what is
    left in `review.to_do`, above all the outlets that still need a breaker. The quickest way to find those is to switch
    off one breaker at a time and see what stops working.

@@ -312,6 +312,139 @@ class DocumentTests(unittest.TestCase):
         inside, _ = apply(home, {"devices": [{"id": seen["devices"][1]["id"], "wall": "south", "at": 60, "faces": "north"}]})
         self.assertEqual(inside["panels"][0]["points"][1]["spot"], {"x": 60, "y": 120})
 
+    def test_switches_are_linked_to_what_they_control(self):
+        base = {"panels": [{"name": "Main panel", "spaces": 20, "breakers": [{"position": "1", "amps": 15, "circuit": "Lights"}, {"position": "3", "amps": 20, "circuit": "Outlets"}]}],
+                "rooms": [{"name": "Hall", "width": 120, "depth": 96}, {"name": "Den", "width": 120, "depth": 96}]}
+        light = {"room": "Hall", "kind": "light", "name": "Ceiling light", "x": 60, "y": 48, "breaker": "1", "switched_by": ["Door switch", "stair switch"]}
+        switches = [{"room": "Hall", "kind": "switch", "name": "Door switch", "wall": "north", "at": 20, "breaker": "1"},
+                    {"room": "Hall", "kind": "switch", "name": "Stair switch", "wall": "south", "at": 20, "breaker": "1"}]
+        # A switch can come later in the request than what it controls.
+        document = {**base, "devices": [light, *switches]}
+        home, result = apply(empty_home(), document)
+        points = {p["name"]: p for p in home["panels"][0]["points"]}
+        self.assertEqual(points["Ceiling light"]["switches"], [points["Door switch"]["link"], points["Stair switch"]["link"]])
+        self.assertEqual((result["warnings"], len(set(points["Ceiling light"]["switches"]))), ([], 2))
+        self.assertEqual(result["summary"]["devices"], {"added": 3})
+        again, repeat = apply(home, document, ADD_ONLY)
+        self.assertEqual((again, repeat["summary"]["devices"]), (home, {"unchanged": 3}))
+        described = Book(home).describe()
+        seen = {d["name"]: d for d in described["devices"]}
+        self.assertEqual(seen["Ceiling light"]["switched_by"], [seen["Door switch"]["id"], seen["Stair switch"]["id"]])
+        self.assertNotIn("switched_by", seen["Door switch"])
+        self.assertEqual(apply(home, json.loads(json.dumps(described)), ())[0], home, "what GET returns can be sent back")
+        # Adding a switch only adds. Taking one off, or all of them, is a change.
+        den = {"devices": [{"room": "Den", "kind": "switch", "wall": "north", "at": 30}, {"room": "Den", "kind": "light", "name": "Fan light", "x": 9, "y": 9, "switched_by": ["Switch 1"]},
+                           {"room": "Hall", "name": "Ceiling light", "switched_by": ["Door switch", "Stair switch", "Den switch 1"]}]}
+        more, result = apply(home, den, ADD_ONLY)
+        self.assertIn("switched_by Door switch, Stair switch → Door switch, Stair switch, Den switch 1", result["changes"][-1])
+        less = {"devices": [{"room": "Hall", "name": "Ceiling light", "switched_by": "Hall: Door switch"}]}
+        self.assertIn("switched_by", refusal(more, less, ADD_ONLY).problems[0]["at"])
+        self.assertEqual(len(next(p for p in apply(more, less)[0]["panels"][0]["points"] if p["name"] == "Ceiling light")["switches"]), 1)
+        self.assertNotIn("switches", next(p for p in apply(more, {"devices": [{"room": "Hall", "name": "Ceiling light", "switched_by": None}]})[0]["panels"][0]["points"] if p["name"] == "Ceiling light"))
+        # A switch on another breaker is pointed out once, not corrected.
+        moved, result = apply(home, {"devices": [{"room": "Hall", "name": "Door switch", "breaker": "3"}]})
+        self.assertEqual(len(result["warnings"]), 1)
+        self.assertIn("“Ceiling light” is on breaker 1, but its switch “Door switch” is on breaker 3.", result["warnings"][0]["message"])
+        self.assertEqual(apply(moved, {"devices": [{"room": "Hall", "name": "Door switch", "breaker": "3"}]})[1]["warnings"], [])
+        # A deleted switch, or one that became something else, controls nothing.
+        for document in ({"delete": {"devices": [seen["Door switch"]["id"]]}}, {"devices": [{"id": seen["Door switch"]["id"], "kind": "outlet"}]}):
+            gone = Book(apply(home, document)[0])
+            self.assertEqual(next(d for d in gone.describe()["devices"] if d["name"] == "Ceiling light")["switched_by"], [seen["Stair switch"]["id"]])
+        for device, words in (({"room": "Hall", "name": "Ceiling light", "switched_by": ["Dor switch"]}, "Close matches: “Hall: Door switch”"),
+                              ({"room": "Hall", "name": "Ceiling light", "switched_by": ["Ceiling light"]}, "is not a switch but a light"),
+                              ({"room": "Hall", "name": "Door switch", "switched_by": ["Stair switch"]}, "This is a switch itself"),
+                              ({"room": "Hall", "name": "Ceiling light", "switched_by": [7]}, "No switch is called"),
+                              ({"room": "Hall", "name": "Ceiling light", "switched_by": ["Door switch"] * 13}, "up to 12 switches"),
+                              ({"room": "Hall", "name": "Door switch", "controls": ["Ceiling light"]}, "Links go the other way")):
+            self.assertIn(words, refusal(home, {"devices": [device]}).problems[0]["message"])
+        twins, _ = apply(home, {"devices": [{"room": "Den", "kind": "switch", "name": "Door switch", "wall": "north", "at": 30}, {"room": "Den", "kind": "light", "name": "Lamp", "x": 50, "y": 50, "switched_by": ["Door switch"]}]})
+        lamp = next(d for d in Book(twins).describe()["devices"] if d["name"] == "Lamp")
+        self.assertNotEqual(lamp["switched_by"], [seen["Door switch"]["id"]], "the one in the same room comes first")
+        self.assertIn("2 switches are called", refusal(twins, {"devices": [{"kind": "light", "name": "Loose", "switched_by": ["Door switch"]}]}).problems[0]["message"])
+
+    def test_the_halves_of_an_outlet_can_differ(self):
+        base = {"panels": [{"name": "Main panel", "spaces": 20, "breakers": [{"position": str(n), "amps": 15, "circuit": name} for n, name in ((1, "Lights"), (3, "Outlets"), (5, "Bath"))]}],
+                "rooms": [{"name": "Den", "width": 120, "depth": 96}]}
+        switch = {"room": "Den", "kind": "switch", "name": "Lamp switch", "wall": "north", "at": 20, "breaker": "1"}
+        outlet = {"room": "Den", "kind": "outlet", "name": "By the door", "wall": "north", "at": 60, "breaker": "3"}
+
+        def den(home):
+            return next(p for p in home["panels"][0]["points"] if p["name"] == "By the door")
+
+        def seen(home):
+            return next(d for d in Book(home).describe()["devices"] if d["name"] == "By the door")
+        document = {**base, "devices": [switch, {**outlet, "bottom": {"breaker": "1", "switched_by": ["Lamp switch"]}}]}
+        home, result = apply(empty_home(), document)
+        point, circuits = den(home), {c["assignment"]: c["id"] for c in home["panels"][0]["circuits"]}
+        self.assertEqual((point["circuitId"], point["bottom"]["circuitId"], point.get("switches"), len(point["bottom"]["switches"])), (circuits["3"], circuits["1"], None, 1))
+        self.assertEqual((result["warnings"], seen(home)["breaker"], seen(home)["bottom"]["breaker"]), ([], "3", "1"))
+        self.assertEqual({b["position"]: b.get("devices") for b in Book(home).describe()["panels"][0]["breakers"]}, {"1": 2, "3": 1, "5": 0})
+        self.assertEqual(apply(home, document, ADD_ONLY)[0], home)
+        self.assertEqual(apply(home, json.loads(json.dumps(Book(home).describe())), ())[0], home)
+        self.assertNotIn("devices_without_a_breaker", Book(home).review()["to_do"])
+        # Only the top half is switched. The bottom one is on the same breaker, always on.
+        top, _ = apply(empty_home(), {**base, "devices": [switch, {**outlet, "switched_by": ["Lamp switch"], "bottom": {}}]})
+        self.assertEqual((den(top)["bottom"], len(den(top)["switches"])), ({"circuitId": den(top)["circuitId"]}, 1))
+        # One half without a breaker is still to do, and a change of breaker takes along a half that was on the same one.
+        half, _ = apply(home, {"devices": [{"room": "Den", "name": "By the door", "bottom": {"breaker": None}}]})
+        self.assertEqual(Book(half).review()["to_do"]["devices_without_a_breaker"], ["Den: By the door (bottom half)"])
+        both, _ = apply(top, {"devices": [{"room": "Den", "name": "By the door", "breaker": "5"}]})
+        self.assertEqual([seen(both)["breaker"], seen(both)["bottom"]["breaker"]], ["5", "5"])
+        own, _ = apply(home, {"devices": [{"room": "Den", "name": "By the door", "breaker": "5"}]})
+        self.assertEqual([seen(own)["breaker"], seen(own)["bottom"]["breaker"]], ["5", "1"])
+        # Two halves that are alike are one outlet again.
+        for bottom in (None, {"breaker": "3", "switched_by": []}):
+            self.assertNotIn("bottom", den(apply(home, {"devices": [{"room": "Den", "name": "By the door", "bottom": bottom}]})[0]))
+        self.assertNotIn("bottom", den(apply(home, {"devices": [{"room": "Den", "name": "By the door", "kind": "other"}]})[0]))
+        # Splitting an outlet that has a breaker changes what was recorded. Adding a switch to one half doesn't.
+        whole, _ = apply(empty_home(), {**base, "devices": [switch, outlet]})
+        self.assertIn("already on a breaker", refusal(whole, {"devices": [{"room": "Den", "name": "By the door", "bottom": {"breaker": "1"}}]}, ADD_ONLY).problems[0]["message"])
+        split, result = apply(whole, {"devices": [{"room": "Den", "name": "By the door", "bottom": {"switched_by": ["Lamp switch"]}}]}, ADD_ONLY)
+        self.assertEqual(den(split)["bottom"]["circuitId"], circuits["3"])
+        self.assertIn("bottom nothing → breaker 3, switched by Lamp switch", result["changes"][0])
+        self.assertIn("(bottom half) is on breaker 3, but its switch", result["warnings"][0]["message"])
+        # Whatever switched all of it keeps switching the bottom half when only its breaker is sent.
+        switched, _ = apply(whole, {"devices": [{"room": "Den", "name": "By the door", "switched_by": ["Lamp switch"]}]})
+        self.assertEqual(len(den(apply(switched, {"devices": [{"room": "Den", "name": "By the door", "bottom": {"breaker": "1"}}]})[0])["bottom"]["switches"]), 1)
+        # Deleting a circuit or moving to another panel leaves no half behind on it.
+        cleared, result = apply(home, {"delete": {"circuits": [{"breaker": "1"}]}})
+        self.assertIsNone(den(cleared)["bottom"]["circuitId"])
+        self.assertIn("2 devices no longer have a breaker", result["changes"][0])
+        sub = {"panels": [{"name": "Shed", "spaces": 8, "fed_by": {"panel": "Main panel"}, "breakers": [{"position": "1", "amps": 15, "circuit": "Shed outlets"}]}]}
+        away, _ = apply(home, {**sub, "devices": [{"id": seen(home)["id"], "panel": "Shed", "breaker": "1"}]})
+        point = next(p for p in away["panels"][1]["points"] if p["name"] == "By the door")
+        self.assertIsNone(point["bottom"]["circuitId"])
+        self.assertIn("same panel", refusal(home, {**sub, "devices": [{"id": seen(home)["id"], "bottom": {"panel": "Shed", "breaker": "1"}}]}).problems[0]["message"])
+        self.assertIn("Only an outlet", refusal(home, {"devices": [{"room": "Den", "name": "Lamp switch", "bottom": {}}]}).problems[0]["message"])
+        self.assertTrue(agent_api.draw(Book(home), room=Book(home).rooms[0]).startswith(b"\x89PNG"))
+
+    def test_heights_of_the_room_are_optional_and_stay(self):
+        room = {"name": "Den", "width": 120, "depth": 96, "doors": [{"wall": "east", "at": 40}], "windows": [{"wall": "north", "at": 60, "width": 40}], "counters": [{"x": 0, "y": 71, "width": 60, "depth": 25}]}
+        home, _ = apply(empty_home(), {"rooms": [room]})
+        self.assertEqual([key for item in [home["rooms"][0]] + home["rooms"][0]["doors"] + home["rooms"][0]["counters"] for key in item if key in ("top", "bottom", "ceiling")], [])
+        high = {**room, "ceiling": "9'", "doors": [{**room["doors"][0], "height": 84}], "windows": [{**room["windows"][0], "top": 90, "bottom": 24}], "counters": [{**room["counters"][0], "height": 40}]}
+        measured, result = apply(home, {"rooms": [high]}, ADD_ONLY)
+        plan = measured["rooms"][0]
+        door, window = plan["doors"]
+        self.assertEqual((plan["ceiling"], door["top"], window["top"], window["bottom"], plan["counters"][0]["top"]), (108, 84, 90, 24, 40))
+        self.assertIn("ceiling nothing → 108", result["changes"][0])
+        self.assertIn("windows changed", result["changes"][0])
+        view = Book(measured).describe()["rooms"][0]
+        self.assertEqual((view["ceiling"], view["doors"][0]["height"], view["windows"][0]["bottom"], view["counters"][0]["height"]), (108, 84, 24, 40))
+        self.assertEqual(apply(measured, json.loads(json.dumps({"rooms": [view]})), ())[0], measured)
+        # Sent again without heights, everything keeps them, also what got a little wider. null takes one off.
+        self.assertEqual(apply(measured, {"rooms": [room]})[0], measured)
+        wider = apply(measured, {"rooms": [{"name": "Den", "windows": [{"wall": "north", "at": 62, "width": 48}], "counters": [{"x": 0, "y": 71, "width": 80, "depth": 25}]}]})[0]["rooms"][0]
+        self.assertEqual((wider["doors"][1]["bottom"], wider["doors"][1]["width"], wider["counters"][0]["top"]), (24, 48, 40))
+        usual = apply(measured, {"rooms": [{"name": "Den", "ceiling": None, "windows": [{"wall": "north", "at": 60, "width": 40, "top": None}]}]})[0]["rooms"][0]
+        self.assertEqual((usual.get("ceiling"), usual["doors"][1].get("top"), usual["doors"][1]["bottom"]), (None, None, 24))
+        for change, words in (({"windows": [{**room["windows"][0], "top": 30}]}, "at least 6 inches above its bottom, which is at 36 until you send it"), ({"windows": [{**room["windows"][0], "height": 30}]}, "Unknown field"),
+                              ({"doors": [{**room["doors"][0], "height": 400}]}, "Expected 1 to 240 inches"), ({"ceiling": 10}, "Expected 48 to 240 inches"), ({"ceiling": "high"}, "is not a length")):
+            self.assertIn(words, refusal(home, {"rooms": [{"name": "Den", **change}]}).problems[0]["message"])
+        self.assertIn("above its ceiling at 96", apply(home, {"rooms": [{"name": "Den", "windows": [{**room["windows"][0], "top": 110}]}]})[1]["warnings"][0]["message"])
+        # Overwriting one that was recorded takes the change privilege.
+        self.assertIn("already has windows", refusal(measured, {"rooms": [{"name": "Den", "windows": [{**room["windows"][0], "bottom": 30}]}]}, ADD_ONLY).problems[0]["message"])
+
     def test_a_shed_keeps_its_distance_from_the_house(self):
         house = {"name": "Kitchen", "floor": "1", "x": 0, "y": 0, "width": 200, "depth": 120}
         home, result = apply(empty_home(), {"rooms": [house, {"name": "Shed", "floor": "1", "x": 900, "y": 300, "width": 120, "depth": 96}]})
@@ -336,7 +469,7 @@ class DocumentTests(unittest.TestCase):
         self.assertEqual(([r["name"] for r in gone["rooms"]], len(gone["panels"])), (["Living room"], 1))
         self.assertNotIn("Range", [c["name"] for c in gone["panels"][0]["circuits"]])
         kitchen = [p for p in gone["panels"][0]["points"] if p.get("room") == "Kitchen"]
-        self.assertEqual((len(kitchen), any("spot" in p for p in kitchen)), (2, False))
+        self.assertEqual((len(kitchen), any("spot" in p for p in kitchen)), (3, False))
 
     def test_wire_metal_sizes_and_dismissed_warnings(self):
         def wired(wire, amps=50):
@@ -454,7 +587,7 @@ class TokenTests(unittest.TestCase):
         self.assertEqual(self.agent(made["token"], "/homes/%d/apply" % self.home, "POST", EXAMPLE)[1]["saved"], False)
         self.agent(made["token"], "/homes/%d/apply" % self.home, "POST", {"devices": [{"name": "Lamp"}]})
         status, home = self.agent(made["token"], "/homes/%d" % self.home)
-        self.assertEqual((home["revision"], len(home["devices"]), len(home["rooms"])), (3, 5, 2))
+        self.assertEqual((home["revision"], len(home["devices"]), len(home["rooms"])), (3, 7, 2))
         for query in ("floor=1st%20floor", "room=kitchen"):
             status, image = self.agent(made["token"], "/homes/%d/image?%s" % (self.home, query))
             self.assertEqual((status, image[:4]), (200, b"\x89PNG"))

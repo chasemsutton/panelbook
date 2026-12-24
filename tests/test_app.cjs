@@ -43,6 +43,8 @@ function app(runtime = {}) {
         const taken=takeDrafts();clearTimeout(draftTimer);
         return {taken,attached:state===workbook.homes[0].panels.find(p=>p.id===state.id),unsaved:unsavedEdits(),left:Object.keys(localStorage).filter(key=>!key.endsWith(draftTab)).length};
       },
+      connect, disconnect, linkPoint, linkHalf, entryOf, allEntries, entryAt, setups, setupsOf, setupPick, matesOf, pointsOn, nameOn, freshLinks, joinUp, wiresMarkup, spanOf, ceilingOf, counterTop, seenWith, toggleShown, wiresOf, readShown, onBreaker, thingsOn, bestFloor, countKinds, showOnly, checkOnly,
+      hide(...kinds) { mapShows.off=new Set(kinds); }, lines(on) { mapShows.lines=on; }, noRedraw() { renderHouse=renderPlan=()=>{}; },
       whyNotMove, withDots, fillSlots, gather, share, takeOut, joinNear, neighborOf, boxesOf, heightOf, boxmates, shapeOf, cellAt, onSide, wallFrame, wallName, wallOrder, wallChoices, planSnapshot, restorePlan, roomEntries, typeIn:field=>{typingIn=field;},
       testDrag(grid,onMove,onSelect=()=>{},onPreview=()=>{}) {
         selectKey=onSelect; moveTo=onMove; showMovePreview=onPreview; hideMovePreview=()=>onPreview(); wireDrag(grid);
@@ -853,6 +855,169 @@ test("heights are the usual ones until someone enters them", () => {
   const kept = a.assertPanel({ ...panel(), points: [{ ...panel().points[0], room: "Den", spot: { x: 1, y: 2 }, height: 44, box: { id: 5, place: 2, junk: 1 } }] }).points[0];
   assert.deepEqual(plain([kept.height, kept.box]), [44, { id: 5, place: 2 }]);
   assert.equal(a.assertPanel({ ...panel(), points: [{ ...panel().points[0], room: "Den", height: 44, box: { id: 5, place: 2 } }] }).points[0].box, undefined, "off the plan there is no box");
+});
+
+// Outlet 1 on Kitchen (5), switch 2 without a breaker, light 3 on Lights (6), light 4 without one, switch 5 on Lights, all in one room.
+function wired(a) {
+  const p = { ...panel(), nextPointId: 6, points: [["outlet", 1], ["switch", null], ["light", 2], ["light", null], ["switch", 2]].map(([kind, circuitId], i) =>
+    ({ id: i + 1, kind, circuitId, name: "", number: i + 1, room: "Den", location: "", spot: { x: 20 * i, y: 0 } })) };
+  a.configure(p);
+  a.stubRendering();
+  return { p, e: id => a.entryAt("1:" + id), point: id => p.points.find(o => o.id === id) };
+}
+
+test("linking a switch fills in a missing breaker, and points out two that differ", () => {
+  const a = app(), { e, point } = wired(a);
+  assert.deepEqual([plain(a.setups()), a.setupsOf("1:2").length], [[], 0]);
+  assert.match(a.connect(e(2), e(3)).note, /Switch 2 is on breaker 6 now, like Light 3\./);
+  assert.equal(point(2).circuitId, 2);
+  assert.match(a.connect(e(2), e(4)).note, /Light 4 is on breaker 6 now, like its switch\./);
+  assert.equal(point(4).circuitId, 2);
+  // Both known but different: nothing changes.
+  assert.match(a.connect(e(2), e(1)).note, /Outlet 1 is on breaker 5, but its switch is on breaker 6\. One of them is probably wrong\./);
+  assert.equal(point(1).circuitId, 1);
+  // A second switch for one light makes that a setup of its own, and either switch belongs to it.
+  assert.equal(a.connect(e(5), e(3)).note, "");
+  const all = plain(a.setups());
+  assert.deepEqual(all.map(s => [s.switches.sort(), s.loads.map(l => l.key)]), [[["1:2"], ["1:1", "1:4"]], [["1:2", "1:5"], ["1:3"]]]);
+  assert.deepEqual([a.setupsOf("1:2").length, a.setupsOf("1:5").length, a.setupsOf("1:4").length], [2, 1, 1]);
+  // Showing one lights up all of it. While choosing, the other switches step back.
+  assert.deepEqual(plain(a.setupPick({ key: "1:5" })).mates, ["1:2", "1:3"]);
+  const choosing = a.setupPick({ key: "1:5", choose: true });
+  assert.deepEqual([plain(choosing.mates), [...choosing.fade]], [["1:3"], ["1:2"]]);
+  a.disconnect(e(5), e(3));
+  a.disconnect(e(2), e(3));
+  assert.equal(point(3).switches, undefined);
+  // A switch that is deleted, or turns into something else, no longer counts.
+  a.deletePointRecord(point(2));
+  assert.deepEqual(plain(a.setups()), []);
+  assert.equal(e(4).by, undefined);
+});
+
+test("a switch can turn on one half of an outlet, which then has a breaker of its own", () => {
+  const a = app(), { p, e, point } = wired(a);
+  const { note, keep } = a.connect(e(5), e(1), "bottom");
+  assert.match(note, /The bottom half is on breaker 6 now, like its switch\./);
+  assert.deepEqual(plain(keep), { words: "Keep it on 5", id: 1 });
+  assert.deepEqual([point(1).circuitId, point(1).switches, point(1).bottom.circuitId, point(1).bottom.switches.length], [1, undefined, 2, 1]);
+  assert.deepEqual([e(1).c.id, e(1).half.c.id, e(1).by], [1, 2, undefined]);
+  // Both circuits have it, each with the half that is on it.
+  assert.deepEqual([a.pointsOn(1).map(o => o.id), a.pointsOn(2).map(o => o.id)], [[1], [1, 3, 5]]);
+  assert.match(a.nameOn(point(1), 1), /top half/i);
+  assert.match(a.nameOn(point(1), 2), /bottom half/i);
+  const { mates, part } = a.matesOf(e(3), "", a.allEntries());
+  assert.deepEqual([plain(mates), plain(part)], [["1:1", "1:5"], { "1:1": "bottom" }]);
+  // Kept on its own breaker it is still switched. The rest of the outlet moves without it only if they differ.
+  a.linkHalf(point(1), "bottom", 1);
+  assert.equal(point(1).bottom.circuitId, 1);
+  a.linkPoint(point(1), 2);
+  assert.deepEqual([point(1).circuitId, point(1).bottom.circuitId], [2, 2]);
+  a.linkHalf(point(1), "top", 1);
+  assert.deepEqual([point(1).circuitId, point(1).bottom.circuitId], [1, 2]);
+  // Two halves alike are one outlet.
+  a.connect(e(5), e(1), "top");
+  assert.equal(point(1).bottom, undefined, "both switched, and on one breaker");
+  a.linkHalf(point(1), "bottom", 1);
+  a.disconnect(e(5), e(1));
+  assert.deepEqual(plain([point(1).circuitId, point(1).switches ?? null, point(1).bottom]), [2, null, { circuitId: 1 }], "taking the switch off leaves the breakers");
+  point(1).verification = confirmed();
+  a.deleteCircuitRecord(p.circuits[0]);
+  assert.deepEqual([point(1).circuitId, point(1).bottom.circuitId, point(1).verification.status === "confirmed"], [2, null, false]);
+  assert.ok(a.reviewItems(p).some(item => /bottom half/i.test(JSON.stringify(plain(item)))));
+});
+
+test("switch links are checked, and stay apart when a panel is copied", () => {
+  const a = app(), base = panel(), point = more => a.assertPanel({ ...base, points: [{ ...base.points[0], ...more }] }).points[0];
+  assert.deepEqual(plain([point({ link: 9, kind: "switch" }).link, point({ switches: [4, 4, 5] }).switches, point({ bottom: { circuitId: 2, switches: [4], junk: 1 } }).bottom]), [9, [4, 5], { circuitId: 2, switches: [4] }]);
+  assert.deepEqual(plain([point({ switches: [] }).switches ?? null, point({ bottom: { circuitId: 99 } }).bottom]), [null, { circuitId: null }]);
+  for (const bad of [{ link: 0 }, { link: "9" }, { switches: 4 }, { switches: ["4"] }, { switches: Array.from({ length: 13 }, (_, i) => i + 1) }, { bottom: 3 }, { bottom: { circuitId: "1" } }, { bottom: { circuitId: 1, switches: [0] } }])
+    assert.throws(() => point(bad), /switch link|lower half/);
+  const copy = { points: [{ id: 1, link: 9, box: { id: 3, place: 0 } }, { id: 2, switches: [9], box: { id: 3, place: 1 }, bottom: { circuitId: null, switches: [9, 12] } }] };
+  const fresh = plain(a.freshLinks(structuredClone(copy), [{ points: [{ id: 1, link: 9, box: { id: 3, place: 0 } }] }])).points;
+  assert.notEqual(fresh[0].link, 9);
+  assert.deepEqual([fresh[1].switches, fresh[1].bottom.switches, fresh[0].box.id === fresh[1].box.id, fresh[0].box.id === 3], [[fresh[0].link], [fresh[0].link, 12], true, false]);
+  assert.deepEqual(plain(a.freshLinks(structuredClone(copy), [])), copy, "nothing changes when no other panel uses them");
+});
+
+test("lights are round, two halves have two numbers, and whatever is hidden stays hidden", () => {
+  const a = app(), { e, point } = wired(a), at = { x: 0, y: 0 };
+  const lamp = a.markOf(e(3), at, 1), bare = a.markOf(e(4), at, 1);
+  assert.ok(lamp.lamp && bare.lamp && bare.h < lamp.h, "the number below a light only takes room once there is one");
+  assert.equal(a.markOf(e(1), at, 1).lamp, undefined);
+  assert.equal(a.cellAt(e(1), a.markOf(e(1), at, 1), { x: 0, y: -9 }).half, undefined);
+  a.linkHalf(point(1), "bottom", 2);
+  const split = a.markOf(e(1), at, 1);
+  assert.deepEqual([a.cellAt(e(1), split, { x: 0, y: -9 }).half, a.cellAt(e(1), split, { x: 0, y: 9 }).half, split.h], ["top", "bottom", a.markOf(e(3 - 2), at, 1).h]);
+  // From the front, a box for two is about as wide as it is high, like a real one.
+  const front = a.shapeOf({ rows: [[e(2), e(5)]], front: true });
+  assert.ok(Math.abs(front.w / front.h - 1) < .1 && front.cells[0].w < front.h * .6);
+  // A kind that is off is left out, except for what was picked, and what belongs to a setup that is shown.
+  a.hide("light");
+  assert.deepEqual([a.seenWith(null)(e(3)), a.seenWith(null)(e(1)), a.seenWith({ id: "1:3" })(e(3)), a.seenWith({ id: "1:5", mates: ["1:3"] })(e(3)), a.seenWith({ id: "1:5", mates: ["1:3"] }, true)(e(3))], [false, true, true, false, true]);
+  a.hide();
+  // Lines are off until someone wants them, or shows one setup.
+  a.connect(e(5), e(3));
+  a.connect(e(2), e(4));
+  assert.deepEqual([a.wiresOf({}, "1:5").length, plain(a.wiresOf({ wiring: {} }, "1:5")).map(w => [w.switches, w.on])], [0, [[["1:5"], true]]]);
+  a.lines(true);
+  assert.deepEqual(plain(a.wiresOf({}, "")).map(w => [!!w.on, !!w.dim]), [[false, false], [false, false]]);
+  assert.deepEqual(plain(a.wiresOf({}, "1:5")).map(w => [!!w.on, !!w.dim]).sort(), [[false, true], [true, false]]);
+  // One line joins them all, without going back to the switch each time.
+  assert.equal(a.joinUp([{ x: 0, y: 0 }, { x: 10, y: 0 }, { x: 20, y: 0 }]), "M0 0Q5 1.3 10 0M10 0Q15 1.3 20 0");
+});
+
+test("a map can show one breaker only, with the outlets that are half on it", () => {
+  const a = app(), { e, point } = wired(a), only = { panel: 1, circuit: 1 }, other = { panel: 1, circuit: 2 };
+  const keys = entries => plain(entries.map(entry => entry.p.id));
+  a.noRedraw();
+  a.linkHalf(point(1), "bottom", 2);
+  const all = a.allEntries(), on = one => keys(all.filter(entry => a.onBreaker(entry, one)));
+  assert.ok(on(only).includes(1) && on(other).includes(1), "an outlet that is half on a breaker belongs to both");
+  assert.deepEqual([keys(a.thingsOn(only)), keys(a.thingsOn(other))], [on(only), on(other)]);
+  assert.deepEqual([keys(a.thingsOn({ panel: 99, circuit: 1 })), a.bestFloor(only)], [[], null], "without a plan of the house there is no floor to go to");
+  assert.equal(a.countKinds([{ kind: "light" }, { kind: "switch" }, { kind: "light" }, { kind: "outlet" }]), "1 outlet, 1 switch, 2 lights");
+  // Kinds that were off come back, so the whole breaker shows. What isn't on it doesn't, also when it is picked.
+  a.hide("outlet", "switch", "light", "other");
+  const view = { pick: null };
+  a.showOnly(view, other);
+  assert.deepEqual(keys(all.filter(a.seenWith(null))), on(other));
+  const off = all.find(entry => !a.onBreaker(entry, other));
+  assert.equal(a.seenWith({ id: off.key })(off), false);
+  assert.equal(a.seenWith({ id: off.key, mates: [] }, true)(off), true, "what a switch controls can be on any breaker");
+  a.hide();
+  a.showOnly(view, null);
+  assert.deepEqual(keys(all.filter(a.seenWith(null))), keys(all));
+});
+
+test("what is shown on the map lasts for the session", () => {
+  const kept = new Map(), sessionStorage = { getItem: key => kept.get(key) ?? null, setItem: (key, value) => kept.set(key, value) }, a = app({ sessionStorage });
+  wired(a);
+  a.noRedraw();
+  const view = { pick: { key: "1:3" } };
+  a.toggleShown("light", view);
+  a.toggleShown("lines", view);
+  assert.equal(view.pick, null, "what was picked goes with its kind");
+  const again = app({ sessionStorage }), { e } = wired(again);
+  again.readShown();
+  assert.deepEqual([again.seenWith(null)(e(3)), again.seenWith(null)(e(1))], [false, true]);
+  for (const broken of ["{", "7", '{"off":["walls"],"lines":"yes"}']) {
+    kept.set("panelbook.map", broken);
+    again.readShown();
+    assert.equal(again.seenWith(null)(e(1)), true);
+  }
+});
+
+test("windows, doors, counters and ceilings have the usual height until someone changes it", () => {
+  const a = app(), walls = [{ id: 1, x1: 0, y1: 0, x2: 144, y2: 0 }], door = { id: 1, wall: 1, at: 40, width: 30, flip: 0 }, window = { ...door, kind: "window" };
+  assert.deepEqual(plain([a.spanOf(door), a.spanOf(window), a.ceilingOf({}), a.counterTop({})]), [{ bottom: 0, top: 80 }, { bottom: 36, top: 80 }, 96, 36]);
+  assert.deepEqual(plain([a.spanOf({ ...door, top: 84 }), a.spanOf({ ...window, bottom: 0, top: 90 }), a.spanOf({ ...window, bottom: 78 })]), [{ bottom: 0, top: 84 }, { bottom: 0, top: 90 }, { bottom: 78, top: 84 }]);
+  const room = { id: 1, name: "Den", walls, doors: [{ ...window, top: 90, bottom: 0 }], counters: [{ id: 1, x: 60, y: 0, w: 84, h: 25, top: 42 }], ceiling: 120 };
+  assert.deepEqual(plain(a.assertRooms([{ ...room, junk: 1 }])), [room]);
+  for (const bad of [{ ceiling: 0 }, { ceiling: 300 }, { doors: [{ ...window, bottom: -1 }] }, { doors: [{ ...door, top: 1.5 }] }, { counters: [{ ...room.counters[0], top: "36" }] }])
+    assert.throws(() => a.assertRooms([{ ...room, ...bad }]), /room plan|height/i, JSON.stringify(bad));
+  // An outlet above a counter goes up with it.
+  const { room: den, key } = furnished(a, [["outlet", 100, 0]], r => r.counters.push({ id: 1, x: 60, y: 0, w: 84, h: 25, top: 42 }));
+  assert.equal(a.heightOf(den, [key(1)]), 50);
 });
 
 test("a wall is seen from the side someone stands on", () => {

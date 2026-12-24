@@ -1,3 +1,39 @@
+# Panelbook 0.6.0-beta.14
+
+**One breaker at a time**
+
+- Select a breaker and choose **See outlets** to see everything on it, on the plan of the
+  whole house. **Table** lists the same things in the outlet table. Without a plan of the
+  house, the table opens right away.
+- On the whole house and in a room, **All breakers** shows only what is on one breaker.
+
+**Switches and what they control**
+
+- Lights are round now, because they are the lights themselves and not their switches.
+- Tap a switch, then **Choose what it controls**, then tap lights, outlets or devices.
+  **Whole house** shows the other rooms while you choose. Afterward, tap a switch or a
+  light to show what belongs together. This is optional.
+- A breaker that is missing on one side is filled in when you link the two.
+- The top and bottom half of an outlet can differ, in their switch, their breaker or both.
+
+**Maps**
+
+- Buttons under the map show or hide outlets, switches, lights and other devices. **Lines**
+  draws lines from switches to what they control. It starts off.
+- **Outlets** and **Room** switch between editing the outlets and editing the room.
+- On a wall, **Room** changes heights only: windows, doors, counters and the ceiling. Until
+  you enter one, the usual height is used.
+- Gang boxes are narrower when you see a wall from the front.
+
+**AI agents**
+
+- Agents can read and set what a switch controls, the two halves of an outlet, and the
+  heights of windows, doors, counters and ceilings.
+
+Hosted beta image: `ghcr.io/chasemsutton/panelbook:beta`. Redeploy to update.
+
+---
+
 # Panelbook 0.6.0-beta.13
 
 **Gang boxes and walls**

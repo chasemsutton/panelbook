@@ -762,7 +762,9 @@ body:has(#compareDialog[open]) { overflow:hidden }
 #selectionInfo strong { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:3; overflow:hidden; overflow-wrap:anywhere; font-size:17px; line-height:1.25; letter-spacing:-.03em }
 #selectionInfo span { display:flex; flex-wrap:wrap; gap:0 8px; color:var(--muted); font-size:13px; margin-top:1px }
 #selectionInfo b { color:var(--focus); font-weight:600 }
-#assignOutlets { min-height:43px }
+.inspector-actions { display:flex; gap:8px }
+.inspector-actions .button { flex:1 1 auto; min-height:43px; padding-inline:8px; white-space:nowrap }
+.inspector-actions:has(#seeOutlets:not([hidden])) #assignOutlets span { display:none }
 [data-icon] { line-height:0 }
 #toggleEditor { display:none }
 .editor { display:grid; gap:6px }
@@ -897,12 +899,11 @@ dialog:focus { outline:none }
   .side-area { display:contents }
   .inspector { position:sticky; bottom:0; z-index:8; box-shadow:0 -5px 24px #2a1e4b1a; gap:11px 8px; padding:11px 14px 13px; max-height:70dvh; overflow:auto }
   .inspector header .icon-btn { width:38px }
-  .inspector>:is(#assignOutlets,#toggleEditor) { grid-column:auto; padding:8px 6px; min-height:42px }
+  .inspector-actions .button { padding:8px 6px; min-height:42px }
   #toggleEditor { display:inline-flex }
-  #assignOutlets[hidden]+#toggleEditor { grid-column:1/-1 }
   #toggleEditor svg { width:16px; color:var(--muted); transition:transform .15s }
   #toggleEditor[aria-expanded=true] svg { transform:rotate(180deg) }
-  #toggleEditor[aria-expanded=false]~* { display:none }
+  .inspector-actions:has(#toggleEditor[aria-expanded=false])~* { display:none }
   .editor select,.amp-entry { font-size:16px }
   #connected:not(:empty) { max-height:18dvh; overflow:auto; padding-top:11px }
   .breaker-row { scroll-margin-bottom:calc(var(--sheet,150px) + 14px) }
@@ -979,6 +980,7 @@ dialog:focus { outline:none }
   .directory-heading { flex-wrap:wrap; gap:8px }
   .directory-heading h2 { font-size:18px }
   .room-tools { margin:0 0 10px }
+  .points-section #tableOnly { margin:0 0 14px }
   .segments button,#organizeBtn { font-size:12px; padding:7px 9px }
   #roomBoard { padding:0 }
   .filters { flex-wrap:wrap; gap:6px }
@@ -1045,7 +1047,6 @@ dialog:focus { outline:none }
 .plan-dialog header { grid-column:1/-1; display:flex; align-items:center; gap:9px; padding:12px 14px; border-bottom:1px solid var(--line) }
 .plan-dialog header .icon-btn { width:39px; min-height:39px }
 #planName { flex:1; min-width:0; font-size:20px; font-weight:700; letter-spacing:-.03em; border:1px solid transparent; border-radius:9px; background:none; padding:4px 8px; text-overflow:ellipsis }
-#planName:read-write { border-color:#dcd8e6; background:var(--paper) }
 .plan-stage { position:relative; min-width:0; min-height:0; background:var(--paper) }
 .plan-stage>svg { position:absolute; inset:0; width:100%; height:100%; stroke-width:initial; user-select:none; -webkit-user-select:none }
 .plan-stage>svg { touch-action:none }
@@ -1060,8 +1061,17 @@ dialog:focus { outline:none }
 .plan-tools button { display:grid; justify-items:center; gap:3px; padding:7px 2px; border:1px solid transparent; border-radius:11px; font-size:12px; font-weight:600; color:var(--muted) }
 .plan-tools svg { width:21px; height:21px }
 .plan-tools [aria-pressed=true] { background:var(--tint); color:var(--focus) }
-/* These add something each time, so they look like buttons and not like a choice of tool. */
-.plan-tools [data-add] { background:white; border-color:#dfdce8; box-shadow:0 1px 2px #17233812; color:var(--ink) }
+/* These add something each time, so they look like buttons and not like a choice of tool. The ones that show and hide things look the same, without a plus. */
+.plan-tools :is([data-add],[data-show]) { background:white; border-color:#dfdce8; box-shadow:0 1px 2px #17233812; color:var(--ink) }
+.plan-tools [data-show] { transition:opacity .15s }
+.plan-tools [data-show][aria-pressed=false] { opacity:.42; box-shadow:none; background:none }
+.plan-tools [data-show].outlet svg { stroke:#34304a }
+.plan-tools [data-show].switch svg { stroke:#2f66bd }
+.plan-tools [data-show].light svg { stroke:#a87400 }
+.plan-tools [data-show].other svg { stroke:#16796d }
+.plan-tools [data-show].lines svg { stroke:var(--focus); stroke-width:2.2; stroke-linecap:round }
+.plan-tools [data-show].lines path { stroke-dasharray:.4 4 }
+.plan-tools [data-show].lines circle { fill:var(--focus); stroke:none }
 .plan-tools [data-add] span { position:relative; display:grid }
 .plan-tools [data-add] .plus { position:absolute; right:-9px; bottom:-3px; outline:2px solid white }
 .plus { flex:none; width:14px; height:14px; border-radius:50%; background:linear-gradient(white,white) center/8px 1.8px no-repeat,linear-gradient(white,white) center/1.8px 8px no-repeat,var(--focus) }
@@ -1077,6 +1087,9 @@ dialog:focus { outline:none }
 #iconNow { display:flex; align-items:center; gap:10px; width:100%; min-height:46px; padding:6px 13px 6px 8px; border:1px solid #dcd8e6; border-radius:10px; background:white; color:var(--ink); font-size:15px; font-weight:600; text-align:left }
 #iconNow span:nth-child(2) { flex:1 }
 #iconNow b { color:var(--focus); font-size:13px }
+#editHalves { display:flex; align-items:center; gap:8px; width:100%; min-height:42px; margin:-4px 0 12px; padding:4px 13px; border-radius:10px; background:var(--paper); color:var(--ink); font-size:14px; font-weight:600 }
+#editHalves span { flex:1; color:var(--muted); text-align:left }
+#editHalves b { color:var(--focus); font-size:13px }
 #iconGrid { display:grid; grid-template-columns:repeat(auto-fill,minmax(76px,1fr)); gap:6px }
 #iconGrid button { display:flex; flex-direction:column; align-items:center; gap:5px; min-height:66px; padding:9px 2px 7px; border:1px solid var(--line); border-radius:11px; background:white; color:var(--ink); font-size:11.5px; font-weight:600; line-height:1.2; text-align:center }
 #iconGrid svg { width:26px; height:26px; flex:none; fill:none; stroke:#17756a; stroke-width:1.7; stroke-linejoin:round; stroke-linecap:round }
@@ -1086,8 +1099,8 @@ dialog:focus { outline:none }
 .plan-chosen>div { flex:1; min-width:0 }
 .plan-dialog .plan-chosen :is(h3,p) { margin:0 }
 .quiet-danger { margin-top:12px; padding:9px 0; color:#b0392b; font-weight:600; font-size:13px }
-.plan-row { border-radius:11px }
-.plan-row>button>span:not(.breaker-tag) { flex:1; min-width:0 }
+.plan-row { border-radius:11px; scroll-margin-top:56px }
+.plan-row>button>span:not(.breaker-tag,.tag-pair) { flex:1; min-width:0 }
 .plan-row em { flex:none; font-style:normal; font-size:12.5px; color:var(--muted) }
 .plan-row .breaker-tag { min-width:42px; min-height:34px; font-size:13px }
 .plan-row>button { display:flex; align-items:center; gap:11px; width:100%; text-align:left; padding:8px; border-radius:11px }
@@ -1136,6 +1149,7 @@ dialog:focus { outline:none }
 .plan-spot.light { --type:#a87400; --plate:#ffcf4d; --on:#402c00 }
 .plan-spot.other { --type:#16796d }
 .plan-spot .plate { fill:var(--plate); stroke:white; stroke-width:1.4 }
+.plan-gang.slim .plan-spot text { font-size:11px; letter-spacing:-.02em }
 .plan-spot .symbol { fill:none; stroke:var(--on); stroke-width:1.9; stroke-linejoin:round; stroke-linecap:round }
 .plan-spot text { fill:var(--on); stroke:none; font:700 12px/1 "Segoe UI",system-ui,sans-serif; text-anchor:middle; dominant-baseline:central }
 .plan-spot.loose { --plate:white; --on:var(--type) }
@@ -1145,6 +1159,50 @@ dialog:focus { outline:none }
 .plan-spot.dot.loose .plate { stroke-width:1.8 }
 .plan-spot:is(.picked,.mate) { --plate:var(--focus); --on:white }
 .plan-spot:is(.picked,.mate) .plate { stroke:white }
+/* A light is round, and stays yellow when it is lit up. A ring around it says so instead. */
+.plan-spot.lamp:is(.picked,.mate):not(.loose) { --plate:#ffcf4d; --on:#402c00 }
+.plan-spot.lamp.loose:is(.picked,.mate) { --plate:white; --on:#a87400 }
+.plan-spot.lamp.loose:is(.picked,.mate) .plate { stroke:var(--type) }
+.plan-spot .halo { display:none; fill:none; stroke:var(--focus); stroke-width:2.6 }
+.plan-spot:is(.picked,.mate) .halo { display:inline }
+.plan-spot.lamp .symbol { stroke-width:2.1 }
+.plan-spot.lamp .under { fill:#6b4a00; stroke:white; stroke-width:3.4; stroke-linejoin:round; paint-order:stroke; font-size:11.5px }
+.plan-spot.lamp:is(.picked,.mate) .under { fill:var(--focus) }
+.plan-spot.dot.light:is(.picked,.mate) .plate { fill:#ffcf4d; stroke:var(--focus); stroke-width:3.4 }
+.plan-spot .bulb { fill:#ffcf4d; stroke:none }
+.plan-gang .plan-spot.light:not(.loose,.picked,.mate) { --plate:#fff7dc; --on:#6b4a00 }
+.plan-gang .plan-spot.light:not(.loose,.picked,.mate) .plate { stroke:#d9b44a }
+.glow { opacity:.62; stroke:none; pointer-events:none }
+.glow.lit { opacity:1 }
+/* Two halves of an outlet that differ. */
+.plan-spot .socket rect { fill:white; stroke:none }
+.plan-spot .socket text { fill:#34304a }
+.plan-spot .socket.switched rect { fill:#2f66bd }
+.plan-spot .socket.away { opacity:.45 }
+.plan-spot .socket:is(.switched,.lit) text { fill:white }
+.plan-spot .socket.lit rect { fill:var(--focus); stroke:white; stroke-width:1.2 }
+.plan-spot.split.loose { --plate:#34304a }
+.plan-spot.split.mate:not(.picked) { --plate:#34304a }
+.by-switch circle { fill:#2f66bd; stroke:white; stroke-width:1.5 }
+.plan-spot .by-switch .symbol { stroke:white; stroke-width:2.6 }
+/* What a switch controls. */
+.plan-wire { fill:none; stroke:#8f86ad; stroke-linecap:round; pointer-events:none }
+.plan-wire.dim { opacity:.4 }
+.plan-wire.edge { stroke:white }
+.plan-wire.on { stroke:var(--focus) }
+.link-note { margin:4px 0 10px; padding:9px 12px; border-radius:10px; background:var(--tint); color:var(--ink)!important }
+.link-note .detail-link { margin-left:5px; padding:3px 0; font-weight:700 }
+.wire-loads [aria-pressed=true] { border-color:#bbabfa; background:var(--tint); color:var(--focus) }
+.plan-tray button>span:not(.breaker-tag) small { display:block; font-weight:500; color:var(--muted) }
+.plan-dialog h4 { margin:10px 0 -3px; color:var(--muted); font-size:12.5px; font-weight:600 }
+.half-choice { display:grid; grid-template-columns:repeat(3,1fr); gap:8px; margin-top:4px }
+.half-choice button { display:grid; justify-items:center; gap:6px; padding:10px 4px 9px; border:1px solid #dfdce8; border-radius:12px; background:white; box-shadow:0 1px 2px #17233812; font-size:13px; font-weight:600 }
+.half-choice svg { width:32px; height:44px; stroke:none }
+.half-choice .plate { fill:#34304a }
+.half-choice rect:not(.plate) { fill:#ffffff40 }
+.half-choice rect.on { fill:#5b8fe0 }
+.tag-pair { flex:none; display:flex; gap:3px }
+.plan-row .tag-pair .breaker-tag { min-width:30px }
 .plan-spot .ring { fill:#6945db2e; stroke:none }
 .plan-spot.faded { opacity:.3 }
 /* A gang box, or one device above another. The line and the pin sit in the wall behind them. */
@@ -1186,6 +1244,10 @@ dialog:focus { outline:none }
 #wallCanvas .cabinet { fill:#e6e2ef; stroke:#cbc5dc; stroke-width:1 }
 #wallCanvas .worktop { fill:#a9a2c0 }
 #wallCanvas .guide { fill:none; stroke:var(--focus); stroke-width:1; stroke-dasharray:3 4; opacity:.6 }
+#wallCanvas .chosen { fill:#6945db1f; stroke:var(--focus); stroke-width:2 }
+#wallCanvas .hold { fill:white; stroke:var(--focus); stroke-width:2; cursor:ns-resize }
+#wallCanvas .hold-arrow { fill:none; stroke:var(--focus); stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round; pointer-events:none }
+#wallMode { position:absolute; top:10px; left:10px; box-shadow:0 1px 5px #17233820 }
 #wallCanvas .measure { fill:none; stroke:var(--focus); stroke-width:1.6 }
 #wallCanvas .tall rect { fill:var(--focus) }
 #wallCanvas .tall text { fill:white; font:700 12px/1 "Segoe UI",system-ui,sans-serif; text-anchor:middle; dominant-baseline:central }
@@ -1203,6 +1265,8 @@ dialog:focus { outline:none }
 .wall-row [aria-pressed=true] { background:var(--tint); border-color:#bbabfa; color:var(--focus) }
 #wallPanel .wall-add { height:auto; padding:0; border:0; margin-top:11px }
 #wallPanel .wall-add+h3 { margin-top:14px }
+.room-name { flex:1 1 200px }
+.plan-select.room-name input { width:100%; max-width:320px }
 .how-high { flex:none; color:var(--muted); font-size:12.5px; font-style:normal; font-weight:600 }
 .plan-head h3 small { color:var(--muted); font-size:12.5px; font-weight:500 }
 .plan-grip { fill:white; stroke:var(--focus) }
@@ -1220,6 +1284,29 @@ circle.plan-join.off { fill:#cf8a1f }
 :is(#houseFloors,#pickTabs) [aria-pressed=true] { background:var(--tint); color:var(--focus) }
 #houseFloors i { position:absolute; top:5px; right:5px; width:8px; height:8px; border-radius:50%; background:var(--focus) }
 #houseFit,#planFit,#pickFit { position:absolute; right:12px; bottom:12px }
+/* Shows one breaker only. The menu itself lies unseen on top of its button, so it looks the same everywhere. */
+.plan-only { position:absolute; left:10px; top:10px; display:flex; max-width:min(300px,calc(100% - 20px)); min-height:38px; border:1px solid var(--line); border-radius:19px; background:white; box-shadow:0 2px 9px #1723381f; font-size:13px; font-weight:600 }
+.plan-only[hidden],.plan-only>[hidden] { display:none }
+.plan-only label { position:relative; display:flex; align-items:center; gap:7px; min-width:0; padding:0 14px 0 11px }
+.plan-only span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+.plan-only svg { flex:none; width:16px; height:16px; stroke:var(--muted) }
+.plan-only select { position:absolute; inset:0; width:100%; height:100%; opacity:0; font-size:16px; cursor:pointer }
+.plan-only:focus-within { outline:3px solid var(--focus); outline-offset:1px }
+.plan-only.on { background:var(--focus); border-color:var(--focus); color:white }
+.plan-only.on label { padding-right:4px }
+.plan-only.on svg { stroke:white }
+.plan-only button { flex:none; width:36px; font-size:20px; line-height:1; color:inherit }
+#tableOnly { margin:0 24px 16px; padding:11px; border:1px solid var(--line); border-radius:13px; background:var(--tint) }
+#tableOnly[hidden] { display:none }
+#tableOnly>div { flex:1; min-width:0 }
+#tableOnly h3 { font-size:16px; overflow-wrap:anywhere }
+#tableOnly p { font-size:13px; color:var(--muted) }
+#tableOnly .icon-btn { flex:none; margin-left:0 }
+.one-breaker :is(.directory-search,#addPointBtn,#organizeBtn) { display:none }
+#planWide { position:absolute; right:12px; top:12px; display:flex; align-items:center; gap:7px }
+#planWide[hidden] { display:none }
+#planWide svg { width:18px; height:18px }
+.plan-dialog .wire-rest { margin:16px 0 0 }
 #housePanel input { min-height:39px; width:150px; font-size:16px; border:1px solid #dcd8e6; border-radius:9px; padding:5px 10px; color:var(--ink) }
 /* Arrows to buildings that are out of view. */
 .plan-away button { position:absolute; display:flex; align-items:center; gap:6px; max-width:170px; min-height:36px; padding:5px 13px 5px 9px; border:1px solid var(--line); border-radius:18px; background:white; box-shadow:0 2px 9px #1723381f; font-size:13px; font-weight:600 }
@@ -1283,21 +1370,23 @@ circle.plan-join.off { fill:#cf8a1f }
   .circuit-form .detail-shows { grid-column:auto }
   .circuit-form input,.circuit-form select { font-size:16px!important }
   .plan-dialog { width:100vw; height:100dvh; border-radius:0 }
-  /* The space under the plan is always the same height, so the plan stays put between viewing and editing. */
-  .plan-dialog { --under:calc(max(248px,30dvh) + env(safe-area-inset-bottom)) }
+  .plan-dialog { --under:calc(max(264px,31dvh) + env(safe-area-inset-bottom)) }
   .plan-dialog[open] { grid-template:auto minmax(0,1fr) auto / minmax(0,1fr) }
   .plan-dialog header { padding:9px }
   .plan-dialog>div:last-child { grid-area:3/1; border-left:0; border-top:1px solid var(--line); padding:12px 14px calc(12px + env(safe-area-inset-bottom)); height:var(--under) }
   .plan-dialog .plan-tools { align-self:start; height:68px; border-bottom:1px solid var(--line); background:white; z-index:1 }
-  .plan-dialog.editing>div:last-child { margin-top:68px; height:calc(var(--under) - 68px); border-top:0 }
-  /* With nothing waiting for a place, moving outlets needs less room, so the plan gets it. */
-  .plan-dialog.compact { --under:calc(236px + env(safe-area-inset-bottom)) }
+  .plan-dialog.snug { --under:calc(236px + env(safe-area-inset-bottom)) }
+  .plan-dialog.tooled>div:last-child { margin-top:68px; height:calc(var(--under) - 68px); border-top:0 }
+  /* While editing, what is being changed matters more than the name of the room. */
+  #planDialog.editing #planName { display:none }
+  #planMode { flex:1 }
+  #planMode button { flex:1 }
   .plan-head { top:-12px; margin-top:-12px }
   #wallDialog { --under:calc(max(296px,37dvh) + env(safe-area-inset-bottom)) }
   #wallDialog header { flex-wrap:wrap }
   #wallSides { order:1; flex:1 0 100% }
   #houseDialog { --under:calc(212px + env(safe-area-inset-bottom)) }
-  #houseDialog.editing { --under:calc(250px + env(safe-area-inset-bottom)) }
+  #houseDialog.tooled { --under:calc(250px + env(safe-area-inset-bottom)) }
 }
 @media print { body>.topbar,body>.page,.message { display:none!important } }
 

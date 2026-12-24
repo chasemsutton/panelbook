@@ -32,7 +32,7 @@ else:
     import agent_api
 
 
-VERSION = "0.6.0-beta.13"
+VERSION = "0.6.0-beta.14"
 ROOT = Path(sys.executable if getattr(sys, "frozen", False) else __file__).resolve().parent
 PROGRAM_LAYOUT = ROOT.name.lower() == "program"
 APP_ROOT = ROOT.parent if PROGRAM_LAYOUT else ROOT
@@ -255,6 +255,30 @@ def validate_spot(value):
     return {"x": value["x"], "y": value["y"], **({"face": value["face"]} if value.get("face") else {})}
 
 
+MOST_SWITCHES = 12
+
+
+def validate_switches(point, circuit_ids):
+    """A switch that controls something has a link, and what it controls lists the links of its switches.
+
+    An outlet whose halves differ keeps the lower one in "bottom". Links to switches that are gone mean nothing and do no harm."""
+    def links(value):
+        if value is None:
+            return {}
+        if not isinstance(value, list) or len(value) > MOST_SWITCHES or not all(valid_id(link) for link in value):
+            raise ApiError(400, "Invalid switch link.")
+        return {"switches": list(dict.fromkeys(value))} if value else {}
+
+    if point.get("link") is not None and not valid_id(point["link"]):
+        raise ApiError(400, "Invalid switch link.")
+    clean, bottom = {**({"link": point["link"]} if point.get("link") else {}), **links(point.get("switches"))}, point.get("bottom")
+    if bottom is not None:
+        if not isinstance(bottom, dict) or bottom.get("circuitId") is not None and not valid_id(bottom["circuitId"]):
+            raise ApiError(400, "Invalid lower half of an outlet.")
+        clean["bottom"] = {"circuitId": bottom.get("circuitId") if bottom.get("circuitId") in circuit_ids else None, **links(bottom.get("switches"))}
+    return clean
+
+
 def validate_rooms(rooms):
     """Room plans use whole inches. Outlets refer to a room by its name."""
     def clean_items(items, limit, fields):
@@ -294,7 +318,16 @@ def validate_rooms(rooms):
             elif source.get("kind") in ("single", "double", "sliding", "window"):
                 door["kind"] = source["kind"]
         counters = clean_items(room.get("counters"), 100, {"x": place, "y": place, "w": size, "h": size})
-        clean.append({"id": room["id"], "name": name.strip(), "walls": walls, "doors": doors, "counters": counters})
+        plan = {"id": room["id"], "name": name.strip(), "walls": walls, "doors": doors, "counters": counters}
+        # Heights in inches from the floor, for whatever isn't as high as usual.
+        for source, target, key, low in ([(source, door, "top", 1) for door, source in zip(doors, room["doors"])]
+                                         + [(source, door, "bottom", 0) for door, source in zip(doors, room["doors"]) if door.get("kind") == "window"]
+                                         + [(source, counter, "top", 1) for counter, source in zip(counters, room["counters"])] + [(room, plan, "ceiling", 1)]):
+            if source.get(key) is not None:
+                if type(source[key]) is not int or not low <= source[key] <= 240:
+                    raise ApiError(400, "Invalid height in a room plan.")
+                target[key] = source[key]
+        clean.append(plan)
     return clean
 
 
@@ -467,6 +500,7 @@ def validate_home(home):
                 if type(point["height"]) is not int or not 1 <= point["height"] <= 240:
                     raise ApiError(400, "Invalid outlet height.")
                 extra["height"] = point["height"]
+            extra.update(validate_switches(point, circuit_ids))
             spot = {"spot": validate_spot(point["spot"])} if room.strip() and point.get("spot") is not None else {}
             # Devices with the same box id share one gang box, in order from left to right.
             box = point.get("box")
