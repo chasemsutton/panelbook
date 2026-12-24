@@ -6,7 +6,7 @@ Panelbook runs in Docker Compose inside a Linux VM. The default `compose.yaml` p
 
 ### Beta channel
 
-The redesign is available as `ghcr.io/chasemsutton/panelbook:beta`. Use
+Versions being tried out before release are published as `ghcr.io/chasemsutton/panelbook:beta`. Use
 `compose.beta.yaml`, or change only the image tag from `latest` to `beta` in
 your existing Arcane project, then redeploy. Keep the existing environment,
 ports, and `panelbook-data` volume. Beta and stable are alternative images for
@@ -100,7 +100,13 @@ When `PANELBOOK_PUBLIC_SCHEME=https`, use the HTTPS domain for login. The direct
 
 ## Create accounts and share homes
 
-Get the one-time first-account setup code from the container logs (`docker compose logs panelbook`, or the container's logs in Arcane). Enter it on the setup page at your chosen HTTP or HTTPS URL to create the super admin login. Keep the code and logs private. The super admin can open **Admin settings** to create users, assign or remove ordinary admins, and make setup codes. Any admin can create and delete standard users, reset their passwords, and make or revoke setup codes. A one-time code is consumed by the first successful registration; an unlimited-use code works until an admin revokes it. By default, anyone who can reach the sign-in page can choose **Create account** and register without a code. The super admin can enable **Require a setup code for new accounts** in **Admin settings**; then give each new user a code to register. Admins can still create accounts directly in **Admin settings**. Codes are shown only once when created. The super admin account cannot be deleted or demoted in the app; ordinary admins cannot manage other admins. The owner of a home can use **Share home** to grant **Viewer** access (read, print, and export) or **Editor** access (change panels). Only the owner can change or remove a share. A new user also receives a private home. Users can change their own passwords from **Password**. A deleted user's homes move to the admin who deleted them. A home's owner can delete it with **Delete home**, and someone it is shared with can use **Leave home**. Every account keeps at least one home.
+Get the one-time first-account setup code from the container logs (`docker compose logs panelbook`, or the container's logs in Arcane). Enter it on the setup page at your chosen HTTP or HTTPS URL to create the super admin login. Keep the code and logs private. The super admin can open **Admin settings** to create users, assign or remove ordinary admins, and make setup codes. Any admin can create and delete standard users, reset their passwords, and make or revoke setup codes. A one-time code is consumed by the first successful registration; an unlimited-use code works until an admin revokes it. On a new server, creating an account needs a setup code, so give one to each new user. To let anyone who can reach the sign-in page create an account, choose that during setup, or turn off **Require a setup code for new accounts** in **Admin settings**. Updating a server does not change its setting. Admins can also create accounts directly in **Admin settings**. Codes are shown only once when created. The super admin account cannot be deleted or demoted in the app; ordinary admins cannot manage other admins. The owner of a home can use **Share home** to grant **Viewer** access (read, print, and export) or **Editor** access (change panels). They type the other person's exact username; only admins can see the list of users. Only the owner can change or remove a share. A new user also receives a private home. Users can change their own passwords from **Password**. A deleted user's homes move to the admin who deleted them. A home's owner can delete it with **Delete home**, and someone it is shared with can use **Leave home**. Every account keeps at least one home.
+
+### Limits on a server open to the internet
+
+Panelbook slows down password guessing and mass sign-ups by address, and limits how much each account can store. In HTTPS mode it reads the visitor's address from the `X-Forwarded-For` header, which the example NGINX configuration sets. If another proxy sits in front of NGINX, have NGINX restore the visitor's real address first (for example with `set_real_ip_from` and `real_ip_header`); otherwise visitors who arrive through the same proxy share one limit.
+
+If you can reach the server from the internet, keep **Require a setup code for new accounts** on unless you want strangers to be able to register.
 
 ### Upgrade an existing installation to super admin
 
@@ -143,6 +149,8 @@ docker compose start panelbook
 Sign in with the login created on Windows. The home and sharing data are preserved. Remove `old-data` from the VM after verifying the migration and keeping a separate backup.
 
 ## Back up and update
+
+Panelbook keeps recent copies of each home, under **Files & account → Earlier versions**. They are in the same database, so they do not replace a backup.
 
 The SQLite database lives in the `panelbook-data` volume. Stop the server (in Arcane, stop the project) before copying a backup so the SQLite database and its write-ahead log are consistent:
 

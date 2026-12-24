@@ -9,7 +9,11 @@
   const touch = window.matchMedia("(pointer:coarse)");
   const calm = window.matchMedia("(prefers-reduced-motion:reduce)");
   const SORT_FIELDS = {circuits:["assignment","name","voltage","amps","gauge","labelMode"],points:["circuitId","name","location","id"]};
-  const GAUGES = {"14":15,"12":20,"10":30,"8":40,"6":55,"4":70,"2":95,"1/0":125};
+  // Cautious household limits in amps, the 60 °C column. Wire is copper unless its circuit says aluminum.
+  const WIRE_SIZES = ["14","12","10","8","6","4","3","2","1","1/0","2/0","3/0","4/0","250"];
+  const WIRE_AMPS = {copper:{"14":15,"12":20,"10":30,"8":40,"6":55,"4":70,"3":85,"2":95,"1":110,"1/0":125,"2/0":145,"3/0":165,"4/0":195,"250":215},
+    aluminum:{"12":15,"10":25,"8":35,"6":40,"4":55,"3":65,"2":75,"1":85,"1/0":100,"2/0":115,"3/0":130,"4/0":150,"250":170}};
+  const MAX_CIRCUITS = 168;
   const VERIFICATION_LABELS = {unverified:"Unverified",confirmed:"Confirmed","needs-recheck":"Needs rechecking"};
   const PROTECTION_LABELS = {unknown:"Unknown / not recorded",none:"No GFCI / AFCI",gfci:"GFCI",afci:"AFCI",dual:"GFCI + AFCI"};
   const emptyVerification = () => ({status:"unverified",verifiedAt:"",verifiedBy:""});
@@ -34,7 +38,9 @@
   let localPresenceTimer = null;
   let savedHomes = new Map();
   let saveQueue = Promise.resolve();
-  let saveBlocked = false;
+  // Why edits aren't on the server yet: null, or {kind,message}. Refused ones wait until they change or are dropped.
+  let saveTrouble = null, retryTimer = null, retryCount = 0, draftTimer = null, draftKept = true, leaving = false;
+  const refusedHomes = new Map();
   let appEventsWired = false;
   let resetUserId = null;
   let detailCircuitId = null;
@@ -45,10 +51,17 @@
     const options={method,credentials:"same-origin",headers:{}};
     if(data!==undefined){options.headers["Content-Type"]="application/json";options.body=JSON.stringify(data);}
     if(method!=="GET" && csrfToken)options.headers["X-Panelbook-CSRF"]=csrfToken;
-    const response=await fetch(path,options);
-    const result=await response.json();
-    if(!response.ok){const error=Error(result.error||`Request failed (${response.status}).`);error.status=response.status;throw error;}
-    return result;
+    if(method==="PUT" && currentVersion)options.headers["X-Panelbook-Version"]=currentVersion;
+    // A phone that lost its signal can leave a request hanging for minutes.
+    options.signal=AbortSignal.timeout?.(method==="POST"?120000:45000);
+    let response,result;
+    try{response=await fetch(path,options);}
+    catch{throw Error("Panelbook can't be reached right now.");}
+    try{result=await response.json();}
+    catch{throw Object.assign(Error("Panelbook can't be reached right now."),{status:response.ok?503:response.status});}
+    if(response.ok)return result;
+    if(response.status===401 && currentUser)askSignIn();
+    throw Object.assign(Error(result.error||`Request failed (${response.status}).`),{status:response.status});
   }
 
   function homeSnapshot(h) { return JSON.stringify({name:h.name,panels:h.panels,rooms:h.rooms||[],floors:h.floors||[]}); }
@@ -71,12 +84,14 @@
     workbook={version:4,homes,nextHomeId:Math.max(...homes.map(h=>h.id))+1,nextPanelId:Math.max(...homes.flatMap(h=>h.panels.map(p=>p.id)))+1,selectedHomeId:selectedHome.id,selectedPanelId:selectedPanel.id};
     state=selectedPanel;
     savedHomes=new Map(homes.map(h=>[h.id,homeSnapshot(h)]));
-    saveBlocked=false;
+    refusedHomes.clear();
+    showSaveState();
     return true;
   }
 
   // An AI agent, another person or another tab may be working on the same home.
-  const unsavedEdits = () => saveBlocked || workbook.homes.some(h=>h.role!=="viewer" && homeSnapshot(h)!==savedHomes.get(h.id));
+  const isUnsaved = h => h.role!=="viewer" && savedHomes.has(h.id) && homeSnapshot(h)!==savedHomes.get(h.id);
+  const unsavedEdits = () => workbook.homes.some(isUnsaved);
   function midEdit(typing=true) {
     const live=["planDialog","houseDialog","apiDialog"],field=document.activeElement;
     return !!(planView?.drag || planView?.pinch || houseView?.drag || houseView?.pinch || document.querySelector(".dragging,.drag-ready"))
@@ -92,10 +107,12 @@
   }
   let pulling=false;
   async function pullChanges() {
-    if(pulling || !currentUser || document.hidden || document.body.classList.contains("locked") || unsavedEdits() || midEdit())return;
+    if(pulling || !currentUser || document.hidden || document.body.classList.contains("locked") || el("signInDialog").open || midEdit())return;
+    if(unsavedEdits()){if(!saveTrouble)saveSoon();return;}
     pulling=true;
     try {
-      const {homes}=await api("/api/revisions");
+      const {homes,version}=await api("/api/revisions");
+      if(version && version!==currentVersion){reloadPage();return;}
       await saveQueue;
       if(workbook.homes.length===Object.keys(homes).length && workbook.homes.every(h=>h.revision>=homes[h.id]))return;
       if(await loadWorkspace(()=>!unsavedEdits()&&!midEdit())){showLatest();notify("Updated with changes made elsewhere.",true);}
@@ -189,17 +206,19 @@
     return merged;
   }
   // Someone else saved first. Take their version, put this page's edits on top, and save again.
+  async function whenCalm() {
+    for(let wait=0;midEdit(wait<12);wait++)await new Promise(resolve=>setTimeout(resolve,250));
+  }
   async function mergeHome(homeId) {
-    const calm=async()=>{for(let wait=0;midEdit(wait<12);wait++)await new Promise(resolve=>setTimeout(resolve,250));};
-    await calm();
+    await whenCalm();
     const {homes}=await api("/api/workspace");
-    await calm();
+    await whenCalm();
     const theirs=homes.find(h=>h.id===homeId),mine=workbook.homes.find(h=>h.id===homeId);
-    if(!theirs || !mine || theirs.role==="viewer")throw Error("You can no longer change this home.");
+    if(!theirs || !mine || theirs.role==="viewer")throw refusal("You can no longer change this home.");
     for(const panel of theirs.panels)normalizeRatings(panel);
     const snapshot=homeSnapshot(theirs);
     const merged=mergeHomes(JSON.parse(savedHomes.get(homeId)),JSON.parse(homeSnapshot(mine)),JSON.parse(snapshot));
-    if(!merged.panels.length)throw Error("This home changed elsewhere.");
+    if(!merged.panels.length)throw refusal("This home changed elsewhere.");
     Object.assign(mine,merged,{revision:theirs.revision,role:theirs.role});
     savedHomes.set(homeId,snapshot);
     if(home()===mine){
@@ -225,9 +244,7 @@
     el("updateInstallBtn").disabled=true;
     el("updateMessage").textContent="Finishing any pending saves…";
     try {
-      await saveQueue;
-      if(saveBlocked || workbook.homes.some(h=>h.role!=="viewer" && homeSnapshot(h)!==savedHomes.get(h.id)))
-        throw Error("Some changes are not saved yet. Export a backup or reload before updating.");
+      await finishSaving();
       el("updateMessage").textContent="Installing the update. This page will reload when Panelbook restarts…";
       await api("/api/update/install","POST",{version:availableUpdate.version});
       const expectedVersion=availableUpdate.version.replace(/^v/,"");
@@ -239,7 +256,7 @@
           const response=await fetch("/api/status",{cache:"no-store"});
           if(!response.ok)continue;
           const status=await response.json();
-          if(status.version===expectedVersion){location.reload();return;}
+          if(status.version===expectedVersion){reloadPage();return;}
           if(wasOffline && status.version===currentVersion)
             throw Error("The update failed and the previous version restarted. See data/updater.log in your Panelbook folder.");
         } catch(error) {
@@ -298,7 +315,7 @@
       location=device;
     }else if(record.deviceKind==="point"){
       const point=panel.points.find(p=>p.id===record.devicePointId && p.circuitId===circuit?.id);
-      device=point?`#${point.id} · ${pointName(point)}`:`Endpoint #${record.devicePointId} no longer on this circuit`;
+      device=point?`#${point.id} · ${pointName(point)}`:`Outlet #${record.devicePointId}, no longer on this circuit`;
       location=[point?.room,point?.location].filter(Boolean).join(" · ");
     }
     return {device,resetLocation:record.resetLocation || location};
@@ -369,12 +386,12 @@
     return `<div class="detail-fields">
       <label class="dialog-field">Protection type<select id="${prefix}Type" ${attributes} data-protection-field="type">${inherit?`<option value=""${!protection?" selected":""}>Use circuit record</option>`:""}${Object.entries(PROTECTION_LABELS).map(([value,label])=>`<option value="${value}"${protection&&values.type===value?" selected":""}>${label}</option>`).join("")}</select></label>
       <label class="dialog-field">Protective device<select id="${prefix}Device" ${attributes} data-protection-field="deviceChoice"${disabled}>
-        <option value="custom"${choice==="custom"?" selected":""}>Custom / endpoint group</option>
+        <option value="custom"${choice==="custom"?" selected":""}>Something else, or a group</option>
         <option value="breaker"${choice==="breaker"?" selected":""}>Breaker itself (${escapeHTML(circuit.assignment || "unassigned")})</option>
         ${pointsFor(circuit.id).map(p=>`<option value="point:${p.id}"${choice===`point:${p.id}`?" selected":""}>#${p.id} · ${escapeHTML(pointName(p))}${p.location?` · ${escapeHTML(p.location)}`:""}</option>`).join("")}</select></label>
-      ${choice==="custom"?`<label class="dialog-field detail-wide">Custom protective device / endpoint group<input id="${prefix}CustomDevice" ${attributes} data-protection-field="device" maxlength="160" placeholder="e.g. Hall bathroom outlet group" value="${escapeHTML(values.device)}"${disabled}></label>`:""}
+      ${choice==="custom"?`<label class="dialog-field detail-wide">Protective device<input id="${prefix}CustomDevice" ${attributes} data-protection-field="device" maxlength="160" placeholder="e.g. Hall bathroom outlet group" value="${escapeHTML(values.device)}"${disabled}></label>`:""}
       <label class="dialog-field detail-wide">Reset location${choice!=="custom"?" (optional override)":""}<textarea id="${prefix}Reset" ${attributes} data-protection-field="resetLocation" maxlength="500" rows="2" placeholder="${escapeHTML(automatic || "e.g. Hall bathroom, left of the sink")}"${disabled}>${escapeHTML(values.resetLocation)}</textarea></label>
-      ${choice!=="custom"?`<p class="detail-hint detail-wide">Leave the reset location blank to use ${choice==="breaker"?"the panel and breaker position":"the selected endpoint’s location"}. Selected devices follow name and location changes. Moved or deleted endpoints are preserved as custom records.</p>`:""}</div>`;
+      ${choice!=="custom"?`<p class="detail-hint detail-wide">Leave the reset location blank to use ${choice==="breaker"?"the panel and breaker position":"the selected outlet’s location"}. If that outlet is renamed or moved, this follows along.</p>`:""}</div>`;
   }
   function protectionSummary(protection,circuit) {
     const resolved=resolvedProtection(protection,circuit);
@@ -413,18 +430,18 @@
         <label class="dialog-field detail-wide">Circuit name<input id="detailName" data-circuit-field="name" maxlength="100" placeholder="e.g. Kitchen lights" value="${escapeHTML(c.name)}"></label>
         <label class="dialog-field">Breaker<select id="detailBreaker" data-circuit-field="assignment">${breakerOptions(c)}</select></label>
         <label class="dialog-field">Breaker amps<input id="detailAmps" data-circuit-field="amps" inputmode="numeric" placeholder="${c.assignment?"Unknown":"Choose a breaker"}" value="${c.amps??""}"${c.assignment?"":" disabled"}></label>
-        <label class="dialog-field">Wire gauge<select id="detailGauge" data-circuit-field="gauge">${gaugeOptions(c)}</select></label>
+        <div class="dialog-field detail-wire"><label for="detailGauge">Wire size</label><div class="wire-pair"><select id="detailGauge" data-circuit-field="gauge">${gaugeOptions(c)}</select><select id="detailMetal" data-circuit-field="metal" aria-label="Wire metal">${metalOptions(c)}</select></div></div>
         <label class="dialog-field">Voltage<select id="detailVoltage" data-circuit-field="voltage">${[120,240].map(v=>`<option value="${v}"${v===c.voltage?" selected":""}>${v} V</option>`).join("")}</select></label>
-        <label class="dialog-field detail-wide">On the printed directory, show<select id="detailLabel" data-circuit-field="labelMode"><option value="circuits">The circuit name</option><option value="points"${c.labelMode==="points"?" selected":""}>The names of its outlets</option></select></label>
-        ${wireAlert(c,c.amps)?`<p class="detail-wide dialog-warning">${escapeHTML(wireAlert(c,c.amps))}</p>`:""}
+        <label class="dialog-field detail-shows">Directory shows<select id="detailLabel" data-circuit-field="labelMode"><option value="circuits">Circuit name</option><option value="points"${c.labelMode==="points"?" selected":""}>Outlet names</option></select></label>
+        ${wireNote(c)}
       </section>
       <section class="detail-section" aria-labelledby="detailMappingTitle"><h3 id="detailMappingTitle">Breaker mapping ${verificationBadge(c)}</h3><label class="dialog-field">Verification status${verificationSelect(c,"circuitVerification","data-circuit-verification",!!c.assignment)}</label><p class="verification-note">${escapeHTML(verificationNote(c))}</p>${!c.assignment?`<p class="detail-hint">Choose a breaker above before confirming this mapping.</p>`:""}</section>
-      <section class="detail-section protection-section" aria-labelledby="detailProtectionTitle"><h3 id="detailProtectionTitle">Protection &amp; reset locations</h3><p class="detail-hint">Points use the circuit record unless their protection is recorded separately.</p><div class="reset-overview"><div><h4>Circuit record</h4>${protectionSummary(protection,c)}</div>${overrides.map(p=>`<div><h4>#${p.id} · ${escapeHTML(pointName(p))}</h4>${protectionSummary(p.protection,c)}</div>`).join("")}</div><details class="circuit-protection-editor"><summary>Edit circuit protection record</summary>${protectionFields(protection,c,"circuitProtection","data-circuit-protection")}</details></section>
+      <section class="detail-section protection-section" aria-labelledby="detailProtectionTitle"><h3 id="detailProtectionTitle">Protection &amp; reset locations</h3><p class="detail-hint">Outlets use what is recorded for the circuit unless they have their own.</p><div class="reset-overview"><div><h4>Whole circuit</h4>${protectionSummary(protection,c)}</div>${overrides.map(p=>`<div><h4>#${p.id} · ${escapeHTML(pointName(p))}</h4>${protectionSummary(p.protection,c)}</div>`).join("")}</div><details class="circuit-protection-editor"><summary>Edit the circuit’s protection</summary>${protectionFields(protection,c,"circuitProtection","data-circuit-protection")}</details></section>
       ${ancestors.length||children.length?`<section class="detail-section"><h3>Panel connections</h3>${ancestors.length?`<h4>Upstream feeders</h4><ol class="feeder-path">${ancestors.join("")}</ol>`:""}${children.length?`<h4>Supplied subpanels</h4><div class="detail-panel-links">${children.map(p=>`<button type="button" class="button" data-detail-open-panel="${p.id}">${escapeHTML(p.name)} →</button>`).join("")}</div>`:""}</section>`:""}
-      <section class="detail-section" aria-labelledby="detailPointsTitle"><h3 id="detailPointsTitle">Connected outlets / switches <span class="count">${points.length}</span>${points.length?`<small>${confirmed} confirmed</small>`:""}</h3><p class="detail-hint">Confirmation records the date and person. Changed breaker or circuit assignments flag confirmed mappings for rechecking.</p><div class="detail-points">${points.map(p=>`<article class="detail-point"><div class="detail-point-heading"><h4>#${p.id} · ${escapeHTML(pointName(p))}</h4>${verificationBadge(p)}</div><p class="point-description">${escapeHTML([p.room,p.location].filter(Boolean).join(" · ")||"Location not recorded")}</p><div class="point-reset">${protectionSummary(protectionOf(c,p),c)}<small>${p.protection?"Recorded for this point":"Uses circuit record"}</small></div><label class="dialog-field">Mapping verification${verificationSelect(p,`pointVerification${p.id}`,`data-point-verification="${p.id}"`)}</label><p class="verification-note">${escapeHTML(verificationNote(p))}</p><details class="point-protection-editor"><summary>Record protection for this point</summary>${protectionFields(p.protection,c,`pointProtection${p.id}`,`data-protection-point="${p.id}"`,true)}</details></article>`).join("")||`<p class="detail-empty">No points are linked yet. Assign outlets / switches to this circuit to document what it supplies.</p>`}</div></section>
+      <section class="detail-section" aria-labelledby="detailPointsTitle"><h3 id="detailPointsTitle">Outlets &amp; switches <span class="count">${points.length}</span>${points.length?`<small>${confirmed} confirmed</small>`:""}</h3>${points.length?`<p class="detail-hint">Confirming records who checked it and when. If the breaker or circuit changes later, it is marked for another check.</p>`:""}<div class="detail-points">${points.map(p=>`<article class="detail-point"><div class="detail-point-heading"><h4>#${p.id} · ${escapeHTML(pointName(p))}</h4>${verificationBadge(p)}</div><p class="point-description">${escapeHTML([p.room,p.location].filter(Boolean).join(" · ")||"Location not recorded")}</p><div class="point-reset">${protectionSummary(protectionOf(c,p),c)}<small>${p.protection?"Recorded for this outlet":"Same as the circuit"}</small></div><label class="dialog-field">Mapping verification${verificationSelect(p,`pointVerification${p.id}`,`data-point-verification="${p.id}"`)}</label><p class="verification-note">${escapeHTML(verificationNote(p))}</p><details class="point-protection-editor"><summary>Record different protection for this outlet</summary>${protectionFields(p.protection,c,`pointProtection${p.id}`,`data-protection-point="${p.id}"`,true)}</details></article>`).join("")||`<p class="detail-empty">No outlets are linked yet.${home().role==="viewer"?"":" Use Assign outlets on the breaker map to add them."}</p>`}</div></section>
       ${home().role==="viewer"?"":`<button class="button danger-button" type="button" data-remove-circuit>Delete circuit</button>`}`;
     if(home().role==="viewer")for(const field of el("circuitDetailBody").querySelectorAll("input,select,textarea"))field.disabled=true;
-    el("detailSaveStatus").textContent=home().role==="viewer"?"View-only access":el("saveStatus").textContent;
+    showSaveState();
     for(const id of openEditors){const select=el(id);if(select)select.closest("details").open=true;}
     if(focusId)el(focusId)?.focus({preventScroll:true});
   }
@@ -471,51 +488,191 @@
     save();renderPanel();renderRows();renderPointRows();applyRole();renderCircuitDetail();
   }
   function isCompatible(voltage,assignment) { return !assignment || (voltage === 240) === assignment.includes("/"); }
-  function danger(c) { return Boolean(c.gauge && Number.isFinite(c.amps) && c.amps > GAUGES[c.gauge]); }
+  const wireLimit = c => WIRE_AMPS[c.metal||"copper"][c.gauge];
+  const sizeWords = size => size==="250"?"250 kcmil":size+" AWG";
+  const wireWords = c => c?.gauge?sizeWords(c.gauge)+(c.metal?" aluminum":""):"";
+  const wireOver = (c,amps) => !!c?.gauge && Number.isFinite(amps) && amps>wireLimit(c);
+  const overWords = (c,amps) => `${amps} A is above the ${wireLimit(c)} A reference for ${sizeWords(c.gauge)} ${c.metal||"copper"}.`;
+  // Someone may have looked into a warning and hidden it. That only counts for exactly that breaker size and wire.
+  const wireHidden = (c,amps) => !!c.wireOk && c.wireOk.amps===amps && c.wireOk.gauge===c.gauge && c.wireOk.metal===c.metal;
+  function danger(c) { return wireOver(c,c.amps) && !wireHidden(c,c.amps); }
   function save() {
     if (lastMove && !canUndo()) {lastMove=null;updateUndo();}
     queueHomeSave(home()?.id);
   }
-  function setSaveStatus(message) {
-    el("saveStatus").textContent=message;
-    el("saveStatus").parentElement.classList.toggle("failed",message.startsWith("Not saved"));
-    el("detailSaveStatus").textContent=message;
+  const refusal = message => Object.assign(Error(message),{status:403});
+  // Always says what is true for the home on screen.
+  function showSaveState() {
+    const h=home();
+    if(!h)return;
+    const unsaved=unsavedEdits(),refused=unsaved&&workbook.homes.find(item=>isUnsaved(item)&&refusedHomes.has(item.id));
+    const text=refused?"Not saved":unsaved?(saveTrouble?"Waiting to save":"Saving…"):h.role==="viewer"?"View only":"Saved";
+    const box=el("saveStatus").parentElement;
+    el("saveStatus").textContent=text;
+    box?.classList.toggle("failed",!!refused||unsaved&&!!saveTrouble);
+    box?.classList.toggle("viewing",text==="View only");
+    el("detailSaveStatus").textContent=text==="View only"?"View-only access":text;
+    const viewer=h.role==="viewer";
+    el("viewOnly").hidden=!viewer;
+    if(viewer)el("viewOnly").textContent=`View only. ${h.sharedBy||"The owner"} shared this home with you. Ask them for editor access to change it.`;
+    const alert=unsaved&&(refused||saveTrouble);
+    el("saveAlert").hidden=!alert;
+    if(!alert)return;
+    const offline=typeof navigator==="object"&&navigator.onLine===false;
+    el("saveAlertText").textContent=refused?`A change to ${refused.name||"this home"} can’t be saved: ${refusedHomes.get(refused.id).message}`
+      :saveTrouble.kind==="signin"?"Sign in again to save your changes."
+      :`${offline?"You’re offline.":"Panelbook can’t be reached."} ${draftKept?"Changes are kept on this device and save once you’re back.":"Keep this page open until your changes are saved."}`;
+    el("saveDiscardBtn").hidden=!refused;
+    el("saveRetryBtn").hidden=offline&&!refused;
+    el("saveRetryBtn").textContent=saveTrouble?.kind==="signin"&&!refused?"Sign in":"Try again";
+  }
+
+  // Edits that didn't reach the server yet are also kept in this browser. Each tab keeps its own.
+  const DRAFT_KEY = "panelbook-unsaved:", draftTab = String(Math.random()).slice(2);
+  const draftPrefix = () => `${DRAFT_KEY}${currentUser.id}:`;
+  function keepDrafts() {
+    clearTimeout(draftTimer);
+    if(!currentUser)return;
+    const homes=workbook.homes.filter(isUnsaved).map(h=>({id:h.id,base:savedHomes.get(h.id),mine:homeSnapshot(h)}));
+    try{
+      if(homes.length)localStorage.setItem(draftPrefix()+draftTab,JSON.stringify(homes));
+      else localStorage.removeItem(draftPrefix()+draftTab);
+      draftKept=true;
+    }catch{draftKept=!homes.length;}
+  }
+  // Put edits kept from an earlier visit on top of what the server has now.
+  function takeDrafts() {
+    let keys=[],taken=0;
+    try{keys=Object.keys(localStorage).filter(key=>key.startsWith(draftPrefix()));}catch{return 0;}
+    for(const key of keys){
+      try{
+        for(const draft of JSON.parse(localStorage.getItem(key))){
+          const h=workbook.homes.find(item=>item.id===draft.id);
+          if(!h || h.role==="viewer")continue;
+          const merged=mergeHomes(JSON.parse(draft.base),JSON.parse(draft.mine),JSON.parse(homeSnapshot(h)));
+          if(!merged.panels.length)continue;
+          merged.panels.forEach(assertPanel);
+          Object.assign(h,merged);
+          taken+=Number(isUnsaved(h));
+        }
+      }catch{ /* A damaged copy can't be used. */ }
+    }
+    if(taken){
+      state=home().panels.find(p=>p.id===workbook.selectedPanelId)||home().panels[0];
+      workbook.selectedPanelId=state.id;
+    }
+    keepDrafts();
+    if(draftKept)for(const key of keys)if(key!==draftPrefix()+draftTab)localStorage.removeItem(key);
+    return taken;
+  }
+  function reloadPage() {
+    keepDrafts();
+    if(unsavedEdits()&&!draftKept)return;
+    leaving=true;
+    try{sessionStorage.setItem("panelbook-updated","1");}catch{ /* Only a note after the reload. */ }
+    location.reload();
+  }
+  function askSignIn() {
+    keepDrafts();
+    const dialog=el("signInDialog");
+    if(dialog.open || leaving || document.body.classList.contains("locked"))return;
+    if(currentUser.isLocal){checkSession().catch(()=>{});return;}
+    el("signInName").value=currentUser.username;
+    el("signInPassword").value=el("signInError").textContent="";
+    el("signInText").textContent=unsavedEdits()?"You were signed out. Your changes are kept and save as soon as you’re back in.":"You were signed out. Sign in to pick up where you left off.";
+    dialog.showModal();
+  }
+  // True when this browser is still signed in as the same person.
+  async function checkSession() {
+    const status=await api("/api/status");
+    if(status.user && status.user.id===currentUser.id){
+      csrfToken=status.csrf;
+      if(status.version!==currentVersion)reloadPage();
+      return !leaving;
+    }
+    if(status.user)reloadPage();
+    return false;
+  }
+
+  function saveSoon() {
+    clearTimeout(retryTimer);
+    retryTimer=null;
+    saveQueue=saveQueue.then(saveAll);
+    return saveQueue;
+  }
+  // The note on the page is out of sight behind an open window.
+  function mentionTrouble() {if(document.querySelector("dialog[open]"))notify(el("saveAlertText").textContent);}
+  const waitingHome = () => workbook.homes.find(h=>isUnsaved(h) && refusedHomes.get(h.id)?.snapshot!==homeSnapshot(h));
+  async function saveAll() {
+    let renewed=false;
+    for(let h=waitingHome();h && !leaving;h=waitingHome()){
+      try{
+        await saveHome(h);
+        saveTrouble=null;retryCount=0;
+      }catch(error){
+        const status=error.status;
+        if((status===403||status===401) && !renewed && currentUser){
+          // Signing in again in another tab replaces the key this page sends along.
+          renewed=true;
+          try{if(await checkSession())continue;}catch{ /* Handled as a lost connection below. */ }
+          if(leaving)return;
+        }
+        if([400,403,404,409,413].includes(status)){
+          refusedHomes.set(h.id,{snapshot:homeSnapshot(h),message:error.message});
+          keepDrafts();showSaveState();mentionTrouble();
+          continue;
+        }
+        if(status===412){await whenCalm();reloadPage();if(leaving)return;}
+        saveTrouble={kind:status===401?"signin":"offline"};
+        if(status!==401)retryTimer=setTimeout(saveSoon,Math.min(20000,1500*2**retryCount++));
+        keepDrafts();showSaveState();
+        if(retryCount===1)mentionTrouble();
+        break;
+      }
+    }
+    keepDrafts();
+    showSaveState();
+  }
+  async function saveHome(h) {
+    for(let tries=0;;tries++){
+      const sent=homeSnapshot(h);
+      try{
+        const {revision}=await api(`/api/homes/${h.id}`,"PUT",{...JSON.parse(sent),revision:h.revision});
+        h.revision=revision;
+        savedHomes.set(h.id,sent);
+        refusedHomes.delete(h.id);
+        return;
+      }catch(error){
+        if(error.status!==409 || tries>3)throw error;
+        await mergeHome(h.id);
+      }
+    }
+  }
+  // For steps that load the homes again, which would drop edits still on their way.
+  async function finishSaving() {
+    await saveSoon();
+    if(unsavedEdits())throw Error("Some changes aren’t saved yet. Wait until they are, then try again.");
   }
   function queueHomeSave(homeId) {
     const h=workbook.homes.find(item=>item.id===homeId);
-    if(!h || h.role==="viewer" || saveBlocked || homeSnapshot(h)===savedHomes.get(h.id))return;
-    setSaveStatus("Saving…");
-    saveQueue=saveQueue.then(async()=>{
-      const latest=workbook.homes.find(item=>item.id===h.id);
-      if(!latest || latest.role==="viewer")return;
-      const snapshot=homeSnapshot(latest);
-      if(snapshot===savedHomes.get(h.id))return;
-      const put=()=>api(`/api/homes/${h.id}`,"PUT",{name:latest.name,panels:latest.panels,rooms:latest.rooms||[],floors:latest.floors||[],revision:latest.revision});
-      let response,sent=snapshot;
-      for(let tries=0;!response;tries++){
-        try{response=await put();}
-        catch(error){
-          if(error.status!==409 || tries>3)throw error;
-          try{await mergeHome(h.id);}catch{throw error;}
-          sent=homeSnapshot(latest);
-        }
-      }
-      latest.revision=response.revision;
-      savedHomes.set(h.id,sent);
-      setSaveStatus("Saved");
-      if(homeSnapshot(latest)!==sent)queueHomeSave(latest.id);
-    }).catch(error=>{
-      setSaveStatus("Not saved · export a backup");
-      if(error.status===409)saveBlocked=true;
-      notify(error.message);
-    });
+    if(!h || !isUnsaved(h)){if(!saveTrouble)showSaveState();return;}
+    clearTimeout(draftTimer);
+    draftTimer=setTimeout(keepDrafts,800);
+    // While there is no connection, the next try picks up everything at once.
+    if(!saveTrouble)saveSoon();
+    showSaveState();
   }
-  function notify(message, ok = false) {
+  function notify(message, ok = false, undo = false) {
     for (const id of ["settingsDialog","panelsDialog"]) {
       const dialog=el(id);
       if (dialog.open) dialog.querySelector(".dialog-warning").textContent=message;
     }
     const node = el("message"); node.textContent = message; node.classList.toggle("ok", ok);
+    if (undo) {
+      const button=document.createElement("button");
+      button.type="button";button.textContent="Undo";button.onclick=undoMove;
+      node.append(button);
+    }
     el("detailMessage").textContent=el("circuitDetailDialog").open?message:"";
     el("planMessage").textContent=el("planDialog").open?message:"";
     el("houseMessage").textContent=el("houseDialog").open?message:"";
@@ -523,7 +680,7 @@
     messageTimer = setTimeout(() => {
       node.textContent = "";
       el("detailMessage").textContent = el("planMessage").textContent = "";
-    }, ok ? 2400 : 7000);
+    }, ok && !undo ? 2400 : 8000);
   }
   function assertVerification(value,assigned) {
     if(!value || typeof value!=="object" || Array.isArray(value))throw Error("Invalid mapping verification.");
@@ -541,8 +698,8 @@
     return {type,deviceKind,devicePointId,device,resetLocation};
   }
   function assertPanel(data) {
-    if (!data || !Number.isInteger(data.spaces) || data.spaces < 12 || data.spaces > 42 || data.spaces % 2 || typeof data.name !== "string" || !data.types || Array.isArray(data.types) || typeof data.types !== "object" || !Array.isArray(data.circuits) || !Number.isSafeInteger(data.nextCircuitId) || data.nextCircuitId < 1) throw Error("Invalid panel format.");
-    if (data.name.length > 80 || data.circuits.length > 84) throw Error("Panel data exceeds the supported size.");
+    if (!data || !Number.isInteger(data.spaces) || data.spaces < 2 || data.spaces > 84 || data.spaces % 2 || typeof data.name !== "string" || !data.types || Array.isArray(data.types) || typeof data.types !== "object" || !Array.isArray(data.circuits) || !Number.isSafeInteger(data.nextCircuitId) || data.nextCircuitId < 1) throw Error("Invalid panel format.");
+    if (data.name.length > 80 || data.circuits.length > MAX_CIRCUITS) throw Error("Panel data exceeds the supported size.");
     const occupied = new Set();
     const types = {};
     for (const [raw, type] of Object.entries(data.types)) {
@@ -567,10 +724,10 @@
     }
     const usedIds = new Set(), usedAssignments = new Set();
     const circuits = data.circuits.map(c => {
-      if (!c || !Number.isSafeInteger(c.id) || c.id < 1 || c.id >= data.nextCircuitId || usedIds.has(c.id) || typeof c.name !== "string" || c.name.length > 100 || ![120,240].includes(c.voltage) || !["circuits","points"].includes(c.labelMode) || typeof c.assignment !== "string" || (c.assignment && (!allowed.has(c.assignment) || usedAssignments.has(c.assignment))) || !isCompatible(c.voltage,c.assignment) || !(c.amps === null || (Number.isInteger(c.amps) && c.amps > 0 && c.amps <= 400)) || typeof c.gauge !== "string" || (c.gauge && !(c.gauge in GAUGES))) throw Error("Invalid, conflicting, or incompatible circuit record.");
+      if (!c || !Number.isSafeInteger(c.id) || c.id < 1 || c.id >= data.nextCircuitId || usedIds.has(c.id) || typeof c.name !== "string" || c.name.length > 100 || ![120,240].includes(c.voltage) || !["circuits","points"].includes(c.labelMode) || typeof c.assignment !== "string" || (c.assignment && (!allowed.has(c.assignment) || usedAssignments.has(c.assignment))) || !isCompatible(c.voltage,c.assignment) || !(c.amps === null || (Number.isInteger(c.amps) && c.amps > 0 && c.amps <= 400)) || typeof c.gauge !== "string" || ![undefined,"aluminum"].includes(c.metal) || (c.gauge && !Object.hasOwn(WIRE_AMPS[c.metal||"copper"],c.gauge))) throw Error("Invalid, conflicting, or incompatible circuit record.");
       usedIds.add(c.id); if (c.assignment) usedAssignments.add(c.assignment);
       if (c.previousAmps!==undefined && (!Number.isInteger(c.previousAmps) || c.previousAmps<1 || c.previousAmps>400)) throw Error("Invalid previous rating.");
-      return {id:c.id,name:c.name,assignment:c.assignment,voltage:c.voltage,amps:c.amps,...(c.previousAmps?{previousAmps:c.previousAmps}:{}),gauge:c.gauge,labelMode:c.labelMode,
+      return {id:c.id,name:c.name,assignment:c.assignment,voltage:c.voltage,amps:c.amps,...(c.previousAmps?{previousAmps:c.previousAmps}:{}),gauge:c.gauge,...(c.metal?{metal:c.metal}:{}),...assertWireOk(c.wireOk),labelMode:c.labelMode,
         verification:assertVerification(c.verification===undefined?{}:c.verification,!!c.assignment),protection:assertProtection(c.protection===undefined?{}:c.protection)};
     });
     if (!Array.isArray(data.points) || data.points.length > 1000 || !Number.isSafeInteger(data.nextPointId) || data.nextPointId < 1) throw Error("Invalid point data.");
@@ -587,7 +744,7 @@
     for(const record of [...circuits,...points]){
       const protection=record.protection,circuitId=Object.hasOwn(record,"circuitId")?record.circuitId:record.id;
       if(!protection || protection.deviceKind==="custom")continue;
-      if(circuitId===null || (protection.deviceKind==="point" && !points.some(p=>p.id===protection.devicePointId && p.circuitId===circuitId)))throw Error("Choose a protective endpoint on the same circuit.");
+      if(circuitId===null || (protection.deviceKind==="point" && !points.some(p=>p.id===protection.devicePointId && p.circuitId===circuitId)))throw Error("Choose a protective outlet on the same circuit.");
     }
     return normalizeRatings({name:data.name,spaces:data.spaces,types,...(data.ratings?{ratings:{...data.ratings}}:{}),circuits,nextCircuitId:data.nextCircuitId,points,nextPointId:data.nextPointId});
   }
@@ -671,8 +828,8 @@
   function searchFields(table,item,panel=state) {
     if(table==="circuits")return {
       assignment:item.assignment||"Unassigned",name:item.name||"",voltage:`${item.voltage} V`,
-      amps:item.amps==null?"":`${item.amps} A`,gauge:item.gauge?`${item.gauge} AWG`:"",
-      labelMode:item.labelMode==="points"?"Outlet / switch names":"Circuit name",
+      amps:item.amps==null?"":`${item.amps} A`,gauge:wireWords(item),
+      labelMode:item.labelMode==="points"?"Outlet names":"Circuit name",
       verification:VERIFICATION_LABELS[verificationOf(item).status],
       protection:[protectionSearch(protectionOf(item),item,panel),...panel.points.filter(p=>p.circuitId===item.id&&p.protection).map(p=>protectionSearch(p.protection,item,panel))].join(" ")
     };
@@ -741,12 +898,12 @@
       visible=matches.length;
       const status=el(`${prefix}SearchStatus`);
       status.hidden=false;
-      status.textContent=visible?`Showing ${visible} of ${total} ${table==="circuits"?"circuits":"outlets / switches"} in this ${scope==="tree"?"tree":"location / home"}.`:`No ${table==="circuits"?"circuits":"outlets / switches"} match your search.`;
+      status.textContent=visible?`Showing ${visible} of ${total} ${table==="circuits"?"circuits":"outlets"} in ${scope==="tree"?"the connected panels":"this home"}.`:`No ${table==="circuits"?"circuits":"outlets"} match your search.`;
       return;
     }
     const status=el(`${prefix}SearchStatus`);
     status.hidden=!query||!items.length;
-    if(!status.hidden)status.textContent=visible?`Showing ${visible} of ${items.length} ${table==="circuits"?"circuits":"outlets / switches"}.`:`No ${table==="circuits"?"circuits":"outlets / switches"} match your search.`;
+    if(!status.hidden)status.textContent=visible?`Showing ${visible} of ${items.length} ${table==="circuits"?"circuits":"outlets"}.`:`No ${table==="circuits"?"circuits":"outlets"} match your search.`;
   }
   function renderSortHeaders() {
     for (const [name,id] of [["circuits","circuitTable"],["points","pointTable"]]) {
@@ -764,7 +921,7 @@
     if (table === "circuits") renderRows(); else renderPointRows();
     renderSortHeaders();applyRole();
     try { localStorage.setItem(SORT_KEY,JSON.stringify(sorts)); }
-    catch { el("saveStatus").textContent="Storage unavailable · export a backup"; }
+    catch { /* The order is only remembered where the browser allows it. */ }
   }
   // A breaker may have a rating even when no circuit is connected. Keep amps
   // on circuit records as a read-only projection for older v4 exports.
@@ -793,8 +950,34 @@
     return true;
   }
   function wireAlert(c, amps) {
-    return c?.gauge && amps > GAUGES[c.gauge]
-      ? `${amps} A exceeds the ${GAUGES[c.gauge]} A reference for ${c.gauge} AWG copper.` : "";
+    return wireOver(c,amps) && !wireHidden(c,amps) ? overWords(c,amps) : "";
+  }
+  function wireNote(c) {
+    if (!wireOver(c,c.amps)) return "";
+    const button=home().role==="viewer"?"":`<button type="button" class="detail-link" data-wire="${danger(c)?"hide":"show"}">${danger(c)?"Dismiss":"Show it again"}</button>`;
+    if (danger(c)) return `<div class="detail-wide wire-note warn"><p>⚠ ${escapeHTML(overWords(c,c.amps))}</p>${button}</div>`;
+    const when=new Date(c.wireOk.at).toLocaleDateString(undefined,{month:"short",day:"numeric",year:"numeric"});
+    return `<div class="detail-wide wire-note"><p>Wire warning dismissed${c.wireOk.by?` by ${escapeHTML(c.wireOk.by)}`:""} on ${when}. ${escapeHTML(overWords(c,c.amps))}</p>${button}</div>`;
+  }
+  function askHideWire(c) {
+    if (!c || home().role==="viewer" || !danger(c)) return;
+    const dialog=el("wireDialog"),panel=state,amps=c.amps;
+    el("wireText").textContent=`${overWords(c,amps)} Some situations allow it, so check your local electrical code or ask an electrician first.`;
+    dialog.returnValue="";
+    dialog.addEventListener("close",()=>{
+      const now=panel===state&&circuitFor(c.id);
+      if (dialog.returnValue!=="hide" || !now || !danger(now) || now.amps!==amps) return;
+      now.wireOk={amps,gauge:now.gauge,...(now.metal?{metal:now.metal}:{}),at:new Date().toISOString(),by:currentUser?.isLocal?"":currentUser?.username||""};
+      renderAll();notify("Warning dismissed for this circuit.",true);
+    },{once:true});
+    dialog.showModal();
+  }
+  function assertWireOk(value) {
+    if (value===undefined) return {};
+    const {amps,gauge,metal,at,by}=value||{};
+    if (!Number.isInteger(amps) || amps<1 || amps>400 || ![undefined,"aluminum"].includes(metal) || !Object.hasOwn(WIRE_AMPS[metal||"copper"],gauge) || typeof by!=="string" || by.length>120
+      || typeof at!=="string" || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(at) || !Number.isFinite(Date.parse(at))) throw Error("Invalid wire warning.");
+    return {wireOk:{amps,gauge,...(metal?{metal}:{}),at,by}};
   }
   function setRating(key, raw) {
     if (home().role === "viewer") return;
@@ -834,7 +1017,18 @@
     return true;
   }
   function canUndo() {
-    return home().role !== "viewer" && lastMove?.panel === state && lastMove.after === JSON.stringify(state);
+    if (home().role === "viewer" || !lastMove) return false;
+    if (lastMove.home) return lastMove.home===home() && lastMove.after===homeSnapshot(home());
+    return lastMove.panel === state && lastMove.after === JSON.stringify(state);
+  }
+  // A deletion can reach further than one panel, so the whole home is kept until something else changes.
+  function changeWithUndo(message, change) {
+    const h=home(),panelId=state.id,before=homeSnapshot(h);
+    change();
+    for (const panel of h.panels) normalizeRatings(panel);
+    lastMove={home:h,panelId,before,after:homeSnapshot(h)};
+    renderAll();
+    notify(message,true,true);
   }
   function updateUndo(){
     const available=canUndo();
@@ -842,10 +1036,18 @@
     for(const button of document.querySelectorAll(".undo-batch"))button.hidden=!available;
   }
   function undoMove() {
-    if (!canUndo()) return;
-    Object.assign(state,JSON.parse(lastMove.before));
-    lastMove = null;
-    renderAll();
+    if (!canUndo()) {notify("Something else changed since, so this can’t be undone any more.");return;}
+    const last=lastMove;
+    lastMove=null;
+    if (last.home) {
+      Object.assign(home(),JSON.parse(last.before));
+      state=panelById(last.panelId)||home().panels[0];
+      workbook.selectedPanelId=state.id;
+      showLatest();
+    } else {
+      Object.assign(state,JSON.parse(last.before));
+      renderAll();
+    }
     notify("Change undone.",true);
   }
   function reviewAssignment(warnings, apply) {
@@ -863,7 +1065,7 @@
       notify(`Choose a ${c.voltage} V breaker for ${c.name || "this circuit"}.`);
       return;
     }
-    if (create && state.circuits.length >= 84) { notify("This panel already has 84 circuits."); return; }
+    if (create && state.circuits.length >= MAX_CIRCUITS) { notify(`This panel already has ${MAX_CIRCUITS} circuits.`); return; }
     const from = c.assignment, other = key && circuitAt(key);
     const changes = [[c,key]];
     if (other) changes.push([other,from]);
@@ -937,9 +1139,13 @@
     renderInspector();
   }
   function gaugeOptions(c) {
-    return '<option value="">Unknown</option>'+Object.keys(GAUGES).sort((a,b)=>parseInt(b)-parseInt(a))
-      .map(g=>`<option value="${g}"${g===c?.gauge?" selected":""}>${g} AWG</option>`).join("");
+    return '<option value="">Unknown</option>'+WIRE_SIZES.filter(g=>Object.hasOwn(WIRE_AMPS[c?.metal||"copper"],g))
+      .map(g=>`<option value="${g}"${g===c?.gauge?" selected":""}>${sizeWords(g)}</option>`).join("");
   }
+  // One menu for the table, where two would double the height of every row.
+  const wireOptions = c => '<option value="">Unknown</option>'+["copper","aluminum"].map(metal=>`<optgroup label="${metal==="copper"?"Copper":"Aluminum"}">${WIRE_SIZES.filter(g=>Object.hasOwn(WIRE_AMPS[metal],g))
+    .map(g=>`<option value="${g} ${metal}"${g===c.gauge&&metal===(c.metal||"copper")?" selected":""}>${wireWords({gauge:g,metal:metal==="copper"?"":metal})}</option>`).join("")}</optgroup>`).join("");
+  const metalOptions = c => `<option value="">Copper</option><option value="aluminum"${c?.metal?" selected":""}>Aluminum</option>`;
   function breakerHardware(key,type,editable) {
     const tied = key.includes("/");
     const mark = {single:"1 POLE",double:"2 POLE",tandem:"TANDEM",quad:"QUAD"}[type];
@@ -1011,7 +1217,7 @@
     }
     el("compareName").textContent=`${key} · ${c?c.name||"Unnamed circuit":"Open position"}`;
     el("compareInfo").textContent=[amps?amps+" A":"Amps unknown",key.includes("/")?"240 V":"120 V",
-      c?.gauge&&c.gauge+" AWG",c&&pointsFor(c.id).length+" linked",c&&danger(c)&&"Check wire"].filter(Boolean).join(" · ");
+      wireWords(c),c&&pointsFor(c.id).length+" linked",c&&danger(c)&&"Check wire"].filter(Boolean).join(" · ");
     el("openBreaker").dataset.keyToOpen=key;
   }
   function showComparison() {
@@ -1051,8 +1257,8 @@
       name.readOnly = rating.readOnly = readonly;
       row.querySelector(".grip").disabled = readonly;
       const meta = row.querySelector("small");
-      const points = c?.labelMode==="points" ? pointsFor(c.id).map(p=>pointName(p)).join(", ") || "No points linked" : c && pointsFor(c.id).length ? pointsFor(c.id).length+" linked" : "";
-      meta.textContent = [warning?"⚠ Check wire":"",c?.gauge?c.gauge+" AWG":"",key.includes("/")?"240 V":"",points].filter(Boolean).join(" · ");
+      const points = c?.labelMode==="points" ? pointsFor(c.id).map(p=>pointName(p)).join(", ") || "No outlets linked" : c && pointsFor(c.id).length ? pointsFor(c.id).length+" linked" : "";
+      meta.textContent = [warning?"⚠ Check wire":"",wireWords(c),key.includes("/")?"240 V":"",points].filter(Boolean).join(" · ");
       meta.title = warning || meta.textContent;
     }
     el("panelCaption").textContent = state.name.trim() || "Untitled panel";
@@ -1071,7 +1277,7 @@
     el("openCount").textContent = `${keys.length-mapped} open`;
     el("mappingBar").innerHTML = keys.map(key=>`<i class="${circuitAt(key)?"filled":""}"></i>`).join("");
     el("wireAlerts").innerHTML = state.circuits.filter(danger).map(c=>
-      `<button data-alert="${escapeHTML(c.assignment)}">⚠ ${escapeHTML(c.assignment)} · ${escapeHTML(c.name || "Unnamed circuit")} — ${wireAlert(c,c.amps)}</button>`).join("");
+      `<div><button data-alert="${escapeHTML(c.assignment)}">⚠ ${escapeHTML(c.assignment)} · ${escapeHTML(c.name || "Unnamed circuit")}: ${wireAlert(c,c.amps)}</button>${home().role==="viewer"?"":`<button data-dismiss="${c.id}" aria-label="Dismiss the warning for ${escapeHTML(c.name || "this circuit")}">Dismiss</button>`}</div>`).join("");
     renderInspector();
   }
   // An open position has no circuit to move, only its breaker.
@@ -1086,13 +1292,14 @@
     el("selectedAmps").value = state.ratings[key] ?? "";
     el("selectedAmps").disabled = readonly;
     el("selectedGauge").innerHTML = gaugeOptions(c);
-    el("selectedGauge").disabled = !c || readonly;
+    el("selectedMetal").innerHTML = metalOptions(c);
+    el("selectedGauge").disabled = el("selectedMetal").disabled = !c || readonly;
     el("gaugeRow").hidden = !c;
     el("unassignBtn").hidden = !c;
     el("moveLabel").textContent = moveDefault()==="circuit"?"Move circuit":"Move breaker";
     el("assignOutlets").hidden=readonly;
     const points=c?pointsFor(c.id):[];
-    const facts=[state.ratings[key] && state.ratings[key]+" A",(c?.voltage || (key.includes("/")?240:120))+" V",c?.gauge && c.gauge+" AWG"].filter(Boolean).join(" · ");
+    const facts=[state.ratings[key] && state.ratings[key]+" A",(c?.voltage || (key.includes("/")?240:120))+" V",wireWords(c)].filter(Boolean).join(" · ");
     const summary=(name,action)=>`<strong>${escapeHTML(name)}</strong><span>${escapeHTML(facts)}${action?` <b>${action}</b>`:""}</span>`;
     el("selectionInfo").innerHTML=c?`<button data-detail-circuit="${c.id}">${summary(c.name||"Unnamed circuit","Details")}</button>`:
       readonly?`<div>${summary("Open position")}</div>`:`<button id="focusName">${summary("Open position","Add circuit")}</button>`;
@@ -1101,13 +1308,13 @@
     const linked = c ? feederChildren(state.id,c.id) : [];
     el("linkedPanels").innerHTML = linked.map(p=>`<button class="detail-link" data-open-panel="${p.id}">Feeds ${escapeHTML(p.name || "Untitled subpanel")} →</button>`).join("");
   }
+  const homeTitle = h => (h.name||"Untitled home")+(h.sharedBy?` · ${h.sharedBy}`:"");
   function renderNavigation() {
     const current=home(),select=el("homeSelect");
-    select.innerHTML=workbook.homes.map(h=>`<option value="${h.id}"${h.id===current.id?" selected":""}>${escapeHTML(h.name||"Untitled home")}</option>`).join("");
+    select.innerHTML=workbook.homes.map(h=>`<option value="${h.id}"${h.id===current.id?" selected":""}>${escapeHTML(homeTitle(h))}</option>`).join("");
     el("removeHomeBtn").textContent=current.role==="owner"?"Delete home":"Leave home";
 
-    el("mobileContextHome").textContent=current.name||"Untitled home";
-    el("homeLabel").textContent=current.name||"Untitled home";
+    el("mobileContextHome").textContent=el("homeLabel").textContent=homeTitle(current);
     el("quickPanels").innerHTML=current.panels.map(p=>`<button data-panel="${p.id}" class="${p===state?"active":""}">${icon("panel")}<span>${escapeHTML(p.name||"Untitled panel")}</span></button>`).join("");
     const nav=el("panelNav");nav.innerHTML="";
     function appendPanel(p,container){
@@ -1145,13 +1352,13 @@
   }
   function circuitSummary(c) {
     const warn=danger(c);
-    const chips=[c.assignment?`<span class="chip breaker">Brk ${escapeHTML(c.assignment)}</span>`:`<span class="chip unassigned">Unassigned</span>`,`<span class="chip">${c.voltage} V</span>`,
-      c.amps?`<span class="chip">${c.amps} A</span>`:"",c.gauge?`<span class="chip${warn?" warning":""}" title="${warn?"Undersized wire":""}">${escapeHTML(c.gauge)} AWG${warn?" ⚠":""}</span>`:"",verificationBadge(c)];
+    const chips=[c.assignment?`<span class="chip breaker">Breaker ${escapeHTML(c.assignment)}</span>`:`<span class="chip unassigned">No breaker</span>`,`<span class="chip">${c.voltage} V</span>`,
+      c.amps?`<span class="chip">${c.amps} A</span>`:"",c.gauge?`<span class="chip${warn?" warning":""}" title="${warn?"Check wire":""}">${escapeHTML(wireWords(c))}${warn?" ⚠":""}</span>`:"",verificationBadge(c)];
     return `<strong class="compact-name${c.name?"":" untitled"}">${escapeHTML(c.name||"Unnamed circuit")}</strong><div class="chips">${chips.join("")}</div>`;
   }
   function pointSummary(p) {
     const c=p.circuitId===null?null:circuitFor(p.circuitId);
-    const chips=[`<span class="chip number">#${p.id}</span>`,p.room?`<span class="chip">${escapeHTML(p.room)}</span>`:"",c?`<span class="chip breaker">${c.assignment?`Brk ${escapeHTML(c.assignment)}`:"Unassigned"} · ${escapeHTML(c.name||"Unnamed circuit")}</span>`:`<span class="chip unassigned">No circuit</span>`,verificationBadge(p)];
+    const chips=[`<span class="chip number">#${p.id}</span>`,p.room?`<span class="chip">${escapeHTML(p.room)}</span>`:"",c?`<span class="chip breaker">${c.assignment?`Breaker ${escapeHTML(c.assignment)}`:"No breaker"} · ${escapeHTML(c.name||"Unnamed circuit")}</span>`:`<span class="chip unassigned">No circuit</span>`,verificationBadge(p)];
     return `<strong class="compact-name${p.name?"":" untitled"}">${escapeHTML(pointName(p,true))}</strong><div class="chips">${chips.join("")}</div>${p.location?`<p class="compact-location">${escapeHTML(p.location)}</p>`:""}`;
   }
   function toggleRowEditing(table,row) {
@@ -1178,7 +1385,7 @@
       const tr = document.createElement("tr"); tr.dataset.circuitId = c.id; tr.className = danger(c) ? "row-warning" : "";
       const editing = editingRows.circuits===rowKey(c.id); tr.classList.toggle("editing",editing);
       const options = breakerOptions(c);
-      tr.innerHTML = `<td class="assignment-cell"><select data-field="assignment" aria-label="Breaker for ${escapeHTML(c.name || "circuit")}" title="${c.voltage} V positions only">${options}</select></td><td class="name-cell"><input data-field="name" aria-label="Friendly name for breaker ${escapeHTML(c.assignment || "unassigned")}" maxlength="100" placeholder="Kitchen lights" value="${escapeHTML(c.name)}"><div class="record-meta">${verificationBadge(c)}<button class="detail-link" type="button" data-detail-circuit="${c.id}" aria-label="Details for ${escapeHTML(c.name||"unnamed circuit")}">Details →</button></div></td><td class="voltage-cell"><select data-field="voltage" aria-label="Voltage for ${escapeHTML(c.name || "circuit")}"><option value="120"${c.voltage === 120 ? " selected" : ""}>120 V</option><option value="240"${c.voltage === 240 ? " selected" : ""}>240 V</option></select></td><td class="amps-cell">${c.assignment?`<button class="detail-link" data-go="${escapeHTML(c.assignment)}" title="Edit on breaker">${c.amps?c.amps+" A":"Set amps"}</button>`:"—"}</td><td class="gauge-cell"><select data-field="gauge" aria-label="Wire gauge for ${escapeHTML(c.name || "circuit")}">${gaugeOptions(c)}</select><div class="wire-warning">${danger(c) ? "Undersized wire" : ""}</div></td><td class="label-cell"><select data-field="labelMode" aria-label="Breaker label for ${escapeHTML(c.name || "circuit")}"><option value="circuits"${c.labelMode === "circuits" ? " selected" : ""}>Circuit name</option><option value="points"${c.labelMode === "points" ? " selected" : ""}>Outlet / switch names</option></select></td><td><button class="delete-btn" type="button" data-delete="${c.id}" aria-label="Delete circuit at ${escapeHTML(c.assignment || "unassigned")}" title="Delete circuit">×</button></td>${editCell(c.name||"circuit",editing)}<td class="compact-cell">${circuitSummary(c)}</td>`;
+      tr.innerHTML = `<td class="assignment-cell"><select data-field="assignment" aria-label="Breaker for ${escapeHTML(c.name || "circuit")}" title="${c.voltage} V positions only">${options}</select></td><td class="name-cell"><input data-field="name" aria-label="Circuit name for breaker ${escapeHTML(c.assignment || "unassigned")}" maxlength="100" placeholder="Kitchen lights" value="${escapeHTML(c.name)}"><div class="record-meta">${verificationBadge(c)}<button class="detail-link" type="button" data-detail-circuit="${c.id}" aria-label="Details for ${escapeHTML(c.name||"unnamed circuit")}">Details →</button></div></td><td class="voltage-cell"><select data-field="voltage" aria-label="Voltage for ${escapeHTML(c.name || "circuit")}"><option value="120"${c.voltage === 120 ? " selected" : ""}>120 V</option><option value="240"${c.voltage === 240 ? " selected" : ""}>240 V</option></select></td><td class="amps-cell">${c.assignment?`<button class="detail-link" data-go="${escapeHTML(c.assignment)}" title="Edit on breaker">${c.amps?c.amps+" A":"Set amps"}</button>`:"—"}</td><td class="gauge-cell"><select data-field="wire" aria-label="Wire for ${escapeHTML(c.name || "circuit")}">${wireOptions(c)}</select><div class="wire-warning">${danger(c) ? "Check wire" : ""}</div></td><td class="label-cell"><select data-field="labelMode" aria-label="What the printed directory shows for ${escapeHTML(c.name || "circuit")}"><option value="circuits"${c.labelMode === "circuits" ? " selected" : ""}>Circuit name</option><option value="points"${c.labelMode === "points" ? " selected" : ""}>Outlet names</option></select></td><td><button class="delete-btn" type="button" data-delete="${c.id}" aria-label="Delete circuit at ${escapeHTML(c.assignment || "unassigned")}" title="Delete circuit">×</button></td>${editCell(c.name||"circuit",editing)}<td class="compact-cell">${circuitSummary(c)}</td>`;
       body.append(tr);
     }
     el("emptyCircuits").hidden = state.circuits.length > 0;
@@ -1191,7 +1398,7 @@
       const tr=document.createElement("tr"); tr.dataset.pointId=String(p.id);
       const editing=editingRows.points===rowKey(p.id); tr.classList.toggle("editing",editing); tr.classList.toggle("location-open",openLocations.has(rowKey(p.id)));
       const options=[`<option value="">Unassigned</option>`,...state.circuits.slice().sort((a,b)=>breakerOrder(a.assignment,b.assignment)).map(c=>`<option value="${c.id}"${p.circuitId === c.id ? " selected" : ""}>${escapeHTML(c.assignment || "Unassigned")} · ${escapeHTML(c.name || "Unnamed circuit")}</option>`)].join("");
-      tr.innerHTML=`<td class="point-circuit-cell"><select data-point-field="circuitId" aria-label="Circuit for point ${p.id}">${options}</select></td><td class="name-cell"><input data-point-field="name" aria-label="Point name ${p.id}" maxlength="160" placeholder="${escapeHTML(pointName({...p,name:""}))}" value="${escapeHTML(p.name)}"><div class="record-meta">${verificationBadge(p)}${p.circuitId!==null?`<button class="detail-link" type="button" data-detail-circuit="${p.circuitId}">View circuit →</button>`:""}</div></td><td class="point-location-cell"><input data-point-field="room" maxlength="80" list="roomNames" placeholder="Room" aria-label="Room for point ${p.id}" value="${escapeHTML(p.room)}"><textarea data-point-field="location" aria-label="Location for point ${p.id}" maxlength="500" placeholder="Wall or room details">${escapeHTML(p.location)}</textarea></td><td class="serial-cell"><span>${p.id}</span></td><td><button class="delete-btn" type="button" data-delete-point="${p.id}" aria-label="Delete point ${p.id}" title="Delete point">×</button></td>${editCell(pointName(p),editing)}<td class="compact-cell">${pointSummary(p)}</td>`;
+      tr.innerHTML=`<td class="point-circuit-cell"><select data-point-field="circuitId" aria-label="Circuit for ${escapeHTML(pointName(p))}">${options}</select></td><td class="name-cell"><input data-point-field="name" aria-label="Name of outlet ${p.id}" maxlength="160" placeholder="${escapeHTML(pointName({...p,name:""}))}" value="${escapeHTML(p.name)}"><div class="record-meta">${verificationBadge(p)}${p.circuitId!==null?`<button class="detail-link" type="button" data-detail-circuit="${p.circuitId}">View circuit →</button>`:""}</div></td><td class="point-location-cell"><input data-point-field="room" maxlength="80" list="roomNames" placeholder="Room" aria-label="Room for ${escapeHTML(pointName(p))}" value="${escapeHTML(p.room)}"><textarea data-point-field="location" aria-label="Location notes for ${escapeHTML(pointName(p))}" maxlength="500" placeholder="Location notes">${escapeHTML(p.location)}</textarea></td><td class="serial-cell"><span>${p.id}</span></td><td><button class="delete-btn" type="button" data-delete-point="${p.id}" aria-label="Delete ${escapeHTML(pointName(p))}" title="Delete">×</button></td>${editCell(pointName(p),editing)}<td class="compact-cell">${pointSummary(p)}</td>`;
       body.append(tr);
     }
     el("emptyPoints").hidden=state.points.length>0;
@@ -1212,6 +1419,7 @@
     document.body.dataset.role=role;
     el("shareHomeBtn").hidden=role!=="owner" || currentUser?.isLocal;
     el("importBtn").disabled=readonly;
+    el("historyBtn").hidden=readonly;
     for(const id of ["renameHomeBtn","addMainBtn","addSubBtn","convertPanelBtn","deletePanelBtn","addCircuitBtn","addPointBtn","addRoomBtn","panelName","spaceCount","breakerType","parentPanelSelect","feederCircuitSelect"])
       el(id).disabled=readonly;
     for(const field of document.querySelectorAll("#circuitRows input,#circuitRows select,#circuitRows button:not([data-detail-circuit],[data-edit-row]),#pointRows input,#pointRows select,#pointRows textarea,#pointRows button:not([data-detail-circuit],[data-edit-row])"))field.disabled=readonly;
@@ -1253,7 +1461,7 @@
   }
   function addCircuit() {
     el("circuitSearch").value="";
-    if (state.circuits.length>=84) {notify("This panel already has 84 circuits.");return;}
+    if (state.circuits.length>=MAX_CIRCUITS) {notify(`This panel already has ${MAX_CIRCUITS} circuits.`);return;}
     const id=state.nextCircuitId; editingRows.circuits=rowKey(id);
     state.circuits.push(newCircuit());
     state.nextCircuitId++;
@@ -1381,7 +1589,7 @@
     el("picker").showModal();
     renderPicker();
     el("pickGroups").scrollTop=0;
-    if(draft.view==="list"&&!touch.matches)el("pickSearch").focus();
+    el(draft.view==="list"&&!touch.matches?"pickSearch":"picker").focus();
   }
   function showPick(view,filter="all"){
     draft.view=view;
@@ -1599,7 +1807,7 @@
     if(!c){
       if(!name)throw Error("Name the new circuit first.");
       if(state.circuits.some(item=>normalizedName(item.name)===normalizedName(name)))throw Error("That circuit exists. Assign it on the map first, or use a different name.");
-      if(state.circuits.length>=84)throw Error("This panel already has 84 circuits.");
+      if(state.circuits.length>=MAX_CIRCUITS)throw Error(`This panel already has ${MAX_CIRCUITS} circuits.`);
       c=newCircuit(name,key);
       c.assignment=key;
       state.nextCircuitId++;
@@ -1683,7 +1891,7 @@
     el("pointForm").oninput=()=>el("locatePoint").hidden=true;
     el("pointEditor").showModal();
     // On a touch screen the keyboard would cover the form before anyone has read it.
-    if(!readonly&&!touch.matches)el(room||p?"pointNames":"editRoom").focus();
+    el(readonly||touch.matches?"pointEditor":room||p?"pointNames":"editRoom").focus();
   }
   function savePoint(event){
     event.preventDefault();
@@ -1730,7 +1938,7 @@
     const items=[];
     for(const c of panel.circuits){
       const issues=[!c.assignment?"No breaker":!c.amps?"Missing amps":danger(c)?"Check wire":"",
-        !c.gauge&&"Missing wire gauge",verificationOf(c).status==="needs-recheck"&&"Recheck mapping"];
+        !c.gauge&&"Missing wire size",verificationOf(c).status==="needs-recheck"&&"Recheck mapping"];
       if(issues.some(Boolean))items.push({c,hint:issues.filter(Boolean).join(" · ")});
     }
     for(const p of panel.points){
@@ -1747,17 +1955,22 @@
         ...panel.points.map(p=>({p,c:panel.circuits.find(c=>c.id===p.circuitId)}))];
       for(const {p,c,hint} of items){
         const name=p?pointName(p):c.name||"Unnamed circuit";
-        const info=[panel.name,p?.room,p?.location,p&&c?.name,c?.assignment?"Breaker "+c.assignment:c?"No breaker":"No circuit",hint].filter(Boolean).join(" · ");
+        const info=[panel.name,p?.room,p?.location,p&&c?.name,c?.assignment?"Breaker "+c.assignment:c?"No breaker":"No circuit",...(hint||"").split(" · ")].filter((part,i,all)=>part&&all.indexOf(part)===i).join(" · ");
         if(q&&!hasWords([name,info,"#"+(c?.assignment||""),p?"#"+p.id+" "+pointWords(p):""].join(" "),q))continue;
         matches.push(`<button data-panel="${panel.id}" data-cid="${c?.id||""}" data-pid="${p?.id||""}">
-          ${glyph(p?"outlet":"bolt")}<span><strong>${escapeHTML(name)}</strong><small>${escapeHTML(info)}</small></span>→</button>`);
+          ${glyph(p?symbolOf(p):"bolt")}<span><strong>${escapeHTML(name)}</strong><small>${escapeHTML(info)}</small></span>→</button>`);
       }
     }
     if(!reviewing){
+      const rooms=roomNames().filter(name=>!q||hasWords("Room "+name,q)).map(name=>{
+        const count=roomEntries(name).length;
+        return `<button data-room="${escapeHTML(name)}">${glyph("room")}<span><strong>${escapeHTML(name)}</strong><small>Room · ${count?`${count} outlet${count===1?"":"s"}`:"No outlets yet"}</small></span>→</button>`;
+      });
+      matches.unshift(...rooms);
       for(const key of assignments())if(!circuitAt(key)&&(!q||hasWords("Breaker #"+key,q)))
         matches.push(`<button data-go="${key}">${glyph("panel")}<span>Breaker ${key}<small>Open · ${escapeHTML(state.name)}</small></span>→</button>`);
     }
-    el("findResults").innerHTML=matches.join("")||`<div class="empty">${reviewing&&!q?"No outstanding items.":"No results found."}</div>`;
+    el("findResults").innerHTML=matches.join("")||`<div class="empty">${reviewing&&!q?"Nothing to review.":"No results found."}</div>`;
     el("findResults").scrollTop=0;
   }
   function openFinder(review=false){
@@ -1766,7 +1979,8 @@
     el("findText").value="";
     renderFinder();
     el("finder").showModal();
-    el("findText").focus();
+    // The list is what matters when reviewing, so a phone's keyboard stays away.
+    el(review&&touch.matches?"finder":"findText").focus();
   }
   function showRooms(rooms=true){
     document.querySelector(".points-section").classList.toggle("rooms-view",rooms);
@@ -2184,7 +2398,7 @@
       if(count)cards.push(`<button class="room-card homeless" data-homeless="${panel.id}"${readonly?" disabled":""}><span class="room-thumb">${icon("outlet")}</span><strong>No room yet</strong>
         <small>${count} outlet${count===1?"":"s"}${home().panels.length>1?" · "+escapeHTML(panel.name):""}</small>${readonly?"":"<small><b>Choose rooms</b></small>"}</button>`);
     }
-    el("roomGroups").innerHTML=cards.join("")||`<div class="empty">${q?"No matching rooms or outlets.":"No rooms yet. Add one, then draw it and place its outlets."}</div>`;
+    el("roomGroups").innerHTML=cards.join("")||`<div class="empty">${q?"No matching rooms or outlets.":readonly?"No rooms yet.":"No rooms yet. Add one, then draw it and place its outlets."}</div>`;
     el("organizeBtn").disabled=!state.points.length;
     // Rooms have their own buttons for outlets. These are for homes without rooms, and for the table.
     document.querySelector(".points-section").classList.toggle("has-rooms",!!roomNames().length);
@@ -2667,12 +2881,14 @@
       setMobileView("layout");jumpTo(item.c.assignment);
     }else if(action==="erase"){
       if(!confirm(`Delete the plan of ${planView.name}? Its outlets stay in the room.`))return;
-      for(const {p} of roomEntries(planView.name))delete p.spot;
-      home().rooms=home().rooms.filter(r=>r!==roomPlan(planView.name));
-      pruneFloors();
+      const {name}=planView,plan=roomPlan(name);
       Object.assign(planView,{edit:"",pick:null,history:[],zoomed:false});
-      if(!roomEntries(planView.name).length)el("planDialog").close();
-      renderAll();
+      el("planDialog").close();
+      changeWithUndo(`Plan of ${name} deleted.`,()=>{
+        for(const {p} of roomEntries(name))delete p.spot;
+        home().rooms=home().rooms.filter(r=>r!==plan);
+        pruneFloors();
+      });
     }
   }
   function changePlanField(target) {
@@ -2711,7 +2927,7 @@
     el("roomNameField").hidden=!!name;
     el("roomError").textContent="";
     el("roomDialog").showModal();
-    if(!name)el("roomName").focus();
+    el(name?"roomDialog":"roomName").focus();
   }
   function saveRoomForm(event) {
     event.preventDefault();
@@ -3564,6 +3780,7 @@
       if(!btn)return;
       el("finder").close();
       if(btn.dataset.go)return;
+      if(btn.dataset.room){openRoom(btn.dataset.room);return;}
       if(state.id!==Number(btn.dataset.panel))choosePanel(Number(btn.dataset.panel));
       const c=circuitFor(Number(btn.dataset.cid)),p=state.points.find(p=>p.id===Number(btn.dataset.pid));
       if(c?.assignment){
@@ -3588,10 +3805,8 @@
     el("deletePoint").onclick=()=>{
       const p=pointEditing;
       if(!p||!confirm(`Delete ${pointName(p)}? Its number will not be reused.`))return;
-      const before=JSON.stringify(state);
-      deletePointRecord(p);
       el("pointEditor").close();
-      finishMove(before,selectedKey,"Outlet deleted.");
+      changeWithUndo(`${pointName(p)} deleted.`,()=>deletePointRecord(p));
     };
     // On a phone the selected breaker's controls cover the bottom of the map. Rows scroll clear of them.
     const sheet=document.querySelector(".inspector"),measureSheet=()=>document.body.style.setProperty("--sheet",sheet.offsetHeight+"px");
@@ -3638,7 +3853,7 @@
   }
 
   function updateWarning(row,c) {
-    row.classList.toggle("row-warning",danger(c)); row.querySelector(".wire-warning").textContent = danger(c) ? "Undersized wire" : "";
+    row.classList.toggle("row-warning",danger(c)); row.querySelector(".wire-warning").textContent = danger(c) ? "Check wire" : "";
   }
   function changeCircuit(c,field,value) {
     const previousAssignment=c.assignment,previousVoltage=c.voltage;
@@ -3646,21 +3861,34 @@
       if(feederChildren(state.id,c.id).length && Number(value)!==240){notify("A circuit feeding a subpanel must stay 240 V. Reassign the subpanel first.");return false;}
       c.voltage=Number(value);
       if (!isCompatible(c.voltage,c.assignment)) { c.assignment=""; notify(`Circuit unassigned: ${c.voltage} V requires a ${c.voltage === 240 ? "double-pole or quad center" : "single-pole, tandem, or quad outer"} position.`); }
+    } else if (field==="wire") {
+      const [gauge,metal]=value.split(" ");
+      c.gauge=gauge;
+      if (metal==="aluminum") c.metal=metal; else delete c.metal;
+    } else if (field==="metal") {
+      if (value) c.metal=value; else delete c.metal;
+      if (c.gauge && !wireLimit(c)) {notify(`There is no ${c.metal||"copper"} wire that thin on the list, so ${sizeWords(c.gauge)} was cleared. Pick its size again.`);c.gauge="";}
     } else if (["name","gauge","labelMode"].includes(field)) c[field]=value;
     else return false;
     if (!c.assignment && previousAssignment && c.amps) c.previousAmps=c.amps;
     normalizeRatings(state);
     if(c.assignment!==previousAssignment || c.voltage!==previousVoltage){invalidateMapping(c);for(const p of pointsFor(c.id))invalidateMapping(p);}
     if(!c.assignment) for(const child of feederChildren(state.id,c.id)) child.parentCircuitId=null;
-    if (field==="gauge" && danger(c)) notify(wireAlert(c,c.amps));
+    if (["gauge","metal","wire"].includes(field) && danger(c)) notify(wireAlert(c,c.amps));
     return true;
   }
   function removeCircuit(id) {
     const c=circuitFor(id);
     if(!c)return;
     const linked=pointsFor(id).length,subpanels=feederChildren(state.id,id).length;
-    if(!confirm(`Delete ${c.name||"this circuit"}${c.assignment?` at breaker ${c.assignment}`:""}?${linked?` ${linked} linked point${linked===1?"":"s"} will become unassigned.`:""}${subpanels?` ${subpanels} subpanel feeder link${subpanels===1?"":"s"} will be cleared.`:""}`))return;
-    deleteCircuitRecord(c);renderAll();
+    if(!confirm(`Delete ${c.name||"this circuit"}${c.assignment?` at breaker ${c.assignment}`:""}?${linked?` Its ${linked} outlet${linked===1?"":"s"} will have no circuit.`:""}${subpanels?` ${subpanels} subpanel feeder link${subpanels===1?"":"s"} will be cleared.`:""}`))return;
+    changeWithUndo(`${c.name||"Circuit"} deleted.`,()=>deleteCircuitRecord(c));
+  }
+  // Drawing a large home takes a moment, so it waits for a pause in typing.
+  let quietTimer=null;
+  function whenQuiet(draw,now) {
+    clearTimeout(quietTimer);
+    if (now) draw(); else quietTimer=setTimeout(draw,250);
   }
   function updateCircuit(target,commit) {
     const row=target.closest("tr"); if (!row) return;
@@ -3671,10 +3899,12 @@
       return;
     }
     if (!changeCircuit(c,field,target.value)) { renderRows(); return; }
-    save(); updateWarning(row,c); renderPanel(); renderTotals();
-    if(field==="name" || field==="voltage") renderNavigation();
-    if (field==="name" || field==="voltage") renderPointRows();
-    if (commit && (field==="voltage" || sorts.circuits.key===field)) renderRows();
+    save(); updateWarning(row,c);
+    whenQuiet(()=>{
+      renderPanel(); renderTotals();
+      if (field==="name" || field==="voltage") {renderNavigation();renderPointRows();}
+    },commit);
+    if (commit && (field==="voltage" || sorts.circuits.key===(field==="wire"?"gauge":field))) renderRows();
     else if (commit && field==="name" && c.assignment) {
       for (const option of el("circuitRows").querySelectorAll(`option[value="${c.assignment}"]`)) {
         if (option.closest("tr")!==row) option.textContent = `${c.assignment}${c.amps?" · "+c.amps+" A":""} ⇄ ${c.name || "Unnamed"}`;
@@ -3695,7 +3925,7 @@
       roomOptions();renderBoard();
     }else p[field]=target.value;
     if(commit&&field==="name")numberPoint(p);
-    save(); renderPanel();
+    save(); whenQuiet(renderPanel,commit);
     if (commit && (field==="circuitId" || sorts.points.key===field)) renderPointRows();
     if(commit)applyTableSearch("points");
   }
@@ -3715,7 +3945,7 @@
   function printCircuit(c) {
     if (!c) return "—";
     const points=pointsFor(c.id);
-    return c.labelMode === "points" ? (points.length ? points.map(p=>escapeHTML(pointName(p))).join(" · ") : "No points linked") : escapeHTML(c.name || "Unnamed circuit");
+    return c.labelMode === "points" ? (points.length ? points.map(p=>escapeHTML(pointName(p))).join(" · ") : "No outlets linked") : escapeHTML(c.name || "Unnamed circuit");
   }
   function printPanels(scope) {
     if(scope==="panel") return [state];
@@ -3730,7 +3960,7 @@
     return `<th${active?` aria-sort="${sorts[table].dir===1?"ascending":"descending"}"`:""}>${label}${active?` <span class="print-sort-arrow">${sorts[table].dir===1?"▲":"▼"}</span>`:""}</th>`;
   }
   function printSortNote(table) {
-    const labels=table==="circuits"?{assignment:"Breaker",name:"Friendly name",voltage:"Voltage",amps:"Amps",gauge:"Wire",labelMode:"Breaker label"}:{circuitId:"Circuit",name:"Friendly name",location:"Location / description",id:"No."};
+    const labels=table==="circuits"?{assignment:"Breaker",name:"Circuit",voltage:"Voltage",amps:"Amps",gauge:"Wire",labelMode:"Directory shows"}:{circuitId:"Breaker",name:"Name",location:"Room and location",id:"No."};
     return `<span class="print-sort-note">Sorted by ${labels[sorts[table].key]} ${sorts[table].dir===1?"▲":"▼"}</span>`;
   }
   function printPanel(panel) {
@@ -3738,16 +3968,16 @@
     try {
       let grid="";
       for(let r=0;r<state.spaces/2;r++) { grid+="<tr>"; for(let col=0;col<2;col++){const n=r*2+col+1;if(owner(n)===n) grid+=printSlot(n);} grid+="</tr>"; }
-      const records=sortedRows("circuits").map(c=>`<tr><td>${escapeHTML(c.assignment||"—")}</td><td>${escapeHTML(c.name||"—")}</td><td>${c.voltage} V</td><td>${c.amps??"—"} A</td><td class="${danger(c)?"print-warning":""}">${escapeHTML(c.gauge||"—")} AWG</td></tr>`).join("");
+      const records=sortedRows("circuits").map(c=>`<tr><td>${escapeHTML(c.assignment||"—")}</td><td>${escapeHTML(c.name||"—")}</td><td>${c.voltage} V</td><td>${c.amps?c.amps+" A":"—"}</td><td class="${danger(c)?"print-warning":""}">${escapeHTML(wireWords(c)||"—")}</td></tr>`).join("");
       const pointRecords=sortedRows("points").map(p=>`<tr><td>${escapeHTML(circuitFor(p.circuitId)?.assignment||"—")}</td><td>${escapeHTML(pointName(p,true))}</td><td>${escapeHTML([p.room,p.location].filter(Boolean).join(" · ")||"—")}</td><td>${p.id}</td></tr>`).join("");
-      const circuitHeads=[["assignment","Breaker"],["name","Friendly name"],["voltage","Voltage"],["amps","Amps"],["gauge","Wire"]].map(([key,label])=>printHead("circuits",key,label)).join("");
-      const pointHeads=[["circuitId","Circuit"],["name","Friendly name"],["location","Location / description"],["id","No."]].map(([key,label])=>printHead("points",key,label)).join("");
+      const circuitHeads=[["assignment","Breaker"],["name","Circuit"],["voltage","Voltage"],["amps","Amps"],["gauge","Wire"]].map(([key,label])=>printHead("circuits",key,label)).join("");
+      const pointHeads=[["circuitId","Breaker"],["name","Name"],["location","Room and location"],["id","No."]].map(([key,label])=>printHead("points",key,label)).join("");
       const feeder=panel.kind==="sub"?home().panels.find(p=>p.id===panel.parentPanelId):null;
       const feederCircuit=feeder?.circuits.find(c=>c.id===panel.parentCircuitId);
       let feedValid=false;
       if(feeder)try{validateFeeder(feeder.id,panel.parentCircuitId,panel.id,panel);feedValid=true;}catch{}
       const source=feeder?`<div class="paper-source${feedValid?"":" print-warning"}">${feedValid?"Fed from":"Feeder needs correction · source"} ${escapeHTML(feeder.name||"Untitled panel")}${feedValid?` · breaker ${escapeHTML(feederCircuit.assignment)}`:""}</div>`:"";
-      return `<article class="print-panel${state.spaces>32?" compact":""}"><div class="paper-sheet"><div class="paper-title"><div><span class="paper-kicker">ELECTRICAL PANEL · ${escapeHTML(home().name)}</span><h1>${escapeHTML(state.name||"Untitled panel")}</h1>${source}</div><div class="paper-title-meta">DIRECTORY<br>${state.spaces} SPACES<br>${new Date().toLocaleDateString()}</div></div><table class="paper-panel"><colgroup><col class="paper-no-col"><col><col class="paper-no-col"><col></colgroup><thead><tr><th>No.</th><th>Circuit / destination</th><th>No.</th><th>Circuit / destination</th></tr></thead><tbody>${grid}</tbody></table></div>${state.circuits.length||state.points.length?`<div class="paper-detail"><div class="paper-detail-header"><span>PANELBOOK · ${escapeHTML(home().name)}</span><h2>${escapeHTML(state.name||"Untitled panel")} · Breaker &amp; point details</h2></div>${state.circuits.length?`<h3>Circuits ${printSortNote("circuits")}</h3><table class="paper-index"><thead><tr>${circuitHeads}</tr></thead><tbody>${records}</tbody></table>`:""}${state.points.length?`<h3>Points of consumption ${printSortNote("points")}</h3><table class="paper-index points-index"><thead><tr>${pointHeads}</tr></thead><tbody>${pointRecords}</tbody></table>`:""}</div>`:""}</article>`;
+      return `<article class="print-panel${state.spaces>42?" compact dense":state.spaces>32?" compact":""}"><div class="paper-sheet"><div class="paper-title"><div><span class="paper-kicker">ELECTRICAL PANEL · ${escapeHTML(home().name)}</span><h1>${escapeHTML(state.name||"Untitled panel")}</h1>${source}</div><div class="paper-title-meta">DIRECTORY<br>${state.spaces} SPACES<br>${new Date().toLocaleDateString()}</div></div><table class="paper-panel"><colgroup><col class="paper-no-col"><col><col class="paper-no-col"><col></colgroup><thead><tr><th>No.</th><th>Circuit / destination</th><th>No.</th><th>Circuit / destination</th></tr></thead><tbody>${grid}</tbody></table></div>${state.circuits.length||state.points.length?`<div class="paper-detail"><div class="paper-detail-header"><span>PANELBOOK · ${escapeHTML(home().name)}</span><h2>${escapeHTML(state.name||"Untitled panel")} · Circuits &amp; outlets</h2></div>${state.circuits.length?`<h3>Circuits ${printSortNote("circuits")}</h3><table class="paper-index"><thead><tr>${circuitHeads}</tr></thead><tbody>${records}</tbody></table>`:""}${state.points.length?`<h3>Outlets, switches and lights ${printSortNote("points")}</h3><table class="paper-index points-index"><thead><tr>${pointHeads}</tr></thead><tbody>${pointRecords}</tbody></table>`:""}</div>`:""}</article>`;
     } finally {state=previous;}
   }
   function buildPrint(scope="panel") {el("printDirectory").innerHTML=printPanels(scope).map(printPanel).join("");}
@@ -3799,11 +4029,14 @@
     if(state.kind==="main" && !home().panels.some(p=>p.kind==="main" && !doomed.has(p.id))){notify("Each home needs a main panel. Add another main panel before deleting this one.");return;}
     const name=state.name||"Untitled panel";
     const extra=doomed.size-1;
-    if(!confirm(`Are you sure you want to delete ${name}? Its circuits and points will be deleted.${extra?` This also deletes ${extra} subpanel${extra===1?"":"s"} beneath it, with all their circuits and points.`:""} This cannot be undone; export a backup first if needed.`))return;
+    if(!confirm(`Delete ${name} with its circuits and outlets?${extra?` This also deletes the ${extra} subpanel${extra===1?"":"s"} it feeds.`:""} You can undo this right after, and Earlier versions keeps a copy.`))return;
     const parentId=state.parentPanelId;
-    home().panels=home().panels.filter(p=>!doomed.has(p.id));
-    const next=home().panels.find(p=>p.id===parentId)??home().panels.find(p=>p.kind==="main");
-    choosePanel(next.id);notify("Panel deleted.",true);
+    el("settingsDialog").close();
+    changeWithUndo(`${name} deleted.`,()=>{
+      home().panels=home().panels.filter(p=>!doomed.has(p.id));
+      state=home().panels.find(p=>p.id===parentId)??home().panels.find(p=>p.kind==="main");
+      workbook.selectedPanelId=state.id;selected=1;
+    });
   }
   function updateImportFields() {
     const mode=el("panelImportChoices").querySelector('input[name="panelImportMode"]:checked')?.value;
@@ -3814,7 +4047,7 @@
     if(mode==="overwrite"){
       const target=panelById(Number(el("importTargetPanel").value));
       const children=home().panels.filter(p=>p.parentPanelId===target?.id).length;
-      el("importImpact").textContent=children?`The ${children} directly linked subpanel feeder${children===1?"":"s"} will be cleared.`:"The selected panel’s circuits and points will be replaced.";
+      el("importImpact").textContent=children?`The ${children} directly linked subpanel feeder${children===1?"":"s"} will be cleared.`:"The selected panel’s circuits and outlets will be replaced.";
     }
   }
   function showPanelImportDialog(imported) {
@@ -3835,10 +4068,12 @@
     const mode=el("panelImportChoices").querySelector('input[name="panelImportMode"]:checked')?.value;
     if(mode==="overwrite"){
       const target=panelById(Number(el("importTargetPanel").value));if(!target)throw Error("Choose a panel to replace.");
-      if(!confirm(`Replace ${target.name||"Untitled panel"} and all its circuits and points with ${imported.name||"Untitled panel"}? Directly linked subpanel feeders will be cleared. This cannot be undone.`))return;
-      Object.assign(target,imported);
-      for(const child of home().panels.filter(p=>p.parentPanelId===target.id))child.parentCircuitId=null;
-      choosePanel(target.id);notify("Panel replaced. Child feeder links were cleared.",true);
+      if(!confirm(`Replace ${target.name||"Untitled panel"} and all its circuits and outlets with ${imported.name||"Untitled panel"}? The subpanels it feeds will need their feeder chosen again.`))return;
+      changeWithUndo("Panel replaced.",()=>{
+        Object.assign(target,imported);
+        for(const child of home().panels.filter(p=>p.parentPanelId===target.id))child.parentCircuitId=null;
+        state=target;workbook.selectedPanelId=target.id;selected=1;
+      });
     } else if(mode==="main"){
       const panel={...makePanel(allocatePanelId(),imported.name),...imported};
       home().panels.push(panel);choosePanel(panel.id);notify("Panel added as a main panel.",true);
@@ -3857,6 +4092,7 @@
     const count=data.scope==="home"?1:data.workbook?.homes?.length;
     if(!Number.isInteger(count) || count<1 || count>100)throw Error("Invalid home export.");
     if(!confirm(`Add ${count} imported home${count===1?"":"s"} to your account? Existing homes will stay available.`))return;
+    await finishSaving();
     const result=await api("/api/import","POST",data);
     workbook.selectedHomeId=result.homes[0].id;workbook.selectedPanelId=result.homes[0].panels[0].id;
     await loadWorkspace();selected=1;renderAll();notify(`${count} home${count===1?"":"s"} imported.`,true);
@@ -3876,16 +4112,56 @@
   }
   async function enterApp(status) {
     showAccountControls(status);
-    setSaveStatus("Saved");
     load();await loadWorkspace();
+    const taken=takeDrafts();
     if(!appEventsWired){
-      wireEvents();appEventsWired=true;
+      wireEvents();wireSaving();appEventsWired=true;
       setInterval(pullChanges,8000);
       document.addEventListener("visibilitychange",pullChanges);
     }
     document.body.classList.remove("locked");
     renderAll();
+    let updated=false;
+    try{updated=!!sessionStorage.getItem("panelbook-updated");sessionStorage.removeItem("panelbook-updated");}catch{ /* Only a note. */ }
+    if(taken){saveSoon();notify("Your unsaved changes from earlier were put back.",true);}
+    else if(updated)notify("Panelbook was updated.",true);
     if(currentUser.isLocal)startLocalPresence();
+  }
+  function wireSaving() {
+    const retry=()=>{if(saveTrouble?.kind==="offline"&&unsavedEdits()){retryCount=0;saveSoon();}};
+    window.addEventListener("online",retry);
+    window.addEventListener("offline",showSaveState);
+    // A phone may close a tab in the background without asking, so keep a copy first.
+    document.addEventListener("visibilitychange",()=>{if(document.hidden)keepDrafts();else retry();});
+    window.addEventListener("pagehide",keepDrafts);
+    window.addEventListener("beforeunload",event=>{
+      if(leaving||!unsavedEdits())return;
+      keepDrafts();
+      if(saveTrouble||refusedHomes.size||!draftKept){event.preventDefault();event.returnValue="";}
+    });
+    el("saveRetryBtn").addEventListener("click",()=>{
+      if(saveTrouble?.kind==="signin"&&!refusedHomes.size){askSignIn();return;}
+      refusedHomes.clear();retryCount=0;saveSoon();
+    });
+    el("saveDiscardBtn").addEventListener("click",async()=>{
+      if(!confirm("Discard the changes that can’t be saved? Everything saved before them stays."))return;
+      try{await loadWorkspace();keepDrafts();showLatest();}catch(error){notify(error.message);}
+    });
+    el("signInDialog").addEventListener("cancel",event=>event.preventDefault());
+    el("signInOtherBtn").addEventListener("click",()=>{keepDrafts();leaving=true;location.reload();});
+    el("signInForm").addEventListener("submit",async event=>{
+      event.preventDefault();
+      el("signInError").textContent="";el("signInBtn").disabled=true;
+      try{
+        // Without this, a wrong password would look like another expired sign-in.
+        await api("/api/login","POST",{username:currentUser.username,password:el("signInPassword").value});
+        if(!await checkSession())return;
+        el("signInDialog").close();el("signInPassword").value="";
+        saveTrouble=null;await saveSoon();
+        if(!unsavedEdits())pullChanges();
+      }catch(error){el("signInError").textContent=error.message;}
+      finally{el("signInBtn").disabled=false;}
+    });
   }
   async function reportLocalPresence() {
     if(!localTabId || !currentUser?.isLocal)return;
@@ -3912,11 +4188,14 @@
   }
   async function refreshShareDialog() {
     const id=home().id;
-    const [users,members]=await Promise.all([api("/api/users"),api(`/api/homes/${id}/members`)]);
-    const owner=members.members.find(item=>item.role==="owner");
+    // Only administrators may look up who has an account. Everyone else types the name.
+    const [users,members]=await Promise.all([currentUser.isAdmin?api("/api/users"):{users:[]},api(`/api/homes/${id}/members`)]);
+    const known=new Set(members.members.map(item=>item.id));
     el("shareTitle").textContent=`Share ${home().name}`;
-    el("shareUser").innerHTML=users.users.filter(user=>user.id!==owner?.id).map(user=>`<option value="${user.id}">${escapeHTML(user.username)}</option>`).join("");
-    el("shareMembers").innerHTML=members.members.map(member=>`<div><span>${escapeHTML(member.username)} · ${member.role}</span>${member.role==="owner"?"":`<button class="button" type="button" data-remove-user="${member.id}">Remove</button>`}</div>`).join("");
+    el("shareUser").value=el("shareError").textContent="";
+    el("shareUsers").innerHTML=users.users.filter(user=>!known.has(user.id)).map(user=>`<option value="${escapeHTML(user.username)}"></option>`).join("");
+    el("shareMembers").innerHTML=members.members.map(member=>member.role==="owner"?`<div><span>${escapeHTML(member.username)} · owner</span></div>`
+      :`<div><span>${escapeHTML(member.username)}</span><span><select data-member="${member.id}" aria-label="Access for ${escapeHTML(member.username)}">${[["editor","Editor"],["viewer","Viewer"]].map(([value,label])=>`<option value="${value}"${value===member.role?" selected":""}>${label}</option>`).join("")}</select> <button class="button" type="button" data-remove-user="${member.id}">Remove</button></span></div>`).join("");
   }
   async function refreshUsersDialog() {
     const {users}=await api("/api/users");
@@ -3954,16 +4233,19 @@ Send it with every request as the header "Authorization: Bearer <token>". Also s
       :"You can only read it. Use it to answer my questions about my circuits, outlets and rooms.");
   }
   async function refreshTokens() {
-    const homeId=home().id,readonly=home().role==="viewer";
-    const [{tokens},{backups}]=await Promise.all([api("/api/tokens"),readonly?{backups:[]}:api(`/api/homes/${homeId}/backups`)]);
+    const {tokens}=await api("/api/tokens");
     const now=Date.now()/1000;
     el("tokenSection").hidden=!tokens.length;
     el("tokenList").innerHTML=tokens.map(t=>{
       const ends=t.expiresAt===null?"never expires":t.expiresAt<=now?"expired":`expires ${shortDate(t.expiresAt)}`;
       return `<div><span><b>${escapeHTML(t.name)}</b> <small>…${escapeHTML(t.hint)}</small><br>${escapeHTML(tokenRights(t.can))}<br>${escapeHTML(t.homeId===null?"All your homes":t.homeName||"Home")} · ${ends} · ${t.lastUsedAt?`last used ${shortTime(t.lastUsedAt)}`:"not used yet"}</span><button class="button danger-button" type="button" data-revoke-token="${t.id}" data-name="${escapeHTML(t.name)}">Revoke</button></div>`;
     }).join("");
-    el("backupSection").hidden=!backups.length;
-    el("backupList").innerHTML=backups.map(b=>`<div><span><b>${escapeHTML(b.label)}</b><br>${shortTime(b.createdAt)}</span><button class="button" type="button" data-restore="${b.id}" data-when="${escapeHTML(shortTime(b.createdAt))}">Restore</button></div>`).join("");
+  }
+  async function openHistory() {
+    const {backups}=await api(`/api/homes/${home().id}/backups`);
+    el("historyError").textContent="";
+    el("backupList").innerHTML=backups.map(b=>`<div><span><b>${escapeHTML(b.label)}</b><br>${shortTime(b.createdAt)}</span><button class="button" type="button" data-restore="${b.id}" data-when="${escapeHTML(shortTime(b.createdAt))}">Restore</button></div>`).join("")||"<p>No earlier versions yet. The first one is kept the next time something changes.</p>";
+    if(!el("historyDialog").open)el("historyDialog").showModal();
   }
   async function openTokens() {
     el("tokenError").textContent="";
@@ -4007,13 +4289,14 @@ Send it with every request as the header "Authorization: Bearer <token>". Also s
     setTimeout(()=>{button.textContent=label;},1800);
   }
   async function restoreBackup(button) {
-    if(!confirm(`Put ${home().name} back to how it was on ${button.dataset.when}? Everything changed since then is undone, including your own changes. The current version is kept as a restore point too.`))return;
+    if(!confirm(`Put ${home().name} back to how it was on ${button.dataset.when}? Everything changed since then is undone, including your own changes. The current version is kept here too.`))return;
     try{
-      await saveQueue;
+      await finishSaving();
       await api(`/api/homes/${home().id}/restore`,"POST",{backupId:Number(button.dataset.restore)});
-      await loadWorkspace();showLatest();await refreshTokens();
+      await loadWorkspace();showLatest();
+      el("historyDialog").close();
       notify("Earlier version restored.",true);
-    }catch(error){el("tokenError").textContent=error.message;}
+    }catch(error){el("historyError").textContent=error.message;}
   }
   function setAuthMode(mode) {
     el("authForm").dataset.setup=mode;
@@ -4034,7 +4317,8 @@ Send it with every request as the header "Authorization: Bearer <token>". Also s
       : `Leave ${current.name||"this home"}? The owner can share it with you again.`;
     if(!confirm(message))return;
     try{
-      await saveQueue.catch(()=>{});
+      if(workbook.homes.some(h=>h!==current&&isUnsaved(h)))await finishSaving();
+      await saveQueue;
       await api(owner?`/api/homes/${current.id}`:`/api/homes/${current.id}/members/${currentUser.id}`,"DELETE",{});
       await loadWorkspace();selected=1;renderAll();
       notify(owner?"Home deleted.":"You left the home.",true);
@@ -4072,7 +4356,7 @@ Send it with every request as the header "Authorization: Bearer <token>". Also s
       try{
         const mode=el("authForm").dataset.setup;
         const data={username:el("authUsername").value.trim(),password:el("authPassword").value};
-        if(mode==="true")data.setupToken=el("setupToken").value.trim();
+        if(mode==="true"){data.setupToken=el("setupToken").value.trim();data.openRegistration=el("setupAccess").querySelector(":checked")?.value==="open";}
         if(mode==="register"&&requireSetupCode)data.setupCode=el("setupToken").value.trim();
         await api(mode==="true"?"/api/setup":mode==="register"?"/api/register":"/api/login","POST",data);
         await enterApp(await api("/api/status"));
@@ -4089,7 +4373,15 @@ Send it with every request as the header "Authorization: Bearer <token>". Also s
         const url=URL.createObjectURL(blob),link=document.createElement("a");link.href=url;link.download="panelbook-legacy-export.json";link.click();setTimeout(()=>URL.revokeObjectURL(url),30000);
       }catch(error){el("authError").textContent=error.message;}
     });
-    el("logoutBtn").addEventListener("click",async()=>{try{await api("/api/logout","POST",{});location.reload();}catch(error){notify(error.message);}});
+    el("logoutBtn").addEventListener("click",async()=>{
+      try{
+        await saveSoon();
+        if(unsavedEdits()&&!confirm("Some changes aren’t saved yet. Sign out anyway? They stay on this device and save the next time you sign in here."))return;
+        keepDrafts();
+        await api("/api/logout","POST",{});
+        leaving=true;location.reload();
+      }catch(error){notify(error.message);}
+    });
     el("changePasswordBtn").addEventListener("click",()=>{el("currentPassword").value="";el("newPassword").value="";el("passwordDialog").showModal();});
     el("convertLoginBtn").addEventListener("click",()=>{el("convertUsername").value="";el("convertPassword").value="";el("convertLoginDialog").showModal();el("convertUsername").focus();});
     el("convertLoginCancelBtn").addEventListener("click",()=>el("convertLoginDialog").close());
@@ -4119,7 +4411,7 @@ Send it with every request as the header "Authorization: Bearer <token>". Also s
       try{
         await api(`/api/users/${remove.dataset.deleteUser}`,"DELETE",{});
         await refreshUsersDialog();
-        await saveQueue.catch(()=>{});await loadWorkspace();renderAll();
+        await finishSaving();await loadWorkspace();renderAll();
         notify(`${name} deleted.`,true);
       }catch(error){alert(error.message);}
     });
@@ -4127,6 +4419,8 @@ Send it with every request as the header "Authorization: Bearer <token>". Also s
     el("resetPasswordSaveBtn").addEventListener("click",async()=>{try{await api(`/api/users/${resetUserId}/password`,"POST",{password:el("resetPassword").value});el("resetPasswordDialog").close();notify("Password reset.",true);}catch(error){alert(error.message);}});
     el("shareHomeBtn").addEventListener("click",async()=>{try{await refreshShareDialog();el("shareDialog").showModal();}catch(error){notify(error.message);}});
     el("apiAccessBtn").addEventListener("click",()=>openTokens().catch(error=>notify(error.message)));
+    el("historyBtn").addEventListener("click",()=>openHistory().catch(error=>notify(error.message)));
+    el("tokenHistory").addEventListener("click",()=>{el("apiDialog").close();openHistory().catch(error=>notify(error.message));});
     el("tokenForm").addEventListener("submit",createToken);
     el("tokenAnother").addEventListener("click",()=>{el("agentText").value="";delete el("agentText").dataset.token;el("tokenResult").hidden=true;el("tokenForm").hidden=false;});
     el("copyAgentText").addEventListener("click",e=>copyText(el("agentText").value,e.target));
@@ -4140,7 +4434,18 @@ Send it with every request as the header "Authorization: Bearer <token>". Also s
     el("backupList").addEventListener("click",event=>{const button=event.target.closest("[data-restore]");if(button)restoreBackup(button);});
     el("shareCloseBtn").addEventListener("click",()=>el("shareDialog").close());
     el("removeHomeBtn").addEventListener("click",removeHome);
-    el("shareSaveBtn").addEventListener("click",async()=>{try{const userId=Number(el("shareUser").value);if(!userId)throw Error("Choose a user.");await api(`/api/homes/${home().id}/members/${userId}`,"PUT",{role:el("shareRole").value});await refreshShareDialog();notify("Home access updated.",true);}catch(error){alert(error.message);}});
+    el("shareForm").addEventListener("submit",async event=>{
+      event.preventDefault();
+      const username=el("shareUser").value.trim();
+      try{await api(`/api/homes/${home().id}/members`,"POST",{username,role:el("shareRole").value});await refreshShareDialog();notify(`Shared with ${username}.`,true);}
+      catch(error){el("shareError").textContent=error.message;}
+    });
+    el("shareMembers").addEventListener("change",async event=>{
+      const id=event.target.dataset.member;
+      if(!id)return;
+      try{await api(`/api/homes/${home().id}/members/${id}`,"PUT",{role:event.target.value});notify("Access changed.",true);}
+      catch(error){el("shareError").textContent=error.message;refreshShareDialog().catch(()=>{});}
+    });
     el("shareMembers").addEventListener("click",async event=>{const button=event.target.closest("[data-remove-user]");if(!button)return;try{await api(`/api/homes/${home().id}/members/${button.dataset.removeUser}`,"DELETE",{});await refreshShareDialog();notify("Home access removed.",true);}catch(error){alert(error.message);}});
   }
 
@@ -4410,7 +4715,7 @@ Send it with every request as the header "Authorization: Bearer <token>". Also s
     };
     const hint = ()=>el("dragHint").textContent = el("dragMode").value==="breaker" ?
       "Tap to select, then tap the amp number or circuit name to edit. Hold briefly, then drag to move the entire breaker with its circuits." :
-      "Tap to select, then tap the amp number or circuit name to edit. Hold briefly, then drag to swap circuits. Wire gauges go with them and breaker ratings stay.";
+      "Tap to select, then tap the amp number or circuit name to edit. Hold briefly, then drag to swap circuits. The wire goes with each circuit and breaker ratings stay.";
     hint();
     el("dragMode").addEventListener("change",()=>{hint();renderInspector();});
     el("undoMove").addEventListener("click",undoMove);
@@ -4427,13 +4732,16 @@ Send it with every request as the header "Authorization: Bearer <token>". Also s
     for (const [id,delta] of [["previousSlot",-1],["nextSlot",1]]) {
       el(id).addEventListener("click",()=>{const keys=assignments();jumpTo(keys[keys.indexOf(selectedKey)+delta]);});
     }
-    el("wireAlerts").addEventListener("click",e=>{if(e.target.dataset.alert)jumpTo(e.target.dataset.alert);});
-    el("selectedGauge").addEventListener("change",e=>{
+    el("wireAlerts").addEventListener("click",e=>{
+      const {alert,dismiss}=e.target.dataset;
+      if(alert)jumpTo(alert);
+      else if(dismiss)askHideWire(circuitFor(Number(dismiss)));
+    });
+    for (const [id,field] of [["selectedGauge","gauge"],["selectedMetal","metal"]]) el(id).addEventListener("change",e=>{
       const c = circuitAt(selectedKey);
       if (!c || home().role==="viewer") return;
-      c.gauge = e.target.value;
+      changeCircuit(c,field,e.target.value);
       renderAll();
-      if (danger(c)) notify(wireAlert(c,c.amps));
     });
     function changeAmps(e) {
       const input = e.target;
@@ -4515,6 +4823,9 @@ Send it with every request as the header "Authorization: Bearer <token>". Also s
     el("circuitDetailBody").addEventListener("change",event=>updateDetail(event.target));
     el("circuitDetailBody").addEventListener("click",event=>{
       if(event.target.closest("[data-remove-circuit]")){removeCircuit(detailCircuitId);return;}
+      const wire=event.target.closest("[data-wire]")?.dataset.wire;
+      if(wire==="hide"){askHideWire(circuitFor(detailCircuitId));return;}
+      if(wire==="show"){delete circuitFor(detailCircuitId).wireOk;renderAll();return;}
       const button=event.target.closest("[data-detail-open-panel]");
       if(button){el("circuitDetailDialog").close();choosePanel(Number(button.dataset.detailOpenPanel));setMobileView("layout");}
     });
@@ -4555,7 +4866,7 @@ Send it with every request as the header "Authorization: Bearer <token>". Also s
     el("panelName").addEventListener("input",e=>{state.name=e.target.value;save();el("panelCaption").textContent=state.name.trim()||"Untitled panel";renderNavigation();});
     el("addCircuitBtn").addEventListener("click",addCircuit);
     el("circuitRows").addEventListener("input",e=>{if(e.target.matches('[data-field="name"]'))updateCircuit(e.target,false);});
-    el("circuitRows").addEventListener("change",e=>{if(e.target.matches('[data-field="assignment"],[data-field="voltage"],[data-field="gauge"],[data-field="labelMode"],[data-field="name"]'))updateCircuit(e.target,true);});
+    el("circuitRows").addEventListener("change",e=>{if(e.target.matches('[data-field="assignment"],[data-field="voltage"],[data-field="wire"],[data-field="labelMode"],[data-field="name"]'))updateCircuit(e.target,true);});
     el("circuitRows").addEventListener("click",e=>{const btn=e.target.closest("[data-delete]");if(!btn)return;removeCircuit(Number(btn.dataset.delete));});
     el("addPointBtn").addEventListener("click",()=>editPoint());
     for(const [table,body] of [["circuits","circuitRows"],["points","pointRows"]]) el(body).addEventListener("click",e=>{
@@ -4576,7 +4887,7 @@ Send it with every request as the header "Authorization: Bearer <token>". Also s
     }
     el("pointRows").addEventListener("input",e=>{if(e.target.matches('[data-point-field="name"],[data-point-field="location"]'))updatePoint(e.target,false);});
     el("pointRows").addEventListener("change",e=>{if(e.target.matches('[data-point-field="name"],[data-point-field="location"],[data-point-field="room"],[data-point-field="circuitId"]'))updatePoint(e.target,true);});
-    el("pointRows").addEventListener("click",e=>{const btn=e.target.closest("[data-delete-point]");if(!btn)return;const id=Number(btn.dataset.deletePoint);const p=state.points.find(x=>x.id===id);if(!p)return;if(!confirm(`Delete point ${id}${p.name?` (${p.name})`:""}? Its number will not be reused.`))return;deletePointRecord(p);renderAll();});
+    el("pointRows").addEventListener("click",e=>{const btn=e.target.closest("[data-delete-point]");if(!btn)return;const id=Number(btn.dataset.deletePoint);const p=state.points.find(x=>x.id===id);if(!p)return;if(!confirm(`Delete ${pointName(p)}? Its number will not be reused.`))return;changeWithUndo(`${pointName(p)} deleted.`,()=>deletePointRecord(p));});
     for (const [table,id] of [["circuits","circuitTable"],["points","pointTable"]]) el(id).addEventListener("click",e=>{const button=e.target.closest("[data-sort-key]");if(button)changeSort(table,button.dataset.sortKey);});
     el("printDirectoryBtn").addEventListener("click",()=>openScopeDialog("print"));window.addEventListener("afterprint",()=>{delete document.body.dataset.print;});
     el("exportBtn").addEventListener("click",()=>openScopeDialog("export"));
@@ -4585,7 +4896,7 @@ Send it with every request as the header "Authorization: Bearer <token>". Also s
     el("importFile").addEventListener("change",async e=>{const file=e.target.files?.[0];e.target.value="";if(!file)return;if(file.size>20*1024*1024){notify("The JSON file exceeds 20 MB.");return;}try{await importJSON(JSON.parse(await file.text()));}catch(error){notify(`Import failed: ${error.message}`);}});
   }
   async function init() {
-    for(let n=12;n<=42;n+=2){const option=document.createElement("option");option.value=n;option.textContent=`${n} spaces`;el("spaceCount").append(option);}
+    for(let n=2;n<=84;n+=2){const option=document.createElement("option");option.value=n;option.textContent=`${n} spaces`;el("spaceCount").append(option);}
     wireAccountEvents();
     let view="layout";
     try{view=sessionStorage.getItem(MOBILE_VIEW_KEY)||view;}catch{ /* Use the default view. */ }
@@ -4605,6 +4916,7 @@ Send it with every request as the header "Authorization: Bearer <token>". Also s
         el("authSubmit").textContent=status.canUseLocal?"Create login":"Create account";
         el("localOnlyBtn").hidden=!status.canUseLocal;
         el("loginChoiceLabel").hidden=!status.canUseLocal;
+        el("setupAccess").hidden=!!status.localMode;
         el("setupTokenField").hidden=false;
         const token=/^#setup=(.+)$/.exec(location.hash)?.[1];
         if(token)el("setupToken").value=decodeURIComponent(token);

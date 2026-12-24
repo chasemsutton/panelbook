@@ -1,18 +1,19 @@
-# Panelbook 0.6.0-beta.1
+# Panelbook
 
-The redesigned workspace is available on the **beta** channel. Hosted users can
-use `compose.beta.yaml` or switch their existing image to
-`ghcr.io/chasemsutton/panelbook:beta` and redeploy. See
-[beta deployment and rollback](README-HOSTING.md#beta-channel). Stable remains
-0.5.0.11; the portable download links below refer to that stable release.
+Panelbook is a directory for home electrical panels. Map each breaker to its circuit, draw your rooms and place the outlets, switches and lights, then look up which breaker feeds what. It runs on your own computer or home server, opens in a browser, and works on phones. Everything is stored in one local SQLite database.
 
-Panelbook stores electrical panel directories in a local SQLite database and opens its interface in a browser. Version 0.5.0.11 shows circuits and outlets / switches as compact cards on phones; tap the pencil to edit one, or tap an outlet / switch to read its full location. Protective devices can select the circuit breaker, an endpoint on the same circuit, or a custom endpoint group. Selected devices supply their current reset location, with an optional override. Circuit detail views include dated mapping verification and searchable protection records. Panel directories and detail tables retain their full-width paper layout when printed from a phone. The breaker map, circuits, and outlets have separate tabs. Select the home or panel name to switch panels. Circuit and outlet / switch searches can cover the current panel, its panel tree, or the whole home, and ignore capitalization and whitespace. Registration is open by default; the super admin can require setup codes. Separate Windows portable and Proxmox server packages include account sharing with viewer or editor access.
+- **Windows:** a portable app for one computer. No installation or login needed. See [Windows portable app](#windows-portable-app).
+- **Home server:** a Docker image with accounts and sharing. See [Home server](#home-server).
+
+The current stable version is on the [latest release](https://github.com/chasemsutton/panelbook/releases/latest) page, with what changed. Versions marked **Pre-release** on the [releases](https://github.com/chasemsutton/panelbook/releases) page are betas; to run one on a server, see [Beta channel](README-HOSTING.md#beta-channel).
+
+Panelbook is a record of your wiring, not a safety check. Its wire warnings use cautious reference values. Check the actual panel labeling and applicable electrical rules with a qualified electrician before making installation decisions.
 
 ## Windows portable app
 
-1. Download `Panelbook-Portable-v0.5.0.11.zip` from the [0.5.0.11 release](https://github.com/chasemsutton/panelbook/releases/tag/v0.5.0.11) and extract it to a folder you can keep.
-2. Double-click **`Panelbook.exe`** at the top level. It starts the local server without a console window and opens `http://127.0.0.1:8765/` in your usual browser. Pin `Panelbook.exe` to the taskbar if you want a one-click launcher. Clicking it again while the server is running opens the page in your browser.
-3. Choose **Continue locally without a login** to use Panelbook only from this machine, or create a login for accounts and sharing. When creating a login, the setup code is filled automatically when the launcher opens the page.
+1. Download the `Panelbook-Portable` ZIP from the [latest release](https://github.com/chasemsutton/panelbook/releases/latest) and extract it to a folder you can keep.
+2. Double-click **`Panelbook.exe`** at the top level. It starts the local server without a console window and opens `http://127.0.0.1:8765/` in your usual browser. Clicking it again while the server is running opens the page again. Pin it to the taskbar for a one-click launcher.
+3. Choose **Continue locally without a login** to use Panelbook only from this computer, or create a login for accounts and sharing. The setup code is filled in for you when the launcher opens the page.
 
 The folder layout is:
 
@@ -32,35 +33,48 @@ data/                  ← created on first launch
 
 Homes are stored in `data/panelbook.sqlite3` beside the launcher. Keep `data/` when moving the app and back it up regularly. A local-only workspace opens automatically at the local address and is unavailable from other machines. Choose **Create login** in the app to add a username and password later; your homes and panels stay in place. Panelbook works offline after installation; checking for updates needs GitHub access.
 
-In a local-only workspace, **Close server when all tabs close** is on by default. A short delay lets page reloads reconnect; if the browser exits without sending a close event, the server stops after its tab heartbeat expires (about three minutes). You can turn the setting off, and that choice persists across launches. On the first launch after upgrading an existing local workspace, 0.5.0.1 turns the setting on once; later choices persist. The setting is removed when you create a login.
+In a local-only workspace, **Close server when all tabs close** is on by default. A short delay lets page reloads reconnect; if the browser exits without sending a close event, the server stops after its tab heartbeat expires (about three minutes). You can turn the setting off. It is removed when you create a login.
 
-The local administrator's **Check for updates** button downloads a newer portable release, checks its SHA-256 digest, replaces app files, and restarts Panelbook. The open browser tab reloads when the new server is ready. It preserves the database in `data/`. If copying or startup fails, the helper restores and restarts the previous app, and writes details to `data/updater.log`. Hosted installations are updated by redeploying the server.
-
-**Moving from 0.4.x:** Version 0.5 changed the Windows executable layout. Extract 0.5.0.11 to a new folder and run the top-level `Panelbook.exe`. The old GUI updater is not used for this move. Export your homes as JSON in the old version and import them in 0.5.0.11 if you want to move data. Keep your old folder until you have checked the import.
-
-**Moving from 0.5.0 to 0.5.0.1:** The 0.5.0 updater only recognizes three-part version tags, so it cannot discover `0.5.0.1`. Close Panelbook, extract the new portable ZIP, and copy your `data/` folder into the new folder. Run the new top-level `Panelbook.exe`. Future four-part version updates can use the GUI button.
+The local administrator's **Check for updates** button downloads a newer stable portable release, checks its SHA-256 digest, replaces app files, and restarts Panelbook. The open browser tab reloads when the new server is ready. It preserves the database in `data/`. If copying or startup fails, the helper restores and restarts the previous app, and writes details to `data/updater.log`. Hosted installations are updated by redeploying the server.
 
 `program/Panelbook.cmd` also runs the source version if Python 3.11 or newer is installed and `program/PanelbookServer.exe` is absent. In that mode, start it with `python program/server.py` or the CMD fallback; app updates are done with Git or a new source archive. The portable launcher writes server output to `data/server.stdout.log` and errors to `data/server.stderr.log`.
 
-## Importing 0.1.4 data
+### Moving from an older version
 
-In 0.1.4, choose **Export JSON → Everything** in the browser where your old data appears. Then open 0.5.0.11 and choose **Import JSON**. It accepts version 4 exports of an individual panel, a home, or everything. Imported homes are added to the workspace; existing homes remain available. A panel export can be added or used to replace a panel.
+- **From 0.5.0:** its updater may not find newer versions. Close Panelbook, extract the new ZIP to a new folder, and copy your `data/` folder into it. From 0.5.0.1 on, use **Check for updates**.
+- **From 0.4.x:** choose **Export JSON** in the old version, extract the new ZIP to a new folder, and import the file there. Keep the old folder until you have checked the import.
+- **From 0.1.4:** choose **Export JSON → Everything** in the browser where your old data appears, then **Import JSON** in the new version. If you can't open the old app, open its original `panelbook.html` at the same path in the same browser to recover its browser storage. Opening the new HTML file with `file://` offers **Export data from this browser** when that data is available. Export before moving or deleting the old files.
 
-If you cannot open the old app, open its original `panelbook.html` at the same path in the same browser to recover its browser storage. Opening the new HTML file with `file://` offers **Export data from this browser** when version 4 data is available for that file's origin. Export before moving or deleting the old files. The 0.5.0.11 server does not automatically read browser storage.
+Imported homes are added to the workspace; existing homes stay. A panel export can be added or used to replace a panel.
+
+## Saving and earlier versions
+
+- Changes save by themselves. The status at the top (at the bottom of the menu on computers) says **Saved** only once the server has them.
+- If the connection drops, or you are signed out while editing, your changes stay in the browser and are sent when it is back. They survive reloading or closing the tab on the same device.
+- Changes made in another browser appear within a few seconds. If two people edit at once, both sets of changes are kept; where they changed the same detail, the last one saved wins.
+- **Undo** appears after you delete something, and stays available from the undo arrow until your next change.
+- **Files & account → Earlier versions** has copies of the home: one for each day you changed it (the last 14), and one from before a panel was deleted or an AI agent started. **Restore** goes back to a copy and keeps the current version there too.
+- After the server is updated, open tabs reload themselves once your changes are saved.
 
 ## Accounts and sharing
 
-The first login is the super admin. In **Admin settings**, they can assign or remove ordinary admins. Admins can create and delete standard users, reset their passwords, and make one-time or unlimited-use setup codes. New users can choose **Create account** on the sign-in page and set their own password without a code by default. The super admin can turn on **Require a setup code for new accounts** in **Admin settings**. One-time codes are consumed after successful registration; unlimited-use codes work until revoked. Local-only workspaces can use these features after choosing **Create login**. Use **Share home** to give a user editor or viewer access. Users can change their passwords with **Password**. Search circuits or outlets / switches above each table; choose **All fields** or a specific column, then choose this panel, its full panel tree, or every panel in the selected home. Searches ignore capitalization and whitespace. Open a matching panel to edit its records. A home's owner can delete it with **Delete home**, and a user it is shared with can choose **Leave home**. An editor can change a shared home's panels; a viewer can read, print, and export them. The owner controls sharing. Each account also starts with its own home. Changes made in another browser appear by themselves within a few seconds. If two people edit at once, both sets of changes are kept; where they changed the same detail, the last one saved wins.
+The first login is the super admin. In **Admin settings**, they can assign or remove ordinary admins. Admins can create and delete standard users, reset their passwords, and make setup codes: a one-time code works for one account, and an unlimited-use code works until it is revoked.
 
-If the administrator forgets their password, open a Command Prompt in the `program` folder and run `PanelbookServer.exe --reset-password USERNAME`, then enter a new password. For the hosted server, see [Reset a forgotten password](README-HOSTING.md#reset-a-forgotten-password).
+Creating an account needs a setup code by default. During setup, or later in **Admin settings**, the super admin can let anyone who can open the page create one. Existing servers keep the setting they had when they are updated.
+
+A sign-in lasts until 30 days after you last used Panelbook. Users can change their own password with **Password**. If the administrator forgets theirs, open a Command Prompt in the `program` folder and run `PanelbookServer.exe --reset-password USERNAME`, then enter a new password. For the hosted server, see [Reset a forgotten password](README-HOSTING.md#reset-a-forgotten-password).
+
+Use **Share home** to give someone access. Type their exact username, then choose **Editor** (can change everything in the home) or **Viewer** (can look, print and export). Only the owner controls sharing. A home's owner can delete it with **Delete home**, and someone it is shared with can choose **Leave home**. Each account also starts with its own home.
+
+Local-only workspaces can use these features after choosing **Create login**.
 
 ## Home server
 
-For Arcane, paste `compose.yaml` into a project; it pulls the hosted image without a Dockerfile. The older `compose.pull.yaml` works the same way. For a source build, use `compose.build.yaml` and download `Panelbook-Server-v0.5.0.11.zip` from the [0.5.0.11 release](https://github.com/chasemsutton/panelbook/releases/tag/v0.5.0.11). Follow [README-HOSTING.md](README-HOSTING.md) for Proxmox, Docker Compose, LAN HTTP or HTTPS proxy access, firewall access, backups, and updates. The database lives in the Docker named volume `panelbook-data` on the VM.
+For Arcane, paste `compose.yaml` into a project; it pulls the hosted image without a Dockerfile. The older `compose.pull.yaml` works the same way. For a source build, use `compose.build.yaml` with the `Panelbook-Server` ZIP from the [latest release](https://github.com/chasemsutton/panelbook/releases/latest). Follow [README-HOSTING.md](README-HOSTING.md) for Proxmox, Docker Compose, LAN HTTP or HTTPS proxy access, firewall access, backups, and updates. The database lives in the Docker named volume `panelbook-data` on the VM.
 
-The app has account passwords, session cookies, roles, and CSRF protection. HTTPS mode adds the `Secure` cookie attribute. For access from outside your home network, use HTTPS and restrict direct access to the backend port to your NGINX machine.
+The app has account passwords, session cookies, roles, and CSRF protection. HTTPS mode adds the `Secure` cookie attribute. For access from outside your home network, use HTTPS and restrict direct access to the backend port to your reverse proxy.
 
-## Mapping rooms and outlets in the updated source version
+## Mapping rooms and outlets
 
 - The **Rooms** tab has a card for each room. **Add room** starts a plan from a rectangle, an L-shape or your own walls. A rough size is fine.
 - In a room, **Edit room** changes the walls, doors, windows and counters. **Select** moves things and shows their exact size: tap a wall to select it, then drag it to move it, drag an end to stretch it, or type a length. **Wall**, **Door**, **Window** and **Counter** draw. Select a door or window to type its width, or drag its ends. A door's **Type** is single, double, sliding or folding (drawn without a swing), or an opening with no door. When a wall moves, its doors, windows, outlets and the counters against it move too. Pinch or scroll to zoom with any tool. Two fingers pan, and so does dragging an empty spot with **Select**. Undo works until you close the room.
@@ -73,7 +87,7 @@ The app has account passwords, session cookies, roles, and CSRF protection. HTTP
 - Select a breaker and choose **Assign outlets**. With more than one room drawn, it opens on the map: the whole house, or a card for each room if they are not put together yet. Tap an outlet to link or unlink it, and tap a room to get closer. **List** has every outlet, including those that are not on the map. There you can tap individual outlets or select all visible matches in a room. Search and filters keep your selections. You can add outlets here too. For a vacant breaker, enter a new circuit name or assign an existing circuit on the map first.
 - **Apply** saves the selection together. If outlets are moving from other circuits, **Review** shows their current assignments first. Deselecting an existing link keeps the outlet in the directory. Cancel discards the entire selection, including new entries. Undo remains available until another change or panel switch.
 - **Find in home** (Ctrl+K or Command+K) jumps from a room, circuit or outlet to its breaker. The review count opens a list of missing information, wire warnings and mappings that need rechecking. Every word has to match, in any order, so “kitchen outlet” finds all the outlets in the kitchen. Use **Table** on the Rooms page, or **Edit circuits as a table** under the breaker map, for detailed editing and search across panels.
-- Outlets belong to a room by its name, and plans belong to the home. The assignment picker shows the current panel because outlet numbers and circuits belong to one panel. Run the updated server and interface together so plans, room names and spare breaker ratings persist.
+- Outlets belong to a room by its name, and plans belong to the home. The assignment picker shows the current panel because outlet numbers and circuits belong to one panel.
 
 ### Whole house
 
@@ -97,7 +111,7 @@ An AI agent can fill in the panel, outlets and room plans for you, working from 
 
 - A token can always read the home you pick. You choose whether it may edit **breakers and circuits**, **outlets, switches and lights**, and **room plans and floors**. With **Change what is already there** off, it can only add things and fill in blanks. **Delete things** is off unless you turn it on.
 - A token never has more access than you do, stops working on the date you choose, and can be revoked at any time. It can't confirm a circuit, share a home or open your account. Changing your password removes your tokens.
-- Panelbook keeps a copy of the home from before an agent starts changing it. **Restore** in the same screen goes back to it.
+- Panelbook keeps a copy of the home from before an agent starts changing it. To go back to it, choose **Restore** under **Files & account → Earlier versions**.
 - The agent has to be able to reach your Panelbook address. An agent that runs on a computer in your home can use the same address you do. A cloud agent can't reach a home-only address, and a local-only workspace only answers on its own computer.
 - Everything an agent adds is marked unverified. Treat it as a draft, and check a breaker yourself before relying on it.
 
@@ -105,20 +119,20 @@ The API guide is served at `/api/v1` on your Panelbook address and needs no logi
 
 ## Working with panels
 
-Select the home or panel name to manage homes, add a main panel, or link a subpanel to an assigned, rated 240 V feeder. **Panel settings** changes the name and space count. **Print directory** produces a printable directory with breaker ratings. The **Files & account** menu includes **Export JSON**, **Import JSON**, and account settings.
+Select the home or panel name to manage homes, add a main panel, or link a subpanel to an assigned, rated 240 V feeder. **Panel settings** changes the name and the number of spaces, from 2 to 84. **Print directory** produces a printable directory with breaker ratings. The **Files & account** menu includes **Export JSON**, **Import JSON**, and account settings.
 
 - On **Breaker map**, each row represents one physical space. Two tandem circuits share one row. A double pole has one continuous handle spanning two rows. A quad has one long center handle between two independent half-height handles. Tap a breaker to select it, then tap its amp number or circuit name to edit it. Select the position number to change the breaker type. Leg totals include every recorded rating, including spares.
 - Choose **Full panel** (the expand icon on narrower screens) to compare positions without editing. Select any circuit to see its details below the map. **Open breaker** takes you to that position in the editor.
 - With a breaker selected, tap its circuit name, type, and press Enter to create it or choose an existing circuit from the suggestions. Use the arrow keys and Enter to select a suggestion, or Escape to cancel. On an occupied breaker choose **Rename** to preserve the circuit and its links. **Unassign** keeps the circuit available for later.
 - Hold a grip or breaker handle for a moment (0.4 seconds), then drag. A green outline shows when it is ready to move; quick taps and swipes do not move anything. In **Circuits** mode, moving or swapping assignments leaves the breakers in place. Review any rating changes and wire warnings before confirming. In **Breakers** mode, ratings and circuits move with the hardware. A two-space breaker exchanges both positions with the destination. **Move circuit** or **Move breaker** under **Settings** does the same without dragging. It follows the drag setting, and you can switch between the two before confirming. The undo arrow reverses the last move until the next edit or panel change.
 - Under **Settings**, type and amps belong to the breaker. The wire gauge belongs to the circuit, so it goes along when you move or swap the circuit. Tap the circuit under its breaker for **Circuit details**: name, breaker, amps, wire gauge, voltage and printed label, along with connected outlets, protection records, upstream feeders and supplied subpanels. Circuits that are not on a breaker are listed above the map.
-- Existing version 4 records migrate assigned ratings to the corresponding breakers. An unassigned circuit's prior rating is retained for comparison when it is assigned. Use the updated client and server together to preserve ratings on vacant breakers.
+- Wire is copper unless you choose **Aluminum**. When a breaker is larger than the reference value for its circuit's wire, a warning shows on the map and in the review list. If you have checked the wire against your local code, you can hide the warning for that circuit. It comes back if the breaker size or the wire changes.
 
-In the detail view, record **Protection & reset locations** with GFCI, AFCI, or combined protection, the protective device, and its reset location. Outlets / switches use the circuit record by default. Expand **Record protection for this point** to document a separate protective device, or choose **Use circuit record** to remove that override. All separately recorded reset locations also appear near the top of the circuit detail view. These fields are searchable in the circuit and outlet / switch tables.
+In the detail view, record **Protection & reset locations** with GFCI, AFCI, or combined protection, the protective device, and its reset location. Outlets / switches use the circuit record by default. Expand **Record different protection for this outlet** to document a separate protective device, or choose **Use circuit record** to remove it. All separately recorded reset locations also appear near the top of the circuit detail view. These fields are searchable in the circuit and outlet / switch tables.
 
-Breaker and outlet / switch mappings can be **Unverified**, **Confirmed**, or **Needs rechecking**. Confirming records the current date and signed-in username (or “Local workspace” without a login). Changing a circuit's breaker assignment, voltage, or breaker designation flags its confirmed mapping and confirmed connected points for rechecking. Moving a point to another circuit or deleting its circuit also flags its confirmed mapping. The previous confirmation date and person remain visible until it is confirmed again or marked unverified. Detail edits save automatically when a field changes; viewers can read the records. Verification and protection records are included in JSON exports and imports. Older version 4 files start with unverified mappings and unknown protection.
+Breaker and outlet / switch mappings can be **Unverified**, **Confirmed**, or **Needs rechecking**. Confirming records the current date and signed-in username (or “Local workspace” without a login). Changing a circuit's breaker assignment, voltage, or breaker designation flags its confirmed mapping and the confirmed outlets on it for rechecking. Moving an outlet to another circuit or deleting its circuit also flags its confirmed mapping. The previous confirmation date and person remain visible until it is confirmed again or marked unverified. Detail edits save automatically when a field changes; viewers can read the records. Verification and protection records are included in JSON exports and imports. Older version 4 files start with unverified mappings and unknown protection.
 
-Panel layout and wire warnings are documentation aids. Check the actual panel labeling and applicable electrical rules with a qualified electrician before making installation decisions.
+Wire warnings use 60 °C reference values for copper and aluminum. They are documentation aids, not a substitute for the panel's labeling, your local code or a qualified electrician.
 
 ## Development
 

@@ -26,12 +26,28 @@ ICONS = {
 SIDES = {"north": "north", "n": "north", "top": "north", "south": "south", "s": "south", "bottom": "south",
          "east": "east", "e": "east", "right": "east", "west": "west", "w": "west", "left": "west"}
 OPPOSITE = {"north": "south", "south": "north", "east": "west", "west": "east"}
-WIRE_AMPS = {"14": 15, "12": 20, "10": 30, "8": 40, "6": 55, "4": 70, "2": 95, "1/0": 125}
+# Cautious household limits (the 60 C column), the same ones the page warns with.
+WIRE_AMPS = {
+    "copper": {"14": 15, "12": 20, "10": 30, "8": 40, "6": 55, "4": 70, "3": 85, "2": 95, "1": 110,
+               "1/0": 125, "2/0": 145, "3/0": 165, "4/0": 195, "250": 215},
+    "aluminum": {"12": 15, "10": 25, "8": 35, "6": 40, "4": 55, "3": 65, "2": 75, "1": 85,
+                 "1/0": 100, "2/0": 115, "3/0": 130, "4/0": 150, "250": 170}}
 PROTECTION = ("none", "gfci", "afci", "dual")
 PLAN_LIMIT, FLOOR_LIMIT = 2400, 20000
 SHARED_WALL_GAP = 10
 NO_CHECK = {"status": "unverified", "verifiedAt": "", "verifiedBy": ""}
 NO_PROTECTION = {"type": "unknown", "deviceKind": "custom", "devicePointId": None, "device": "", "resetLocation": ""}
+
+
+def wire_of(circuit):
+    """The wire the way an agent writes it: 6 for copper, 6 aluminum for aluminum."""
+    return circuit["gauge"] + (" aluminum" if circuit["gauge"] and circuit.get("metal") else "")
+
+
+def wire_hidden(circuit, amps):
+    """Whether someone looked at the warning for exactly this wire and breaker and chose to hide it."""
+    hidden = circuit.get("wireOk")
+    return bool(hidden) and (hidden["amps"], hidden["gauge"], hidden.get("metal")) == (amps, circuit["gauge"], circuit.get("metal"))
 
 
 class AgentError(Exception):
@@ -477,7 +493,7 @@ class Book:
         circuit = self.circuit_at(panel, key)
         view = {"position": key, "amps": panel["ratings"].get(key), "circuit": circuit["name"] if circuit else None}
         if circuit:
-            view.update({"wire": circuit["gauge"]} if circuit["gauge"] else {})
+            view.update({"wire": wire_of(circuit)} if circuit["gauge"] else {})
             view.update(self.protection_view(panel, circuit))
         return view
 
@@ -594,7 +610,7 @@ class Book:
                 if circuit or key in panel["ratings"] or not key.isdigit():
                     extra = {"verified": circuit["verification"]["status"] == "confirmed", "devices": sum(p["circuitId"] == circuit["id"] for p in panel["points"])} if circuit else {}
                     breakers.append({**self.breaker_view(panel, key), **extra})
-            loose = [{"circuit": c["name"], "volts": c["voltage"], **({"wire": c["gauge"]} if c["gauge"] else {})} for c in panel["circuits"] if not c["assignment"]]
+            loose = [{"circuit": c["name"], "volts": c["voltage"], **({"wire": wire_of(c)} if c["gauge"] else {})} for c in panel["circuits"] if not c["assignment"]]
             panels.append({"id": panel["id"], **self.panel_view(panel), "breakers": breakers, **({"unassigned_circuits": loose} if loose else {})})
         rooms = []
         for room in self.rooms:
@@ -627,9 +643,11 @@ class Book:
         for panel in self.panels:
             highest = max(panel["ratings"].values(), default=0)
             for circuit in panel["circuits"]:
-                limit, amps = WIRE_AMPS.get(circuit["gauge"]), panel["ratings"].get(circuit["assignment"])
-                if limit and amps and amps > limit:
-                    problems.append("%s: %d A is more than %s AWG copper is usually rated for (%d A). Check the amps and the wire." % (place(panel, circuit["assignment"]), amps, circuit["gauge"], limit))
+                metal = circuit.get("metal") or "copper"
+                limit, amps = WIRE_AMPS[metal].get(circuit["gauge"]), panel["ratings"].get(circuit["assignment"])
+                if limit and amps and amps > limit and not wire_hidden(circuit, amps):
+                    size = circuit["gauge"] + (" kcmil " if circuit["gauge"] == "250" else " AWG ") + metal
+                    problems.append("%s: %d A is more than %s is usually rated for (%d A). Check the amps and the wire." % (place(panel, circuit["assignment"]), amps, size, limit))
             if panel["kind"] == "sub":
                 feed = self.feed_view(panel)
                 parent = next(p for p in self.panels if p["id"] == panel["parentPanelId"])
@@ -1263,8 +1281,8 @@ class Update(Book):
             panel["name"] = renamed
         spaces = spec.get("spaces")
         if spaces is not None and spaces != panel["spaces"]:
-            if type(spaces) is not int or not 12 <= spaces <= 42 or spaces % 2:
-                raise Problem(where + ".spaces", "Expected an even number from 12 to 42. Count the places a full-size breaker fits, not the circuits.")
+            if type(spaces) is not int or not 2 <= spaces <= 84 or spaces % 2:
+                raise Problem(where + ".spaces", "Expected an even number from 2 to 84. Count the places a full-size breaker fits, not the circuits.")
             kept = panel_keys(spaces, {n: t for n, t in panel["types"].items() if int(n) + (2 if t in ("double", "quad") else 0) <= spaces})
             lost = [key for key in panel_keys(panel["spaces"], panel["types"]) if key not in kept and (key in panel["ratings"] or self.circuit_at(panel, key))]
             if lost:
@@ -1289,7 +1307,7 @@ class Update(Book):
         self.compare("panels", "panels", where, "panel %s" % (panel["name"] or "Untitled"), None if blank and after != before else before, after)
 
     def set_breakers(self, panel, specs, where):
-        if not isinstance(specs, list) or len(specs) > 84:
+        if not isinstance(specs, list) or len(specs) > 168:
             raise Problem(where, "Expected a list of breakers.")
         wanted, seen = [], {}
         for i, spec in enumerate(specs):
@@ -1405,8 +1423,8 @@ class Update(Book):
                 self.invalidate(point)
 
     def new_circuit(self, panel, name, key, volts, where):
-        if len(panel["circuits"]) >= 84:
-            raise Problem(where, "A panel can have up to 84 circuits.")
+        if len(panel["circuits"]) >= 168:
+            raise Problem(where, "A panel can have up to 168 circuits.")
         circuit = {"id": panel["nextCircuitId"], "name": name, "assignment": key, "voltage": volts, "amps": None, "gauge": "", "labelMode": "circuits",
                    "verification": dict(NO_CHECK), "protection": dict(NO_PROTECTION)}
         panel["nextCircuitId"] += 1
@@ -1468,10 +1486,16 @@ class Update(Book):
     def set_wire(circuit, spec, where):
         if "wire" not in spec:
             return
-        match = re.match(r"\s*#?(1/0|14|12|10|8|6|4|2)(?!\d)", str(spec["wire"] or ""))
-        if spec["wire"] is not None and spec["wire"] != "" and not match:
-            raise Problem(where + ".wire", "Expected a copper wire gauge: 14, 12, 10, 8, 6, 4, 2 or 1/0. Leave it out if you can't see it.")
+        text = str(spec["wire"] or "")
+        match = re.match(r"\s*#?\s*([1-4]/0|250|14|12|10|8|6|4|3|2|1)(?!\d)", text)
+        metal = "aluminum" if re.search(r"(?<![a-z])(al|alum|aluminum|aluminium)(?![a-z])", text, re.I) else "copper"
+        if text and (not match or match[1] not in WIRE_AMPS[metal]):
+            raise Problem(where + ".wire", "Expected a copper wire size: %s. Write aluminum like \"6 aluminum\", from 12 up. Leave it out if you can't see it." % ", ".join(WIRE_AMPS["copper"]))
         circuit["gauge"] = match[1] if match else ""
+        if metal == "aluminum":
+            circuit["metal"] = metal
+        else:
+            circuit.pop("metal", None)
 
     def set_protection(self, panel, record, spec, where, itself):
         if "protection" not in spec and "reset_at" not in spec:
@@ -1510,11 +1534,11 @@ class Update(Book):
         if circuit is None and any(norm(c["name"]) == norm(name) for c in panel["circuits"]):
             self.warn(where, "%s already has a breaker, so it was left alone." % quoted(name))
             return
-        before = {"volts": circuit["voltage"], "wire": circuit["gauge"] or None} if circuit else None
+        before = {"volts": circuit["voltage"], "wire": wire_of(circuit) or None} if circuit else None
         circuit = circuit or self.new_circuit(panel, name, "", volts, where)
         circuit["voltage"] = volts
         self.set_wire(circuit, spec, where)
-        self.compare("panels", "circuits", where, "circuit %s, without a breaker" % quoted(name), before, {"volts": volts, "wire": circuit["gauge"] or None})
+        self.compare("panels", "circuits", where, "circuit %s, without a breaker" % quoted(name), before, {"volts": volts, "wire": wire_of(circuit) or None})
 
     def set_feeder(self, panel, value, where):
         if value is None:
@@ -2153,7 +2177,7 @@ the same request twice changes nothing. A request is all or nothing. If any part
 }
 ```
 
-**Panels.** `spaces` is how many full-size breakers fit (12 to 42), not how many circuits there are. Odd spaces go down
+**Panels.** `spaces` is how many full-size breakers fit (2 to 84), not how many circuits there are. Odd spaces go down
 the left side and even spaces down the right, starting at the top. If the panel's own numbers run another way,
 convert them and tell the user.
 - One space: `"5"`. Two spaces (240 V, handles tied together or one wide handle): `"5/7"` or `"6/8"`, always the same side.
@@ -2161,7 +2185,8 @@ convert them and tell the user.
 - `amps` is the number on the handle. `circuit` is the label. `null` means a breaker with nothing recorded, such as a
   spare; `""` means a circuit whose name you don't know. Leave empty spaces out.
 - `protection` is `gfci`, `afci`, `dual` or `none`: a breaker or outlet with its own TEST button. If the reset button is somewhere
-  else, say where in `reset_at`. `wire` is the copper gauge, only if printed or known.
+  else, say where in `reset_at`. `wire` is the size, only if printed or known. A plain
+  size such as `"12"` means copper; write aluminum as `"6 aluminum"`.
 - `fed_by` makes a subpanel. `new_name` renames a panel, room or floor.
 
 **Rooms.** Give `width` (west to east) and `depth` (north to south), or an `outline` of corners in order. `extra_walls` such as

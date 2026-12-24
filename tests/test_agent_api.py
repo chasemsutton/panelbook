@@ -302,6 +302,31 @@ class DocumentTests(unittest.TestCase):
         kitchen = [p for p in gone["panels"][0]["points"] if p.get("room") == "Kitchen"]
         self.assertEqual((len(kitchen), any("spot" in p for p in kitchen)), (2, False))
 
+    def test_wire_metal_sizes_and_dismissed_warnings(self):
+        def wired(wire, amps=50):
+            home, result = apply(empty_home(), {"panels": [{"name": "Main panel", "breakers": [{"position": "1", "amps": amps, "circuit": "Shed", "wire": wire}]}]})
+            circuit = home["panels"][0]["circuits"][0]
+            return circuit["gauge"], circuit.get("metal"), result["review"].get("problems", [])
+        self.assertEqual(wired("6"), ("6", None, []))
+        self.assertEqual(wired("#6 AWG copper"), ("6", None, []))
+        for text in ("6 aluminum", "6 AL", "6-3 Aluminium"):
+            gauge, metal, problems = wired(text)
+            self.assertEqual((gauge, metal, len(problems)), ("6", "aluminum", 1), text)
+            self.assertIn("6 AWG aluminum is usually rated for (40 A)", problems[0])
+        self.assertEqual(wired("4/0 AL", 200)[:2], ("4/0", "aluminum"))
+        self.assertEqual([wired(size)[0] for size in ("3", "1", "2/0", "250 kcmil", 1)], ["3", "1", "2/0", "250", "1"])
+        for wrong in ("14 aluminum", "7", "wide", "300"):
+            self.assertIn("wire size", refusal(empty_home(), {"panels": [{"name": "Main panel", "breakers": [{"position": "1", "circuit": "Shed", "wire": wrong}]}]}).problems[0]["message"], wrong)
+        # What a person dismissed stays dismissed, only for that breaker and wire. An agent can't dismiss anything.
+        home, _ = apply(empty_home(), {"panels": [{"name": "Main panel", "breakers": [{"position": "1", "amps": 60, "circuit": "Shed", "wire": "6"}]}]})
+        hidden = {"amps": 60, "gauge": "6", "at": "2026-01-02T03:04:05.006Z", "by": "me"}
+        home["panels"][0]["circuits"][0]["wireOk"] = hidden
+        home, result = apply(home, {"name": "Cabin"})
+        self.assertEqual(home["panels"][0]["circuits"][0]["wireOk"], hidden)
+        self.assertNotIn("6 AWG", json.dumps(result["review"]))
+        self.assertIn("6 AWG aluminum", json.dumps(apply(home, {"panels": [{"name": "Main panel", "breakers": [{"position": "1", "wire": "6 aluminum"}]}]})[1]["review"]))
+        self.assertTrue(refusal(home, {"panels": [{"name": "Main panel", "breakers": [{"position": "1", "wireOk": hidden}]}]}).problems)
+
     def test_review_points_out_what_is_missing(self):
         home, result = apply(empty_home(), {"panels": [{"name": "Main panel", "breakers": [{"position": "1", "amps": 30, "circuit": "Den", "wire": 14}, {"position": "3", "amps": 20}]}],
                                             "rooms": [{"name": "Den", "width": 120, "depth": 120}], "devices": [{"room": "Hall", "name": "Lamp"}]})
@@ -418,7 +443,7 @@ class TokenTests(unittest.TestCase):
         self.assertEqual(self.agent(reader["token"], "/homes/%d" % self.home)[0], 200)
         self.assertEqual(self.agent(reader["token"], "/homes/%d/apply" % self.home, "POST", {"devices": [{"name": "Lamp"}]})[0], 403)
         # Sharing a home as a viewer gives the friend's token no more than that.
-        self.assertEqual(self.as_user("/api/homes/%d/members/2" % self.home, "PUT", {"role": "viewer"})[0], 200)
+        self.assertEqual(self.as_user("/api/homes/%d/members" % self.home, "POST", {"username": "friend", "role": "viewer"})[0], 201)
         friend = self.token(user="friend")
         self.assertEqual({h["id"]: h["can"] for h in self.agent(friend["token"], "/homes")[1]["homes"]}, {self.home: ["read"], self.theirs: ["read", *ALL]})
         self.assertEqual(self.agent(friend["token"], "/homes/%d/apply" % self.home, "POST", {"devices": [{"name": "Lamp"}]})[0], 403)

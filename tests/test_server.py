@@ -187,19 +187,20 @@ class ServerTests(unittest.TestCase):
         code, _ = admin.request("/api/setup-codes", "POST", {"unlimited": True})
         self.assertEqual(code, 403)
 
-    def test_registration_defaults_open_and_super_admin_can_require_codes(self):
+    def test_registration_can_start_open_and_super_admin_can_require_codes(self):
         code, _ = Client(self.base).request("/api/register", "POST", {
             "username": "early", "password": "an early password"
         })
         self.assertEqual(code, 409)
         owner = Client(self.base)
         _, initial = owner.status()
-        self.assertFalse(initial["requireSetupCode"])
+        self.assertTrue(initial["requireSetupCode"])
         code, _ = owner.request("/api/setup", "POST", {
-            "username": "owner", "password": "a long sample password", "setupToken": self.server.setup_token
+            "username": "owner", "password": "a long sample password", "setupToken": self.server.setup_token, "openRegistration": True
         })
         self.assertEqual(code, 201)
-        owner.status()
+        _, initial = owner.status()
+        self.assertFalse(initial["requireSetupCode"])
         open_signup = Client(self.base)
         code, _ = open_signup.request("/api/register", "POST", {
             "username": "openuser", "password": "an open user password"
@@ -465,8 +466,13 @@ class ServerTests(unittest.TestCase):
         code, created = owner.request("/api/users", "POST", {"username": "guest", "password": "another long password"})
         self.assertEqual(code, 201)
         guest_id = created["user"]["id"]
+        # Someone new is added by their exact name, never by trying numbers.
         code, _ = owner.request("/api/homes/%d/members/%d" % (home["id"], guest_id), "PUT", {"role": "viewer"})
-        self.assertEqual(code, 200)
+        self.assertEqual(code, 404)
+        for body, expected in (({"username": "nobody", "role": "viewer"}, 404), ({"username": 5, "role": "viewer"}, 404), ({"username": "guest", "role": "owner"}, 400),
+                               ({"username": "owner", "role": "viewer"}, 400), ({"username": " Guest ", "role": "viewer"}, 201)):
+            code, _ = owner.request("/api/homes/%d/members" % home["id"], "POST", body)
+            self.assertEqual(code, expected, body)
         guest = Client(self.base)
         code, _ = guest.request("/api/login", "POST", {"username": "guest", "password": "another long password"})
         self.assertEqual(code, 200)
@@ -474,7 +480,12 @@ class ServerTests(unittest.TestCase):
         code, guest_workspace = guest.request("/api/workspace")
         self.assertEqual(code, 200)
         shared = next(item for item in guest_workspace["homes"] if item["id"] == home["id"])
-        self.assertEqual(shared["role"], "viewer")
+        self.assertEqual((shared["role"], shared["sharedBy"]), ("viewer", "owner"))
+        self.assertNotIn("sharedBy", next(item for item in guest_workspace["homes"] if item["id"] != home["id"]))
+        code, _ = guest.request("/api/homes/%d/members" % home["id"], "POST", {"username": "guest", "role": "editor"})
+        self.assertEqual(code, 403)
+        code, _ = guest.request("/api/users")
+        self.assertEqual(code, 403)
         code, _ = guest.request("/api/homes/%d" % home["id"], "PUT", shared)
         self.assertEqual(code, 403)
         code, _ = owner.request("/api/homes/%d/members/%d" % (home["id"], guest_id), "PUT", {"role": "editor"})
@@ -521,6 +532,160 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(code, 200)
         code, _ = owner.request("/data/panelbook.sqlite3")
         self.assertEqual(code, 404)
+
+    def home_of(self, client):
+        return client.request("/api/workspace")[1]["homes"][0]
+
+    def test_new_servers_need_a_code_and_older_ones_keep_their_choice(self):
+        self.setup_owner()
+        self.assertTrue(Client(self.base).status()[1]["requireSetupCode"])
+        code, _ = Client(self.base).request("/api/register", "POST", {"username": "stranger", "password": "a stranger password"})
+        self.assertEqual(code, 403)
+
+    def test_signing_in_lasts_while_panelbook_is_used(self):
+        owner = self.setup_owner()
+
+        def expires(change=None):
+            with closing(sqlite3.connect(self.db)) as db:
+                if change is not None:
+                    db.execute("UPDATE sessions SET expires_at=?", (int(time.time()) + change,))
+                    db.commit()
+                return db.execute("SELECT expires_at FROM sessions").fetchone()[0] - time.time()
+        day = 86400
+        self.assertGreater(expires(), 29 * day)
+        # Used again after a while: another full stretch, in the browser's cookie too.
+        expires(2 * day)
+        owner.cookies.clear_expired_cookies()
+        before = next(iter(owner.cookies)).expires
+        next(iter(owner.cookies)).expires = before - 28 * day
+        self.assertEqual(owner.request("/api/revisions")[0], 200)
+        self.assertGreater(expires(), 29 * day)
+        self.assertGreaterEqual(next(iter(owner.cookies)).expires, before - 5)
+        # Not on every request, and never after it ran out.
+        expires(30 * day - 60)
+        owner.request("/api/revisions")
+        self.assertLess(expires(), 30 * day - 30)
+        expires(-5)
+        self.assertEqual(owner.request("/api/revisions")[0], 401)
+
+    def test_an_older_page_is_told_to_reload_before_it_saves(self):
+        from program.server import VERSION
+        owner = self.setup_owner()
+        home = self.home_of(owner)
+        self.assertEqual(owner.request("/api/revisions")[1], {"homes": {str(home["id"]): 1}, "version": VERSION})
+        for version, expected in (("0.0.1", 412), (VERSION, 200)):
+            request = urllib.request.Request(self.base + "/api/homes/%d" % home["id"], method="PUT", data=json.dumps(home).encode(), headers={
+                "Origin": self.base, "Content-Type": "application/json", "X-Panelbook-CSRF": owner.csrf, "X-Panelbook-Version": version})
+            try:
+                with owner.opener.open(request) as response:
+                    code = response.status
+            except urllib.error.HTTPError as error:
+                code = error.code
+            self.assertEqual(code, expected)
+
+    def test_copies_are_kept_daily_and_before_a_panel_is_deleted(self):
+        owner = self.setup_owner()
+        home = self.home_of(owner)
+        path = "/api/homes/%d" % home["id"]
+
+        def save(change):
+            change(home)
+            code, saved = owner.request(path, "PUT", home)
+            self.assertEqual(code, 200, saved)
+            home["revision"] = saved["revision"]
+            return [backup["label"] for backup in owner.request(path + "/backups")[1]["backups"]]
+        self.assertEqual(save(lambda h: None), [])
+        self.assertEqual(save(lambda h: h.update(name="One")), ["Daily copy"])
+        self.assertEqual(save(lambda h: h.update(name="Two")), ["Daily copy"])
+        garage = dict(copy.deepcopy(home["panels"][0]), id=home["panels"][0]["id"] + 1, name="Garage")
+        self.assertEqual(save(lambda h: h["panels"].append(garage)), ["Daily copy"])
+        self.assertEqual(save(lambda h: h["panels"].pop()), ["Before deleting Garage", "Daily copy"])
+        with closing(sqlite3.connect(self.db)) as db:
+            db.execute("UPDATE home_backups SET created_at=created_at-90000")
+            db.commit()
+        self.assertEqual(save(lambda h: h.update(name="Next day"))[0], "Daily copy")
+        backup = next(b for b in owner.request(path + "/backups")[1]["backups"] if b["label"] == "Before deleting Garage")
+        self.assertEqual(owner.request(path + "/restore", "POST", {"backupId": backup["id"]})[0], 200)
+        self.assertEqual([p["name"] for p in self.home_of(owner)["panels"]][-1], "Garage")
+
+    def test_daily_copies_and_others_are_kept_apart(self):
+        from program.server import database, keep_backup
+        owner = self.setup_owner()
+        home = self.home_of(owner)["id"]
+        with database(self.db) as db:
+            for n in range(20):
+                keep_backup(db, home, "Daily copy")
+                keep_backup(db, home, "Before changes by agent %d" % n)
+            labels = [row["label"] for row in db.execute("SELECT label FROM home_backups ORDER BY id")]
+        self.assertEqual((labels.count("Daily copy"), len(labels)), (14, 24))
+        self.assertIn("Before changes by agent 19", labels)
+
+    def test_wire_metal_and_dismissed_warnings_are_checked(self):
+        owner = self.setup_owner()
+        home = self.home_of(owner)
+        panel = home["panels"][0]
+        panel["ratings"], panel["nextCircuitId"], panel["spaces"] = {"1": 60}, 2, 60
+        circuit = {"id": 1, "name": "Shed", "assignment": "1", "voltage": 120, "amps": 60, "gauge": "6", "metal": "aluminum", "labelMode": "circuits",
+                   "wireOk": {"amps": 60, "gauge": "6", "metal": "aluminum", "at": "2026-01-02T03:04:05.006Z", "by": "owner"}}
+        panel["circuits"] = [circuit]
+        path = "/api/homes/%d" % home["id"]
+        self.assertEqual(owner.request(path, "PUT", home)[0], 200)
+        home = self.home_of(owner)
+        saved = home["panels"][0]["circuits"][0]
+        self.assertEqual((saved["metal"], saved["wireOk"]), ("aluminum", circuit["wireOk"]))
+        for change in ({"metal": "gold"}, {"gauge": "14"}, {"gauge": "5"}, {"wireOk": {}}, {"wireOk": "yes"}, {"wireOk": {**circuit["wireOk"], "amps": "60"}},
+                       {"wireOk": {**circuit["wireOk"], "at": "now"}}, {"wireOk": {**circuit["wireOk"], "by": "x" * 200}}):
+            wrong = copy.deepcopy(home)
+            wrong["panels"][0]["circuits"][0].update(change)
+            self.assertEqual(owner.request(path, "PUT", wrong)[0], 400, change)
+        for spaces, expected in ((86, 400), (3, 400), (0, 400), (84, 200)):
+            sized = copy.deepcopy(home)
+            sized["panels"][0]["spaces"] = spaces
+            self.assertEqual(owner.request(path, "PUT", sized)[0], expected, spaces)
+
+    def test_accounts_have_limits_but_administrators_do_not(self):
+        import program.server as module
+        owner = self.setup_owner()
+        _, guest = self.add_user(owner, "guest")
+        home = self.home_of(guest)
+        path = "/api/homes/%d" % home["id"]
+        with patch.object(module, "MAX_HOMES", 2):
+            self.assertEqual(guest.request("/api/homes", "POST", {"name": "Second"})[0], 201)
+            self.assertEqual(guest.request("/api/homes", "POST", {"name": "Third"})[0], 413)
+            for name in ("Second", "Third"):
+                self.assertEqual(owner.request("/api/homes", "POST", {"name": name})[0], 201)
+        with patch.object(module, "MAX_ACCOUNT", 100):
+            home["name"] = "A much longer name than before"
+            self.assertEqual(guest.request(path, "PUT", home)[0], 413)
+            home["name"] = "H"
+            self.assertEqual(guest.request(path, "PUT", home)[0], 200)
+
+    def test_sign_ups_and_sign_ins_are_slowed_down_per_visitor(self):
+        import program.server as module
+        self.server.secure_cookies = True
+        hashes = patch.object(module, "password_hash", lambda password, salt=None: "x"), patch.object(module, "password_matches", lambda password, stored: password == "right")
+
+        def send(path, body, forwarded):
+            request = urllib.request.Request(self.base + path, method="POST", data=json.dumps(body).encode(), headers={
+                "Origin": self.base.replace("http:", "https:"), "Content-Type": "application/json", "X-Forwarded-For": forwarded})
+            try:
+                with urllib.request.urlopen(request) as response:
+                    return response.status
+            except urllib.error.HTTPError as error:
+                return error.code
+        with hashes[0], hashes[1]:
+            self.assertEqual(send("/api/setup", {"username": "owner", "password": "a long sample password", "setupToken": self.server.setup_token, "openRegistration": True}, "8.8.8.8"), 201)
+            codes = [send("/api/register", {"username": "user%d" % n, "password": "p"}, "1.2.3.4, 9.9.9.9") for n in range(11)]
+            self.assertEqual(codes, [201] * 10 + [429])
+            # Naming someone else first doesn't help, and another visitor isn't held up.
+            self.assertEqual(send("/api/register", {"username": "again", "password": "p"}, "5.5.5.5, 9.9.9.9, 10.0.0.2"), 429)
+            self.assertEqual(send("/api/register", {"username": "other", "password": "p"}, "7.7.7.7"), 201)
+            codes = [send("/api/login", {"username": "owner", "password": "wrong"}, "9.9.9.9") for _ in range(9)]
+            self.assertEqual(codes, [401] * 8 + [429])
+            self.assertEqual(send("/api/login", {"username": "owner", "password": "right"}, "8.8.8.8"), 200)
+            codes = {send("/api/login", {"username": "guess%d" % n, "password": "right"}, "9.9.9.9") for n in range(32)}
+            self.assertEqual(codes, {401})
+            self.assertEqual(send("/api/login", {"username": "guess", "password": "wrong"}, "9.9.9.9"), 429)
 
     def setup_owner(self):
         owner = Client(self.base)
@@ -702,8 +867,8 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(imported_panel["circuits"], home["panels"][0]["circuits"])
         self.assertEqual(imported_panel["points"], home["panels"][0]["points"])
         viewer_id, viewer = self.add_user(owner, "viewer")
-        code, _ = owner.request(f"/api/homes/{home['id']}/members/{viewer_id}", "PUT", {"role": "viewer"})
-        self.assertEqual(code, 200)
+        code, _ = owner.request(f"/api/homes/{home['id']}/members", "POST", {"username": "viewer", "role": "viewer"})
+        self.assertEqual(code, 201)
         _, workspace = viewer.request("/api/workspace")
         shared = next(item for item in workspace["homes"] if item["id"] == home["id"])
         self.assertEqual(shared["panels"], home["panels"])
@@ -867,8 +1032,8 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(code, 201)
         cabin = created["home"]
         guest_id, guest = self.add_user(owner, "guest")
-        code, _ = owner.request("/api/homes/%d/members/%d" % (cabin["id"], guest_id), "PUT", {"role": "editor"})
-        self.assertEqual(code, 200)
+        code, _ = owner.request("/api/homes/%d/members" % cabin["id"], "POST", {"username": "guest", "role": "editor"})
+        self.assertEqual(code, 201)
         code, _ = guest.request("/api/homes/%d" % cabin["id"], "DELETE", {})
         self.assertEqual(code, 403)
         code, _ = guest.request("/api/homes/%d/members/%d" % (cabin["id"], guest_id), "DELETE", {})
@@ -880,8 +1045,8 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(code, 403)
 
         # A shared home can be the member's last home when its owner deletes it.
-        code, _ = owner.request("/api/homes/%d/members/%d" % (cabin["id"], guest_id), "PUT", {"role": "viewer"})
-        self.assertEqual(code, 200)
+        code, _ = owner.request("/api/homes/%d/members" % cabin["id"], "POST", {"username": "guest", "role": "viewer"})
+        self.assertEqual(code, 201)
         code, _ = guest.request("/api/homes/%d" % guest_home["id"], "DELETE", {})
         self.assertEqual(code, 200)
         code, _ = owner.request("/api/homes/%d" % cabin["id"], "DELETE", {})

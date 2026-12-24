@@ -18,7 +18,7 @@ function app(runtime = {}) {
     },
   };
   const prompts = [];
-  const context = vm.createContext({ document, confirm(message) { prompts.push(message); return true; }, window: { matchMedia: () => ({ matches: false }) }, ...runtime });
+  const context = vm.createContext({ document, confirm(message) { prompts.push(message); return true; }, setTimeout, clearTimeout, window: { matchMedia: () => ({ matches: false }) }, ...runtime });
   const source = fs.readFileSync(path.join(__dirname, "../program/app.js"), "utf8");
   assert.ok(source.includes("  init();"));
   vm.runInContext(source.replace("  init();", `
@@ -29,8 +29,8 @@ function app(runtime = {}) {
       applyBatch, groupRooms, makePoints, matchingPoints, reviewItems, finishMove,
       buildGrid, buildSlot, compareRow, halfSpace,
       wallLines, freeSpot, crossWall, buildingsOf, frameHouse, tieFor, boxAround, boundsOf, cornersOf, insideOutline, shapeWalls, reshape, moveWall, moveCorner, setWallLength, wallLength, snapSpot, dragSpot, anchorOf, markOf, wallWidth, labelSpot, snapCorner, floorOutline,
-      assertRooms, assertFloors, setRoom, ICONS, iconOf, editLabel, pointName, numberPoint, hasWords, pointWords, kindOf, changeCircuit, fitFloor, toFloor, addMatch, joinGap, turnRooms, linkedRooms, placeRoom, settleFloor, mergeHomes, planMarkup, tokenRights,
-      homeRooms:()=>workbook.homes[0].rooms,
+      assertRooms, assertFloors, setRoom, ICONS, iconOf, editLabel, pointName, numberPoint, hasWords, pointWords, kindOf, changeCircuit, fitFloor, toFloor, addMatch, joinGap, turnRooms, linkedRooms, placeRoom, settleFloor, mergeHomes, planMarkup, tokenRights, danger, wireAlert, wireWords, gaugeOptions, changeWithUndo, canUndo,
+      homeRooms:()=>workbook.homes[0].rooms, homePanels:()=>workbook.homes[0].panels,
       plans(rooms,floors=[]) { workbook.homes[0].rooms=rooms;workbook.homes[0].floors=floors; },
       testTapSelection(grid,onSelect) {
         selectKey=key=>{selectedKey=key;onSelect(key);};
@@ -309,7 +309,7 @@ test("protective device choices include only this circuit's endpoints and suppor
   a.renderCircuitDetail();
   const html = a.document.getElementById("circuitDetailBody").innerHTML;
   assert.match(html, /Breaker itself/);
-  assert.match(html, /Custom \/ endpoint group/);
+  assert.match(html, /Something else, or a group/);
   assert.match(html, /value="point:1" selected/);
   assert.doesNotMatch(html, /value="point:2"/);
   change("deviceChoice", "breaker", 1);
@@ -1068,4 +1068,83 @@ test("token rights read as a sentence", () => {
   assert.equal(a.tokenRights(["change", "delete"]), "Read only");
   assert.equal(a.tokenRights(["panels"]), "Add breakers");
   assert.equal(a.tokenRights(["panels", "devices", "rooms", "change", "delete"]), "Add, change and delete breakers, outlets, room plans");
+});
+
+test("wire limits know copper and aluminum, and copper is assumed", () => {
+  const a = app(), p = panel();
+  a.configure(p); a.stubRendering();
+  const c = p.circuits[0];
+  Object.assign(c, { gauge: "6", amps: 55 });
+  assert.equal(a.wireWords(c), "6 AWG");
+  assert.equal(a.danger(c), false);
+  a.changeCircuit(c, "metal", "aluminum");
+  assert.equal(c.metal, "aluminum");
+  p.ratings["5"] = 55; c.amps = 55;
+  assert.equal(a.wireWords(c), "6 AWG aluminum");
+  assert.match(a.wireAlert(c, 55), /55 A is above the 40 A reference for 6 AWG aluminum/);
+  assert.equal(a.wireAlert(c, 40), "");
+  // There is no 14 AWG aluminum, so the size is cleared instead of kept with the wrong limit.
+  assert.doesNotMatch(a.gaugeOptions(c), /14 AWG/);
+  a.changeCircuit(c, "metal", "");
+  assert.equal("metal" in c, false);
+  a.changeCircuit(c, "gauge", "14");
+  a.changeCircuit(c, "metal", "aluminum");
+  assert.equal(c.gauge, "");
+  Object.assign(c, { gauge: "250", metal: undefined, amps: 200 });
+  delete c.metal;
+  assert.equal(a.wireWords(c), "250 kcmil");
+  assert.equal(a.danger(c), false);
+  assert.ok(a.wireAlert(c, 225));
+});
+
+test("a dismissed wire warning only covers the same breaker size and wire", () => {
+  const a = app(), p = panel(), c = p.circuits[0];
+  Object.assign(c, { amps: 60, gauge: "6", wireOk: { amps: 60, gauge: "6", at: "2026-01-02T03:04:05.006Z", by: "tester" } });
+  p.ratings = { 5: 60, 6: 15 };
+  const kept = a.assertPanel(JSON.parse(JSON.stringify(p))).circuits[0];
+  assert.deepEqual(JSON.parse(JSON.stringify(kept.wireOk)), c.wireOk);
+  assert.equal(a.danger(kept), false);
+  assert.equal(a.wireAlert(kept, 60), "");
+  assert.ok(a.wireAlert(kept, 70));
+  assert.equal(a.danger({ ...kept, gauge: "8" }), true);
+  assert.equal(a.danger({ ...kept, metal: "aluminum" }), true);
+  for (const wrong of [{ amps: 0 }, { gauge: "7" }, { metal: "gold" }, { at: "today" }, { by: 5 }]) {
+    const bad = JSON.parse(JSON.stringify(p));
+    Object.assign(bad.circuits[0].wireOk, wrong);
+    assert.throws(() => a.assertPanel(bad), /Invalid wire warning/);
+  }
+});
+
+test("panels from 2 to 84 spaces are accepted", () => {
+  const a = app();
+  for (const spaces of [2, 8, 60, 84]) {
+    const p = panel(spaces);
+    p.spaces = spaces; p.circuits = []; p.points = []; p.ratings = {};
+    assert.equal(a.assertPanel(p).spaces, spaces);
+  }
+  for (const spaces of [0, 7, 86]) {
+    const p = panel(24);
+    p.spaces = spaces; p.circuits = []; p.points = []; p.ratings = {};
+    assert.throws(() => a.assertPanel(p));
+  }
+});
+
+test("a deletion can be undone until something else changes", () => {
+  const a = app(), p = panel(), child = panel();
+  Object.assign(child, { id: 9, name: "Garage", kind: "sub", parentPanelId: p.id, parentCircuitId: 1, circuits: [], points: [], ratings: {} });
+  a.configure(p, [child]); a.stubRendering();
+  const before = JSON.stringify([p, child]);
+  const names = () => p.circuits.map(c => c.name).join();
+  a.changeWithUndo("Deleted.", () => a.deleteCircuitRecord(p.circuits[0]));
+  assert.equal(names(), "Lights");
+  assert.equal(child.parentCircuitId, null);
+  assert.equal(a.canUndo(), true);
+  a.undoMove();
+  assert.equal(JSON.stringify(a.homePanels()), before);
+  assert.equal(a.canUndo(), false);
+  a.changeWithUndo("Deleted.", () => a.deleteCircuitRecord(a.homePanels()[0].circuits[0]));
+  a.homePanels()[0].name = "Changed since";
+  assert.equal(a.canUndo(), false);
+  a.undoMove();
+  assert.equal(a.homePanels()[0].circuits.length, 1);
 });

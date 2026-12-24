@@ -1,3 +1,52 @@
+# Panelbook 0.6.0-beta.11
+
+**Saving**
+
+- If the connection drops while you are editing, your changes are kept and sent when it
+  is back, even if you reload or close the tab. **Saved** only shows once the server has
+  them.
+- You stay signed in until 30 days after you last used Panelbook. If you do have to sign
+  in again while editing, a window asks for your password and nothing is lost.
+- Open tabs reload themselves after the server is updated, once your changes are saved.
+
+**Undo and earlier versions**
+
+- Deleting a circuit, outlet, room plan or panel shows **Undo**.
+- **Earlier versions**, in the menu, has a copy of the home for each day you changed it,
+  and one from before each deleted panel.
+
+**Panels and wire**
+
+- Panels from 2 to 84 spaces.
+- Aluminum wire and more wire sizes. Copper is assumed unless you choose otherwise.
+- If you have checked a wire warning against your local code, you can hide it for that
+  circuit. It comes back if the breaker size or wire changes.
+
+**Accounts**
+
+- New servers need a setup code to create an account, unless you choose otherwise during
+  setup. **Servers that are already running keep their setting.** To change it, turn on
+  **Require a setup code for new accounts** in **Admin settings**.
+- Share a home by typing the person's exact username. Only admins can see the list of
+  users.
+- Limits on sign-ups, password guesses and storage for each account.
+- People with view-only access see who shared the home with them, without controls they
+  can't use.
+
+**Also**
+
+- **Find in home** finds rooms.
+- The map under **Assign outlets** is bigger on a phone held sideways.
+- Windows close with **Done** or **Cancel**, text is easier to read, and the wording is
+  simpler. Typing in long tables is faster.
+
+Reload any Panelbook tab that was open before this update. From this version on, tabs do
+that themselves.
+
+Hosted beta image: `ghcr.io/chasemsutton/panelbook:beta`. Redeploy to update.
+
+---
+
 # Panelbook 0.6.0-beta.10
 
 - Outlets can be on the outside of an outer wall. Drag one through the wall, or select

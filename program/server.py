@@ -31,7 +31,7 @@ else:
     import agent_api
 
 
-VERSION = "0.6.0-beta.10"
+VERSION = "0.6.0-beta.11"
 ROOT = Path(sys.executable if getattr(sys, "frozen", False) else __file__).resolve().parent
 PROGRAM_LAYOUT = ROOT.name.lower() == "program"
 APP_ROOT = ROOT.parent if PROGRAM_LAYOUT else ROOT
@@ -64,7 +64,9 @@ TOUCH_ICON = base64.b64decode(
     "QEtICWgJaAloCWgBbQEtAS0BLQAloCWgJaAloCWkBLQEtAS0BLQAtoCWgJaAloCWgBLbXrJ8Yg76EAt8iyAAAAAElFTkSuQmCC")
 ICONS = {"/icon.png": TAB_ICON, "/favicon.ico": TAB_ICON,
          "/apple-touch-icon.png": TOUCH_ICON, "/apple-touch-icon-precomposed.png": TOUCH_ICON}
-SESSION_AGE = 7 * 24 * 60 * 60
+# Counted from the last use, so nobody is signed out while they keep using Panelbook.
+SESSION_AGE = 30 * 24 * 60 * 60
+SESSION_RENEW = 24 * 60 * 60
 MAX_BODY = 20 * 1024 * 1024
 MAX_PUBLIC_BODY = 64 * 1024
 MAX_AGENT_BODY = 2 * 1024 * 1024
@@ -72,6 +74,17 @@ MAX_TOKENS = 50
 # Changes an agent makes within an hour of each other share one restore point.
 AGENT_RUN = 60 * 60
 KEPT_BACKUPS = 10
+DAILY_COPY = "Daily copy"
+KEPT_DAILY = 14
+# Anyone may be able to sign up, so one account can't fill the disk and nobody can sign up without end.
+# Administrators have no such limits.
+MAX_HOMES = 100
+MAX_ACCOUNT = 5 * 1024 * 1024
+SIGNUPS_PER_ADDRESS = 10
+SIGNUPS_PER_HOUR = 60
+SPACES = range(2, 85, 2)
+MAX_CIRCUITS = 168
+QUIET_PATHS = ("/api/revisions", "/api/local/presence", "/api/status")
 PUBLIC_POSTS = ("/api/setup", "/api/setup/local", "/api/login", "/api/register")
 REQUEST_TIMEOUT = 30
 MAX_ID = 2**53 - 1
@@ -112,6 +125,10 @@ def password_hash(password, salt=None):
     salt = salt or secrets.token_bytes(16)
     digest = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, 600_000)
     return "pbkdf2_sha256$600000$%s$%s" % (salt.hex(), digest.hex())
+
+
+# Checked when there is no such user, so the answer takes as long as for one that exists.
+NO_PASSWORD = "pbkdf2_sha256$600000$%s$%s" % ("00" * 16, "00" * 32)
 
 
 def password_matches(password, stored):
@@ -167,6 +184,24 @@ def validate_protection(value):
         raise ApiError(400, "Invalid protective device selection.")
     return {"type": value.get("type", "unknown"), "deviceKind": kind, "devicePointId": point_id,
             "device": device, "resetLocation": location}
+
+
+def validate_wire(circuit):
+    """The wire's metal, when it isn't copper, and the warning someone chose to hide for exactly this wire and breaker."""
+    metal, hidden = circuit.get("metal"), circuit.get("wireOk")
+    sizes = agent_api.WIRE_AMPS
+    if metal not in (None, "aluminum") or circuit.get("gauge") != "" and circuit.get("gauge") not in sizes[metal or "copper"]:
+        raise ApiError(400, "Invalid wire size.")
+    clean = {"metal": metal} if metal else {}
+    if hidden is not None:
+        if (not isinstance(hidden, dict) or hidden.get("metal") not in (None, "aluminum") or hidden.get("gauge") not in sizes[hidden.get("metal") or "copper"]
+                or type(hidden.get("amps")) is not int or not 1 <= hidden["amps"] <= 400
+                or not isinstance(hidden.get("by"), str) or len(hidden["by"]) > 120
+                or not isinstance(hidden.get("at"), str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z", hidden["at"])):
+            raise ApiError(400, "Invalid wire warning.")
+        clean["wireOk"] = {"amps": hidden["amps"], "gauge": hidden["gauge"], **({"metal": "aluminum"} if hidden.get("metal") else {}),
+                           "at": hidden["at"], "by": hidden["by"]}
+    return clean
 
 
 PLAN_LIMIT = 2400
@@ -304,7 +339,7 @@ def validate_home(home):
         if panel.get("kind") not in ("main", "sub") or not isinstance(panel.get("name"), str) or len(panel["name"]) > 80:
             raise ApiError(400, "Invalid panel details.")
         spaces = panel.get("spaces")
-        if type(spaces) is not int or spaces < 12 or spaces > 42 or spaces % 2:
+        if type(spaces) is not int or spaces not in SPACES:
             raise ApiError(400, "Invalid panel space count.")
         types = panel.get("types")
         if not isinstance(types, dict) or len(types) > spaces:
@@ -325,7 +360,7 @@ def validate_home(home):
             layout["ratings"] = dict(ratings)
         circuits = panel.get("circuits")
         points = panel.get("points")
-        if not isinstance(circuits, list) or len(circuits) > 84 or not isinstance(points, list) or len(points) > 1000:
+        if not isinstance(circuits, list) or len(circuits) > MAX_CIRCUITS or not isinstance(points, list) or len(points) > 1000:
             raise ApiError(400, "Too many circuits or points.")
         next_circuit = panel.get("nextCircuitId")
         next_point = panel.get("nextPointId")
@@ -351,10 +386,9 @@ def validate_home(home):
                 if assignment and (assignment not in allowed or ("/" in assignment) != (voltage == 240)):
                     raise ApiError(400, "Breaker and circuit do not match.")
                 amps = layout["ratings"].get(assignment)
-            if circuit.get("gauge") not in ("", "14", "12", "10", "8", "6", "4", "2", "1/0"):
-                raise ApiError(400, "Invalid wire gauge.")
+            wire = validate_wire(circuit)
             clean_circuits.append({"id": circuit["id"], "name": circuit["name"], "assignment": assignment, "voltage": voltage,
-                                   "amps": amps, "gauge": circuit["gauge"], "labelMode": circuit["labelMode"],
+                                   "amps": amps, "gauge": circuit["gauge"], **wire, "labelMode": circuit["labelMode"],
                                    "verification": validate_verification(circuit.get("verification", {}), bool(assignment)),
                                    "protection": validate_protection(circuit.get("protection", {}))})
             if "previousAmps" in circuit:
@@ -502,7 +536,7 @@ def initialize_database(path):
                 content TEXT NOT NULL
             );
         """)
-        db.execute("INSERT OR IGNORE INTO registration_settings(id,require_setup_code) VALUES(1,0)")
+        db.execute("INSERT OR IGNORE INTO registration_settings(id,require_setup_code) VALUES(1,NOT EXISTS(SELECT 1 FROM users))")
         if "is_super_admin" not in {row["name"] for row in db.execute("PRAGMA table_info(users)")}:
             db.execute("ALTER TABLE users ADD COLUMN is_super_admin INTEGER NOT NULL DEFAULT 0")
             first = db.execute("SELECT id FROM users ORDER BY is_admin DESC,id LIMIT 1").fetchone()
@@ -520,10 +554,30 @@ def initialize_database(path):
             db.execute("PRAGMA user_version=1")
 
 
+def require_space(db, user_id, content, home_id=0):
+    """Refuse a home that takes its owner over the limit. Saving a home that got smaller always works."""
+    owner = db.execute("SELECT is_admin,is_local FROM users WHERE id=?", (user_id,)).fetchone()
+    if owner is None or owner["is_admin"] or owner["is_local"]:
+        return
+    homes = db.execute("""SELECT h.id,LENGTH(h.content) AS size FROM homes h JOIN memberships m ON m.home_id=h.id
+                          WHERE m.user_id=? AND m.role='owner'""", (user_id,)).fetchall()
+    before = sum(row["size"] for row in homes if row["id"] == home_id)
+    others = sum(row["size"] for row in homes if row["id"] != home_id)
+    if not home_id and len(homes) >= MAX_HOMES or len(content) > before and others + len(content) > MAX_ACCOUNT:
+        raise ApiError(413, "This account is full. Delete a home you don't need, or ask the administrator.")
+
+
+def owner_of(db, home_id):
+    row = db.execute("SELECT user_id FROM memberships WHERE home_id=? AND role='owner'", (home_id,)).fetchone()
+    return row["user_id"] if row else 0
+
+
 def create_home(db, user_id, name="Home", panels=None, rooms=(), floors=()):
     panels = panels or [initial_panel(secrets.randbelow(2**45) + 1)]
     clean = validate_home({"name": name, "panels": panels, "rooms": list(rooms), "floors": list(floors)})
-    cursor = db.execute("INSERT INTO homes(name,content) VALUES(?,?)", (clean["name"], json.dumps(clean, separators=(",", ":"))))
+    content = json.dumps(clean, separators=(",", ":"))
+    require_space(db, user_id, content)
+    cursor = db.execute("INSERT INTO homes(name,content) VALUES(?,?)", (clean["name"], content))
     home_id = cursor.lastrowid
     db.execute("INSERT INTO memberships(home_id,user_id,role) VALUES(?,?,'owner')", (home_id, user_id))
     return {"id": home_id, **clean, "revision": 1, "role": "owner"}
@@ -540,8 +594,24 @@ def keep_backup(db, home_id, label, token_id=None):
             return
     db.execute("""INSERT INTO home_backups(home_id,token_id,label,created_at,used_at,content)
                   SELECT id,?,?,?,?,content FROM homes WHERE id=?""", (token_id, label, now, now, home_id))
-    db.execute("""DELETE FROM home_backups WHERE home_id=? AND id NOT IN
-                  (SELECT id FROM home_backups WHERE home_id=? ORDER BY id DESC LIMIT ?)""", (home_id, home_id, KEPT_BACKUPS))
+    for daily, kept in ((1, KEPT_DAILY), (0, KEPT_BACKUPS)):
+        db.execute("""DELETE FROM home_backups WHERE home_id=? AND (label=?)=? AND id NOT IN
+                      (SELECT id FROM home_backups WHERE home_id=? AND (label=?)=? ORDER BY id DESC LIMIT ?)""",
+                   (home_id, DAILY_COPY, daily, home_id, DAILY_COPY, daily, kept))
+
+
+def keep_history(db, home_id, before, after):
+    """Before someone's edits: one copy a day, and always one when a panel is about to go."""
+    if before == after:
+        return
+    left = {panel["id"] for panel in after["panels"]}
+    gone = [panel["name"].strip() or "a panel" for panel in before["panels"] if panel["id"] not in left]
+    if gone:
+        keep_backup(db, home_id, "Before deleting " + (gone[0] if len(gone) == 1 else "%d panels" % len(gone)))
+        return
+    # A little less than a day, so working at the same hour every day still makes a copy each time.
+    if not db.execute("SELECT 1 FROM home_backups WHERE home_id=? AND label=? AND created_at>?", (home_id, DAILY_COPY, int(time.time()) - 18 * 3600)).fetchone():
+        keep_backup(db, home_id, DAILY_COPY)
 
 
 class PanelbookServer(ThreadingHTTPServer):
@@ -556,6 +626,7 @@ class PanelbookServer(ThreadingHTTPServer):
         self.local_mode = local_mode
         self.setup_token = secrets.token_urlsafe(18)
         self.login_failures = {}
+        self.signups = []
         self.login_lock = threading.Lock()
         self.presence_lock = threading.Lock()
         self.presence_stop = threading.Event()
@@ -612,11 +683,18 @@ class PanelbookServer(ThreadingHTTPServer):
 class PanelbookHandler(BaseHTTPRequestHandler):
     server: PanelbookServer
     timeout = REQUEST_TIMEOUT
+    renewed = None
 
     def log_message(self, format, *args):
         print("%s - %s" % (self.address_string(), format % args), flush=True)
 
+    def log_request(self, code="-", size="-"):
+        # Every open page asks for these all day long.
+        if str(getattr(code, "value", code)) != "200" or urlsplit(self.path).path not in QUIET_PATHS:
+            super().log_request(code, size)
+
     def json_response(self, data, status=200, cookie=None):
+        cookie = cookie or self.renewed
         body = json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
@@ -676,7 +754,22 @@ class PanelbookHandler(BaseHTTPRequestHandler):
                              WHERE s.token_hash=? AND s.expires_at>?""", (digest, int(time.time()))).fetchone()
         if user is not None and user["is_local"] and not self.is_local_request():
             return None
+        if user is not None and user["expires_at"] < time.time() + SESSION_AGE - SESSION_RENEW:
+            db.execute("UPDATE sessions SET expires_at=? WHERE token_hash=?", (int(time.time()) + SESSION_AGE, digest))
+            db.commit()
+            self.renewed = self.session_cookie(token)
         return user
+
+    def visitor(self):
+        """Where a request comes from. Behind an HTTPS proxy that is the last public address it was passed on for."""
+        address = self.client_address[0]
+        try:
+            if self.server.secure_cookies and ipaddress.ip_address(address).is_private:
+                passed = [ipaddress.ip_address(part.strip()) for part in self.headers.get("X-Forwarded-For", "").split(",") if part.strip()]
+                return str(next((hop for hop in reversed(passed) if not hop.is_private), address))
+        except ValueError:
+            pass
+        return address
 
     def is_local_request(self):
         if not self.server.local_mode:
@@ -827,9 +920,11 @@ class PanelbookHandler(BaseHTTPRequestHandler):
         clean = validate_home(update.home)
         revision = row["revision"]
         if changed and not dry_run:
+            content = json.dumps(clean, separators=(",", ":"))
+            require_space(db, owner_of(db, home_id), content, home_id)
             keep_backup(db, home_id, "Before changes by %s" % token["name"], token["id"])
             revision += 1
-            db.execute("UPDATE homes SET name=?,content=?,revision=? WHERE id=?", (clean["name"], json.dumps(clean, separators=(",", ":")), revision, home_id))
+            db.execute("UPDATE homes SET name=?,content=?,revision=? WHERE id=?", (clean["name"], content, revision, home_id))
         db.commit()
         self.json_response({"saved": bool(changed and not dry_run), "dry_run": dry_run, "revision": revision, **update.result()})
 
@@ -889,14 +984,16 @@ class PanelbookHandler(BaseHTTPRequestHandler):
                     # A shared home can be deleted by its owner; give the account a fresh home.
                     create_home(db, user["id"])
                     db.commit()
-                rows = db.execute("""SELECT h.id,h.name,h.content,h.revision,m.role FROM homes h
-                                     JOIN memberships m ON m.home_id=h.id WHERE m.user_id=? ORDER BY h.id""", (user["id"],)).fetchall()
-                homes = [{"id": row["id"], **json.loads(row["content"]), "revision": row["revision"], "role": row["role"]} for row in rows]
+                rows = db.execute("""SELECT h.id,h.name,h.content,h.revision,m.role,
+                                            (SELECT u.username FROM memberships o JOIN users u ON u.id=o.user_id WHERE o.home_id=h.id AND o.role='owner') AS owner
+                                     FROM homes h JOIN memberships m ON m.home_id=h.id WHERE m.user_id=? ORDER BY h.id""", (user["id"],)).fetchall()
+                homes = [{"id": row["id"], **json.loads(row["content"]), "revision": row["revision"], "role": row["role"],
+                          **({} if row["role"] == "owner" else {"sharedBy": row["owner"]})} for row in rows]
                 self.json_response({"homes": homes})
                 return
             if path == "/api/revisions":
                 rows = db.execute("SELECT h.id,h.revision FROM homes h JOIN memberships m ON m.home_id=h.id WHERE m.user_id=?", (user["id"],)).fetchall()
-                self.json_response({"homes": {str(row["id"]): row["revision"] for row in rows}})
+                self.json_response({"homes": {str(row["id"]): row["revision"] for row in rows}, "version": VERSION})
                 return
             if path == "/api/tokens":
                 db.execute("DELETE FROM api_tokens WHERE expires_at<?", (int(time.time()) - 30 * 86400,))
@@ -906,6 +1003,8 @@ class PanelbookHandler(BaseHTTPRequestHandler):
                                                 "createdAt": row["created_at"], "expiresAt": row["expires_at"], "lastUsedAt": row["last_used_at"]} for row in rows]})
                 return
             if path == "/api/users":
+                if not user["is_admin"]:
+                    raise ApiError(403, "Only an administrator can see the user list.")
                 users = db.execute("SELECT id,username,is_admin,is_super_admin FROM users ORDER BY username COLLATE NOCASE").fetchall()
                 self.json_response({"users": [{"id": row["id"], "username": row["username"], "isAdmin": bool(row["is_admin"]), "isSuperAdmin": bool(row["is_super_admin"])}
                                               for row in users]})
@@ -948,6 +1047,8 @@ class PanelbookHandler(BaseHTTPRequestHandler):
                 username = self.valid_username(data.get("username"))
                 cursor = db.execute("INSERT INTO users(username,password_hash,is_admin,is_super_admin) VALUES(?,?,1,1)",
                                     (username, password_hash(data.get("password"))))
+                # New accounts need a code unless the owner opens the server to anyone.
+                db.execute("UPDATE registration_settings SET require_setup_code=? WHERE id=1", (int(data.get("openRegistration") is not True),))
                 create_home(db, cursor.lastrowid)
                 token = self.create_session(db, cursor.lastrowid)
                 db.commit()
@@ -971,13 +1072,17 @@ class PanelbookHandler(BaseHTTPRequestHandler):
             if path == "/api/login":
                 username = str(data.get("username", ""))
                 password = str(data.get("password", ""))
-                key = (self.client_address[0], username.lower())
+                key = (self.visitor(), username.lower()[:80])
                 with self.server.login_lock:
-                    attempts = [at for at in self.server.login_failures.get(key, []) if at > time.time() - 600]
-                    if len(attempts) >= 8:
+                    recent = time.time() - 600
+                    self.server.login_failures = {who: at for who, at in self.server.login_failures.items() if at[-1] > recent}
+                    attempts = [at for at in self.server.login_failures.get(key, []) if at > recent]
+                    # One address can't go through many usernames either. A shared proxy address says too little for that.
+                    tried = 0 if ipaddress.ip_address(key[0]).is_private else sum(len(at) for who, at in self.server.login_failures.items() if who[0] == key[0])
+                    if len(attempts) >= 8 or tried >= 40:
                         raise ApiError(429, "Too many sign-in attempts. Try again later.")
                 row = db.execute("SELECT id,password_hash FROM users WHERE username=? COLLATE NOCASE", (username,)).fetchone()
-                valid = password_matches(password, row["password_hash"]) if row else False
+                valid = password_matches(password, row["password_hash"] if row else NO_PASSWORD) and row is not None
                 if not valid:
                     with self.server.login_lock:
                         self.server.login_failures[key] = attempts + [time.time()]
@@ -1007,6 +1112,8 @@ class PanelbookHandler(BaseHTTPRequestHandler):
                     code_row = db.execute("SELECT id,unlimited FROM setup_codes WHERE code_hash=?", (code_hash,)).fetchone()
                     if code_row is None:
                         raise ApiError(403, "Invalid setup code.")
+                if code_row is None:
+                    self.count_signup()
                 new_hash = password_hash(data.get("password"))
                 try:
                     cursor = db.execute("INSERT INTO users(username,password_hash) VALUES(?,?)", (username, new_hash))
@@ -1031,6 +1138,7 @@ class PanelbookHandler(BaseHTTPRequestHandler):
                                (username, new_hash, user["id"]))
                 except sqlite3.IntegrityError:
                     raise ApiError(409, "That username is already in use.")
+                db.execute("UPDATE registration_settings SET require_setup_code=1 WHERE id=1")
                 db.execute("DELETE FROM sessions WHERE user_id=? AND token_hash<>?", (user["id"], user["token_hash"]))
                 db.commit()
                 self.server.set_auto_close(False)
@@ -1140,6 +1248,22 @@ class PanelbookHandler(BaseHTTPRequestHandler):
             if path == "/api/tokens":
                 self.json_response(self.create_token(db, user, data), 201)
                 return
+            if len(parts) == 4 and parts[:2] == ["api", "homes"] and parts[3] == "members":
+                home_id = int(parts[2]) if parts[2].isdecimal() else 0
+                self.require_role(db, home_id, user["id"], ("owner",))
+                username = data.get("username")
+                if data.get("role") not in ("editor", "viewer"):
+                    raise ApiError(400, "Choose editor or viewer access.")
+                target = db.execute("SELECT id FROM users WHERE username=? COLLATE NOCASE", (username.strip() if isinstance(username, str) else "",)).fetchone()
+                if target is None:
+                    raise ApiError(404, "No account has that username. Ask them for the exact spelling.")
+                if target["id"] == user["id"]:
+                    raise ApiError(400, "This is already your home.")
+                db.execute("""INSERT INTO memberships(home_id,user_id,role) VALUES(?,?,?)
+                              ON CONFLICT(home_id,user_id) DO UPDATE SET role=excluded.role""", (home_id, target["id"], data["role"]))
+                db.commit()
+                self.json_response({"ok": True}, 201)
+                return
             if len(parts) == 4 and parts[:2] == ["api", "homes"] and parts[3] == "restore":
                 home_id = int(parts[2]) if parts[2].isdecimal() else 0
                 self.require_role(db, home_id, user["id"], ("owner", "editor"))
@@ -1196,20 +1320,25 @@ class PanelbookHandler(BaseHTTPRequestHandler):
             if len(parts) == 3 and parts[:2] == ["api", "homes"]:
                 home_id = int(parts[2]) if parts[2].isdecimal() else 0
                 self.require_role(db, home_id, user["id"], ("owner", "editor"))
+                if self.headers.get("X-Panelbook-Version", VERSION) != VERSION:
+                    # An older page doesn't know every field, so it reloads first and brings its edits along.
+                    raise ApiError(412, "Panelbook was updated. Reload the page.")
                 clean = validate_home(data)
                 revision = data.get("revision")
                 if type(revision) is not int:
                     raise ApiError(400, "Missing home revision.")
                 db.execute("BEGIN IMMEDIATE")
+                stored = db.execute("SELECT content,revision FROM homes WHERE id=?", (home_id,)).fetchone()
+                if stored is None or stored["revision"] != revision:
+                    raise ApiError(409, "This home changed in another browser. Export your changes before reloading.")
+                previous = json.loads(stored["content"])
                 if "rooms" not in data:
                     # A tab opened before room plans existed must not erase them.
-                    stored = db.execute("SELECT content FROM homes WHERE id=?", (home_id,)).fetchone()
-                    previous = json.loads(stored["content"]) if stored else {}
                     clean["rooms"], clean["floors"] = previous.get("rooms", []), previous.get("floors", [])
-                result = db.execute("UPDATE homes SET name=?,content=?,revision=revision+1 WHERE id=? AND revision=?",
-                                    (clean["name"], json.dumps(clean, separators=(",", ":")), home_id, revision))
-                if result.rowcount != 1:
-                    raise ApiError(409, "This home changed in another browser. Export your changes before reloading.")
+                content = json.dumps(clean, separators=(",", ":"))
+                require_space(db, owner_of(db, home_id), content, home_id)
+                keep_history(db, home_id, previous, clean)
+                db.execute("UPDATE homes SET name=?,content=?,revision=revision+1 WHERE id=?", (clean["name"], content, home_id))
                 db.commit()
                 self.json_response({"revision": revision + 1})
                 return
@@ -1220,13 +1349,13 @@ class PanelbookHandler(BaseHTTPRequestHandler):
                 role = data.get("role")
                 if role not in ("editor", "viewer"):
                     raise ApiError(400, "Choose editor or viewer access.")
-                if not db.execute("SELECT 1 FROM users WHERE id=?", (member_id,)).fetchone():
-                    raise ApiError(404, "User not found.")
                 existing = db.execute("SELECT role FROM memberships WHERE home_id=? AND user_id=?", (home_id, member_id)).fetchone()
-                if existing is not None and existing["role"] == "owner":
+                if existing is None:
+                    # Adding someone takes their username, so numbers can't be tried to find out who has an account.
+                    raise ApiError(404, "User not found.")
+                if existing["role"] == "owner":
                     raise ApiError(400, "The owner cannot be changed.")
-                db.execute("""INSERT INTO memberships(home_id,user_id,role) VALUES(?,?,?)
-                              ON CONFLICT(home_id,user_id) DO UPDATE SET role=excluded.role""", (home_id, member_id, role))
+                db.execute("UPDATE memberships SET role=? WHERE home_id=? AND user_id=?", (role, home_id, member_id))
                 db.commit()
                 self.json_response({"ok": True})
                 return
@@ -1287,6 +1416,15 @@ class PanelbookHandler(BaseHTTPRequestHandler):
                 self.json_response({"ok": True})
                 return
         raise ApiError(404, "Not found.")
+
+    def count_signup(self):
+        """Slow down anyone who makes accounts in bulk on a server that is open to all."""
+        now, visitor = time.time(), self.visitor()
+        with self.server.login_lock:
+            self.server.signups = [(at, who) for at, who in self.server.signups if at > now - 3600]
+            if len(self.server.signups) >= SIGNUPS_PER_HOUR or sum(who == visitor for _, who in self.server.signups) >= SIGNUPS_PER_ADDRESS:
+                raise ApiError(429, "Too many new accounts right now. Try again in an hour.")
+            self.server.signups.append((now, visitor))
 
     def create_token(self, db, user, data):
         name, can, home_id, days = data.get("name"), data.get("can"), data.get("homeId"), data.get("days")
