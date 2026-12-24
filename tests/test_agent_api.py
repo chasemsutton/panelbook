@@ -445,6 +445,70 @@ class DocumentTests(unittest.TestCase):
         # Overwriting one that was recorded takes the change privilege.
         self.assertIn("already has windows", refusal(measured, {"rooms": [{"name": "Den", "windows": [{**room["windows"][0], "bottom": 30}]}]}, ADD_ONLY).problems[0]["message"])
 
+    def test_half_walls_end_below_the_ceiling(self):
+        den = {"name": "Den", "width": 120, "depth": 96, "extra_walls": [[60, 40, 60, 96]], "doors": [{"wall": "east", "at": 40}]}
+        home, _ = apply(empty_home(), {"rooms": [den]})
+        self.assertNotIn("half_walls", Book(home).describe()["rooms"][0])
+        half = {"rooms": [{"name": "Den", "half_walls": [{"wall": 5, "height": 42}, {"wall": "south", "height": "3'"}]}]}
+        low, result = apply(home, half, ADD_ONLY)
+        self.assertEqual([wall.get("top") for wall in low["rooms"][0]["walls"]], [None, None, 36, None, 42])
+        self.assertIn("half_walls", result["changes"][0])
+        view = Book(low).describe()["rooms"][0]
+        self.assertEqual((view["half_walls"], [wall.get("height") for wall in view["walls"]]), ([{"wall": "south", "height": 36}, {"wall": 5, "height": 42}], [None, None, 36, None, 42]))
+        self.assertEqual(apply(low, json.loads(json.dumps({"rooms": [view]})), ())[0], low)
+        # Another size and the same inside wall keep them. A list replaces the one before.
+        self.assertEqual([wall.get("top") for wall in apply(low, {"rooms": [{"name": "Den", "width": 140}]})[0]["rooms"][0]["walls"]], [None, None, 36, None, 42])
+        self.assertEqual(apply(low, {"rooms": [{"name": "Den", "extra_walls": [[60, 40, 60, 96]]}]})[0], low)
+        self.assertEqual(apply(low, {"rooms": [{"name": "Den", "half_walls": []}]})[0], home)
+        self.assertIn("already has half_walls", refusal(low, {"rooms": [{"name": "Den", "half_walls": []}]}, ADD_ONLY).problems[0]["message"])
+        self.assertIn("Send half_walls again", apply(low, {"rooms": [{"name": "Den", "outline": [[0, 0], [120, 0], [120, 50], [90, 50], [90, 96], [0, 96]]}]})[1]["warnings"][1]["message"])
+        for item, words in (({"wall": 5}, "Say how high"), ({"wall": 5, "height": 96}, "not below the ceiling"), ({"wall": 5, "height": 4}, "Expected 12 to 240 inches"), ({"wall": 9, "height": 42}, "no such wall"), ({"wall": 5, "height": 42, "top": 1}, "Unknown field")):
+            self.assertIn(words, refusal(home, {"rooms": [{"name": "Den", "half_walls": [item]}]}).problems[0]["message"])
+        self.assertIn("in the list twice", refusal(home, {"rooms": [{"name": "Den", "half_walls": [{"wall": 5, "height": 42}] * 2}]}).problems[0]["message"])
+        self.assertIn("above its half wall of 42", apply(home, {"rooms": [{"name": "Den", "half_walls": [{"wall": "east", "height": 42}]}]})[1]["warnings"][0]["message"])
+        # One side of a room in two parts, of which one is lower.
+        split, _ = apply(empty_home(), {"rooms": [{"name": "Hall", "outline": [[0, 0], [60, 0], [120, 0], [120, 96], [0, 96]], "half_walls": [{"wall": 2, "height": 42}]}]})
+        self.assertEqual([(wall["x1"], wall["x2"], wall.get("top")) for wall in split["rooms"][0]["walls"][:2]], [(0, 60, None), (60, 120, 42)])
+
+        def picture(home):
+            return agent_api.draw(Book(home), room=Book(home).rooms[0])
+        self.assertFalse(picture(low) == picture(home), "half walls look different")
+
+    def test_spares_and_blank_spaces_are_not_missing_anything(self):
+        def panel(*breakers):
+            return {"panels": [{"name": "Main panel", "breakers": list(breakers)}]}
+        home, _ = apply(empty_home(), panel({"position": "5a", "amps": 15, "circuit": "Hall"}, {"position": "5b", "amps": 15, "circuit": None}, {"position": "7", "amps": 20, "circuit": None}))
+        self.assertEqual(Book(home).review()["to_do"]["breakers_without_a_circuit"], ["breaker 5b", "breaker 7"])
+        marked, result = apply(home, panel({"position": "5b", "unused": "spare"}, {"position": "7", "unused": "spare"}, {"position": "9", "unused": "blank"}), ADD_ONLY)
+        self.assertEqual(marked["panels"][0]["unused"], {"5b": "spare", "7": "spare", "9": "blank"})
+        self.assertNotIn("breakers_without_a_circuit", Book(marked).review()["to_do"])
+        view = Book(marked).describe()["panels"][0]
+        self.assertEqual([(b["position"], b.get("unused"), b["amps"]) for b in view["breakers"]], [("5a", None, 15), ("5b", "spare", 15), ("7", "spare", 20), ("9", "blank", None)])
+        self.assertEqual(apply(marked, json.loads(json.dumps({"panels": [view]})), ())[0], marked)
+        # A circuit or null takes the mark away, and a blank space has no breaker.
+        self.assertEqual(apply(marked, panel({"position": "5b", "circuit": "Attic"}, {"position": "9", "unused": None}))[0]["panels"][0]["unused"], {"7": "spare"})
+        blank = apply(marked, panel({"position": "7", "unused": "blank"}))[0]["panels"][0]
+        self.assertEqual((blank["unused"]["7"], "7" in blank["ratings"]), ("blank", False))
+        self.assertEqual(apply(blank and {**marked, "panels": [blank]}, panel({"position": "7", "amps": 20}))[0]["panels"][0]["unused"], {"5b": "spare", "9": "blank"})
+        for item, words in (({"position": "5a", "unused": "spare"}, "has a circuit"), ({"position": "5b", "unused": "blank"}, "single space"), ({"position": "9", "unused": "blank", "amps": 20}, "no amps"), ({"position": "9", "unused": "empty"}, "Expected spare")):
+            self.assertIn(words, refusal(marked, panel(item)).problems[0]["message"])
+
+    def test_circuits_can_have_an_icon_and_a_color(self):
+        def panel(*breakers):
+            return {"panels": [{"name": "Main panel", "breakers": list(breakers)}]}
+        home = apply(empty_home(), panel({"position": "1", "circuit": "Kiln", "amps": 20}, {"position": "3", "circuit": "Range", "amps": 20}))[0]
+        self.assertNotIn("icon", home["panels"][0]["circuits"][0])
+        dressed, _ = apply(home, {"auto_colors": True, **panel({"position": "1", "icon": "furnace", "color": "red"}, {"position": "3", "color": "none"})})
+        view = json.loads(json.dumps(Book(dressed).describe()))
+        self.assertEqual((view["auto_colors"], [(b.get("icon"), b.get("color")) for b in view["panels"][0]["breakers"]]), (True, [("furnace", "red"), (None, "none")]))
+        # What was read can be sent back, and nothing changes. Null goes by the name again.
+        self.assertEqual(apply(dressed, {"auto_colors": view["auto_colors"], "panels": view["panels"]}, ())[0], dressed)
+        plain = apply(dressed, {"auto_colors": False, **panel({"position": "1", "icon": None, "color": None})})[0]
+        self.assertEqual(([key for key in ("icon", "color") if key in plain["panels"][0]["circuits"][0]], "autoColors" in plain), ([], False))
+        for item, words in (({"position": "1", "icon": "rocket"}, "Expected one of"), ({"position": "1", "color": "#ff0000"}, "Expected one of"), ({"position": "5", "color": "red"}, "belong to a circuit")):
+            self.assertIn(words, refusal(home, panel(item)).problems[0]["message"])
+        self.assertIn("true or false", refusal(home, {"auto_colors": "yes"}).problems[0]["message"])
+
     def test_a_shed_keeps_its_distance_from_the_house(self):
         house = {"name": "Kitchen", "floor": "1", "x": 0, "y": 0, "width": 200, "depth": 120}
         home, result = apply(empty_home(), {"rooms": [house, {"name": "Shed", "floor": "1", "x": 900, "y": 300, "width": 120, "depth": 96}]})

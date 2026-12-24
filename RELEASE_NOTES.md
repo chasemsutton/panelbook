@@ -1,3 +1,60 @@
+# Panelbook 0.6.0-beta.15
+
+**A new look**
+
+- The breaker panel, tables, menus and dialogs have a new design. The panel itself looks the
+  same, with a tile for each circuit beside its breaker.
+- Every circuit gets an icon from its name. Circuits have no color until you pick one under
+  **More**, where you can also choose another icon.
+- To color them all, turn on **Color circuits automatically** in **Panel settings**. Colors you
+  picked yourself stay.
+- Tap a breaker to see its card with what you can do: its outlets, **Confirm**, **Move** and
+  **More**. The second tap still edits its name or amps.
+- **More** has everything about a breaker and its circuit in one place, and saves by itself.
+- **Panel** and **Table** at the top switch between the panel and the table of circuits. On a
+  phone, tables now show one line for each circuit or outlet, with the same search, filters
+  and sorting. Tap a line to change it.
+- On a phone, search, printing, **Full panel** and the settings are in the **⋯** menu.
+
+**Confirming**
+
+- **Confirm** tells you what to do: turn the breaker off, then tap everything that lost power.
+  Nothing counts until you press the button. What moved since then says **Confirm again**.
+- "Unverified" and "Needs rechecking" are now **Not confirmed** and **Confirm again**. What
+  you recorded before is kept.
+- Where to press reset on a GFCI or AFCI is one line that you can open.
+
+**Moving**
+
+- Hold a circuit's name to move the circuit, or hold the breaker to move the whole breaker. The
+  **Drag** setting is gone. On a computer, the three lines still drag without waiting.
+
+**Outlets**
+
+- The **Rooms** tab is called **Outlets** again. Drawing rooms is optional: until you have
+  drawn one, it opens on the table.
+
+**Half walls and banisters**
+
+- A wall can be lower than the ceiling. Under **See this wall** and **Room**, drag its top
+  down, enter a height, or choose **Banister** or **Half wall**.
+- Walls drawn in a straight line now show as one wall. Tap a part to change only that part.
+- **Split wall** cuts a wall in two where the height changes. Drag the line to the right place.
+  Doors, windows and outlets stay where they are, and the parts can be joined again.
+- A wall that two rooms share has one height. Half walls are hollow on the maps.
+- AI agents can read and set half walls too.
+
+**Spares and blanks**
+
+- Mark a breaker with nothing connected as a **Spare**, or a space without a breaker as
+  **Blank**. They no longer count as empty, and the printed directory says so too.
+- The **Next open** button is gone.
+- AI agents can read and set colors, icons, spares and blanks too.
+
+Hosted beta image: `ghcr.io/chasemsutton/panelbook:beta`. Redeploy to update.
+
+---
+
 # Panelbook 0.6.0-beta.14
 
 **One breaker at a time**

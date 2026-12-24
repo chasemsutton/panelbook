@@ -18,8 +18,8 @@
         <button class="crumb" data-dialog="panelsDialog"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 10 12 3l9 7v10H3zM9 20v-7h6v7"/></svg><span id="mobileContextHome">Home</span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button>
     <div class="nav-caption">Workspace</div>
     <nav id="mobileTabs" class="mobile-tabs" aria-label="Sections">
-        <button type="button" data-mobile-tab="layout"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3h14v18H5zM12 3v18M5 8h14M5 13h14M5 18h14"/></svg>Breaker map</button>
-    <button type="button" data-mobile-tab="points"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3h18v18h-7M10 21H3V3M3 12h7M14 12h7M14 21a7 7 0 0 0-4-6"/></svg>Rooms <span id="tabPointCount"></span></button>
+        <button type="button" data-mobile-tab="layout"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3h14v18H5zM12 3v18M5 8h14M5 13h14M5 18h14"/></svg>Breakers</button>
+    <button type="button" data-mobile-tab="points"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7.5 3.5h9a10 10 0 0 1 0 17h-9a10 10 0 0 1 0-17zM8.7 8v4M15.3 8v4M10.4 17v-.6a1.6 1.6 0 0 1 3.2 0v.6z"/></svg>Outlets <span id="tabPointCount"></span></button>
   </nav>
 
     <div class="nav-caption panels-caption">Panels<button data-dialog="panelsDialog" aria-label="Manage homes and panels">+</button></div>
@@ -27,13 +27,22 @@
     <div class="save-state"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 18a5 5 0 0 1-1-9.9A7 7 0 0 1 18.5 9a4.6 4.6 0 0 1 .5 9M8 16l3 3 5-6"/></svg><span id="saveStatus">Saved</span></div>
     <button id="mobileMenuBtn" class="icon-btn" type="button" aria-label="Files &amp; account" aria-expanded="false" aria-controls="documentActions"><span>Files &amp; account</span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h.1M12 12h.1M19 12h.1"/></svg></button>
     <div id="mobileBackdrop" class="mobile-backdrop" hidden></div>
-    <nav id="documentActions" class="actions" aria-label="Document actions">
-      <div id="updateActions" class="update-actions" hidden><button id="checkUpdatesBtn" class="button subtle" type="button">Check for updates</button></div>
-      <button id="exportBtn" class="button subtle" type="button">Export JSON</button>
-      <button id="importBtn" class="button" type="button">Import JSON</button>
-      <span id="signedInAs" class="signed-in-as"></span><label id="autoCloseControl" class="auto-close-control" hidden><input id="autoCloseCheckbox" type="checkbox"> Close server when all tabs close</label><button id="historyBtn" class="button subtle" type="button">Earlier versions</button><button id="apiAccessBtn" class="button subtle" type="button">AI access</button><button id="convertLoginBtn" class="button subtle" type="button" hidden>Create login</button><button id="manageUsersBtn" class="button subtle" type="button" hidden>Admin settings<span id="updateTag" class="tag" hidden>Update</span></button><button id="changePasswordBtn" class="button subtle" type="button">Password</button><button id="logoutBtn" class="button subtle" type="button">Sign out</button>
+    <nav id="documentActions" class="actions" aria-label="Menu">
+      <div class="menu-tiles"><button type="button" data-press="findBtn"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0zM15.2 15.2 21 21"/></svg>Find anything</button><button type="button" data-press="compareBtn"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 9V3h6m6 0h6v6m0 6v6h-6m-6 0H3v-6"/></svg>Full panel view</button><button type="button" data-press="printDirectoryBtn"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 8V3h12v5M6 17H3V9h18v8h-3M6 14h12v7H6z"/></svg>Print the directory</button><button type="button" data-press="settingsBtn"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h9M17 7h3M4 17h3M11 17h9M15 4.5v5M9 14.5v5"/></svg>Panel settings</button><button type="button" data-press="homeLabel"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 11 12 3l9 8M5 10v11h14V10M10 21v-6h4v6"/></svg>Homes and panels</button><button type="button" data-press="reviewStat"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12l5 5L20 6"/></svg>Things to review</button></div>
+      <div class="menu-list">
+        <button id="manageUsersBtn" class="button" type="button" hidden>Admin settings<span id="updateTag" class="tag" hidden>Update</span></button>
+        <button id="apiAccessBtn" class="button" type="button">AI access</button>
+        <button id="historyBtn" class="button" type="button">Earlier versions</button>
+        <button id="exportBtn" class="button" type="button">Export JSON</button>
+        <button id="importBtn" class="button" type="button">Import JSON</button>
+        <button id="checkUpdatesBtn" class="button" type="button" hidden>Check for updates</button>
+        <button id="convertLoginBtn" class="button" type="button" hidden>Create login</button>
+        <button id="changePasswordBtn" class="button" type="button">Password</button>
+        <button id="logoutBtn" class="button" type="button">Sign out</button>
+      </div>
+      <label id="autoCloseControl" class="auto-close-control" hidden><input id="autoCloseCheckbox" type="checkbox"> Close server when all tabs close</label>
       <input id="importFile" type="file" accept="application/json,.json" hidden>
-<span id="brandSubtitle"></span>
+      <p class="menu-note"><span id="signedInAs" class="signed-in-as"></span><span id="brandSubtitle"></span></p>
     </nav>
   </header>
   <main class="page">
@@ -41,38 +50,22 @@
     <p id="viewOnly" class="view-only" hidden></p>
     <section class="page-heading">
       <div class="context">
-        <button id="homeLabel" data-dialog="panelsDialog" class="eyebrow"></button>
-        <h1><button data-dialog="panelsDialog" title="Switch panel"><span id="panelCaption">Main panel</span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button></h1>
+        <p class="where"><button id="homeLabel" data-dialog="panelsDialog"></button><span id="whereNote"></span></p>
+        <h1><button data-dialog="panelsDialog" title="Switch panel"><span id="panelCaption">Main panel</span><span id="outletsCaption">Outlets</span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button></h1>
       </div>
       <button class="button" id="findBtn" aria-label="Find in home" aria-keyshortcuts="Control+K"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="m16 16 5 5"/></svg><span>Find in home</span><kbd aria-hidden="true">Ctrl K</kbd></button>
-      <button class="button" data-dialog="settingsDialog" aria-label="Panel settings"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h4m4 0h10M3 18h10m4 0h4M3 12h11m4 0h3M7 4v4h4V4zM14 10v4h4v-4zM13 16v4h4v-4z"/></svg></button>
+      <button class="button" id="settingsBtn" data-dialog="settingsDialog" aria-label="Panel settings" title="Panel settings"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h9M17 7h3M4 17h3M11 17h9M15 4.5v5M9 14.5v5"/></svg></button>
       <button id="printDirectoryBtn" class="button" type="button" aria-label="Print directory"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 8V3h12v5M6 17H3V9h18v8h-3M6 14h12v7H6zM17 11h1"/></svg><span>Print directory</span></button>
     </section>
-    <section class="overview card" data-mobile="layout">
-          <div class="stat"><div class="mapping"><strong id="mappedCount"></strong><span id="openCount"></span></div>
-          <div id="mappingBar" aria-hidden="true"></div>
-
-          </div>
-          <button class="stat" id="outletStat"><span class="stat-icon" data-icon="outlet"></span><span><strong id="outletTotal"></strong><small id="roomTotal"></small></span></button>
-          <button class="stat" id="reviewStat"><span class="stat-icon" data-icon="check"></span><span><strong id="reviewCount"></strong><small>Review mappings →</small></span></button>
-          <div class="balance-card" aria-label="Nominal phase balance">
-            <div class="balance-heading">Leg balance <b id="balanceBadge" class="badge"></b></div>
-            <div class="leg-line">Leg A<meter id="legA" min="0" max="1" value="0"></meter><strong id="phaseA"></strong></div>
-            <div class="leg-line">Leg B<meter id="legB" min="0" max="1" value="0"></meter><strong id="phaseB"></strong></div>
-            <p><span id="phaseDifference"></span> difference · Breaker ratings only</p>
-          </div>
-        </section>
+    <div class="view-bar" data-mobile="layout circuits">
+      <div class="segments" role="group" aria-label="Show the breakers as"><button id="closeCircuitTable" type="button" aria-pressed="true">Panel</button><button id="openCircuitTable" type="button" aria-pressed="false">Table</button></div>
+      <button id="undoMove" class="button" type="button" title="Undo the last change" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5 3 11l6 6M3 11h11q7 0 7 8"/></svg>Undo</button>
+      <button id="reviewStat" class="chip" type="button"></button>
+      <button id="compareBtn" class="button" type="button" title="Compare with your panel"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 9V3h6m6 0h6v6m0 6v6h-6m-6 0H3v-6"/></svg><span>Full panel</span></button>
+    </div>
     <div id="wireAlerts" data-mobile="layout"></div>
     <section class="workspace" data-mobile="layout">
-      <div class="panel-area card">
-        <div class="map-heading">
-          <h2>Breaker map <span id="panelCapacity" class="count"></span></h2>
-          <button id="compareBtn" class="button" title="Compare with your panel" aria-label="Full panel view"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 9V3h6m6 0h6v6m0 6v6h-6m-6 0H3v-6"/></svg><span>Full panel</span></button>
-          <button class="button" id="nextOpen">Next open <span>↗</span></button>
-          <button id="undoMove" class="icon-btn" title="Undo last move or batch edit" aria-label="Undo last move or batch edit" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5 3 11l6 6M3 11h11q7 0 7 8"/></svg></button>
-          <label class="drag-mode">Drag<select id="dragMode" aria-label="Drag mode"><option value="circuit">Circuits</option><option value="breaker">Breakers</option></select></label>
-        </div>
-
+      <div class="panel-area">
         <svg class="breaker-art" aria-hidden="true" focusable="false">
           <defs>
             <linearGradient id="well" x2="0" y2="1">
@@ -104,26 +97,24 @@
         <div id="looseCircuits"></div>
         <div class="panel-stack"><div id="panelGrid" class="panel-grid" aria-label="Breaker positions"></div><div id="movePreview" class="panel-grid" aria-hidden="true" inert hidden></div></div>
         <p id="dragHint" class="hint"></p>
-        <p class="hint table-link"><button id="openCircuitTable" class="detail-link" type="button">Edit circuits as a table</button></p>
-      </div>
+        </div>
       <aside class="side-area">
-        <section class="card inspector" aria-label="Selected breaker">
-          <header><h2 id="selectionTitle" class="breaker-tag"></h2><div id="selectionInfo"></div>
-          <button class="icon-btn" id="previousSlot" aria-label="Previous breaker"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 15 6-6 6 6"/></svg></button>
-          <button class="icon-btn" id="nextSlot" aria-label="Next breaker"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button></header>
-          <div class="inspector-actions">
-            <button class="button primary" id="assignOutlets"><span data-icon="outlet"></span>Assign outlets</button>
-            <button class="button" id="seeOutlets">See outlets</button>
-            <button class="button" id="toggleEditor" aria-expanded="false">Settings<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 15 6-6 6 6"/></svg></button>
-          </div>
-          <div class="editor">
-            <label>Breaker type<select id="breakerType"><option value="single">Single pole · 1 space</option><option value="double">Double pole · 2 spaces</option><option value="tandem">Tandem · ½ + ½ space</option><option value="quad">Quad tandem · 2 spaces</option></select></label>
-            <label>Breaker amps<div class="amp-entry"><input id="selectedAmps" aria-label="Selected breaker amperage" inputmode="numeric" placeholder="—" autocomplete="off">A</div></label>
-            <div id="gaugeRow" class="editor-row"><label for="selectedGauge">Circuit wire</label><div class="wire-pair"><select id="selectedGauge"></select><select id="selectedMetal" aria-label="Wire metal"></select></div></div>
-            <div id="linkedPanels" class="linked-panels"></div>
-            <div class="pair" id="moveControls"><button class="button" id="moveBtn"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h17l-4-4M21 17H4l4 4"/></svg><span id="moveLabel"></span></button><button id="unassignBtn" class="button">Unassign</button></div>
-          </div>
+        <section id="breakerCard" class="card inspector" aria-label="Selected breaker" data-color="" hidden>
+          <header><button id="selectionInfo" type="button" data-do="moreBtn"></button><button id="closeCard" class="round" type="button" aria-label="Close"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button></header>
+          <div id="cardActions" class="breaker-actions"></div>
+          <div id="linkedPanels" class="linked-panels"></div>
           <div id="connected"></div>
+        </section>
+        <section class="card overview" aria-label="This panel">
+          <div class="mapping"><strong id="mappedCount"></strong><span id="spareCount"></span></div>
+          <div id="mappingBar" aria-hidden="true"></div>
+          <button class="stat" id="outletStat" type="button"><span class="stat-icon" data-icon="outlet"></span><span><strong id="outletTotal"></strong><small id="roomTotal"></small></span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 5 7 7-7 7"/></svg></button>
+          <div class="balance-card" role="group" aria-label="Leg balance">
+            <div class="balance-heading">Leg balance <b id="balanceBadge" class="badge"></b></div>
+            <div class="leg-line">Leg A<meter id="legA" min="0" max="1" value="0"></meter><strong id="phaseA"></strong></div>
+            <div class="leg-line">Leg B<meter id="legB" min="0" max="1" value="0"></meter><strong id="phaseB"></strong></div>
+            <p><span id="phaseDifference"></span> apart, going by the breaker ratings</p>
+          </div>
         </section>
       </aside>
     </section>
@@ -138,33 +129,37 @@
     <dialog id="panelsDialog" class="app-dialog" aria-label="Homes and panels">
       <div class="modal-heading"><h2>Homes &amp; panels</h2><button class="button" data-close>Done</button></div>
       <p class="dialog-warning" role="status"></p>
-      <div class="location-controls">
-        <label class="settings-field home-field">Home <select id="homeSelect"></select></label>
-        <button id="renameHomeBtn" class="button" type="button">Rename home</button>
-        <button id="shareHomeBtn" class="button" type="button">Share home</button>
-        <button id="removeHomeBtn" class="button danger-button" type="button">Delete home</button>
-        <button id="addHomeBtn" class="button" type="button">+ Home</button>
-        <button id="addMainBtn" class="button" type="button">+ Main panel</button>
-        <button id="addSubBtn" class="button" type="button">+ Subpanel from here</button>
+      <h3 class="list-title">Panels</h3>
+      <div class="sheet-list">
+        <div id="panelNav" aria-label="Panels in this home"></div>
+        <button id="addMainBtn" class="sheet-row act" type="button">Add a main panel</button>
+        <button id="addSubBtn" class="sheet-row act" type="button">Add a subpanel to this panel</button>
       </div>
-      <div id="panelNav" class="panel-nav" aria-label="Panels in this home"></div>
       <div id="feedRow" class="feed-row" hidden>
         <label>Fed from panel <select id="parentPanelSelect"></select></label>
         <label>Through circuit breaker <select id="feederCircuitSelect"></select></label>
         <button id="goParentBtn" class="button" type="button">← Open source panel</button>
         <p id="feederStatus" class="feeder-status" role="status"></p>
       </div>
-
+      <h3 class="list-title">Home</h3>
+      <div class="sheet-list">
+        <label class="sheet-row field"><span>Open</span><select id="homeSelect" aria-label="Home"></select></label>
+        <button id="renameHomeBtn" class="sheet-row act" type="button">Rename home</button>
+        <button id="shareHomeBtn" class="sheet-row act" type="button">Share home</button>
+        <button id="addHomeBtn" class="sheet-row act" type="button">Add another home</button>
+        <button id="removeHomeBtn" class="sheet-row danger" type="button">Delete home</button>
+      </div>
     </dialog>
     <dialog id="settingsDialog" class="app-dialog" aria-label="Panel settings">
       <div class="modal-heading"><h2>Panel settings</h2><button class="button" data-close>Done</button></div>
       <p class="dialog-warning" role="status"></p>
-      <div class="toolbar card" aria-label="Panel settings">
-          <label class="settings-field">Panel name <input id="panelName" type="text" maxlength="80" placeholder="e.g. Main panel" autocomplete="off"></label>
-          <label class="settings-field narrow">Spaces <select id="spaceCount"></select></label>
-          <div class="panel-management"><button id="convertPanelBtn" class="button" type="button">Make subpanel</button><button id="deletePanelBtn" class="button danger-button" type="button">Delete panel</button></div>
-        </div>
-
+      <div class="sheet-list">
+        <label class="sheet-row field"><span>Name</span><input id="panelName" type="text" maxlength="80" placeholder="e.g. Main panel" autocomplete="off" aria-label="Panel name"></label>
+        <label class="sheet-row field"><span>Spaces</span><select id="spaceCount"></select></label>
+        <button id="convertPanelBtn" class="sheet-row act" type="button">Make subpanel</button>
+        <button id="deletePanelBtn" class="sheet-row danger" type="button">Delete panel</button>
+      </div>
+      <div class="sheet-list"><label class="switch-row"><span><strong>Color circuits automatically</strong><small>In every panel of this home. Colors follow the name, like blue for water and red for heat. A color you pick yourself stays.</small></span><input id="autoColors" type="checkbox"></label></div>
     </dialog>
     <dialog id="reviewDialog" class="app-dialog" aria-labelledby="reviewTitle" aria-describedby="reviewWarnings">
       <form method="dialog">
@@ -182,28 +177,41 @@
         <div class="dialog-actions"><button class="button" value="cancel">Cancel</button><button class="button primary" value="move">Move / swap</button></div>
       </form>
     </dialog>
-    <section class="directory card" id="circuitDirectory" data-mobile="circuits">
-      <div class="directory-heading"><div><h2>Circuit table <span id="circuitCount" class="count">0</span></h2><p>Edit many circuits at once, or search across panels.</p></div><button id="closeCircuitTable" class="button" type="button">← Breaker map</button><button id="addCircuitBtn" class="button primary" type="button">+ Add circuit</button></div>
-      <div class="directory-search"><label>Search circuits<input id="circuitSearch" type="search" placeholder="Search circuits" autocomplete="off"></label><label>Search in<select id="circuitSearchColumn"><option value="all">All fields</option><option value="assignment">Breaker</option><option value="name">Circuit name</option><option value="voltage">Voltage</option><option value="amps">Amps</option><option value="gauge">Wire</option><option value="labelMode">Directory shows</option><option value="verification">Verification</option><option value="protection">Protection / reset location</option></select></label><label>Panels<select id="circuitSearchScope"><option value="panel">This panel</option><option value="tree">Connected panels</option><option value="home">All panels in this home</option></select></label><p id="circuitSearchStatus" class="search-status" role="status" aria-live="polite" hidden></p></div>
-      <div id="circuitTableScroll" class="table-scroll"><table id="circuitTable" class="circuits-table"><thead><tr><th><button type="button" data-sort-table="circuits" data-sort-key="assignment">Breaker</button></th><th><button type="button" data-sort-table="circuits" data-sort-key="name">Circuit</button></th><th><button type="button" data-sort-table="circuits" data-sort-key="voltage">Voltage</button></th><th><button type="button" data-sort-table="circuits" data-sort-key="amps">Amps</button></th><th><button type="button" data-sort-table="circuits" data-sort-key="gauge">Wire</button></th><th><button type="button" data-sort-table="circuits" data-sort-key="labelMode">Directory shows</button></th><th><span class="sr-only">Delete</span></th></tr></thead><tbody id="circuitRows"></tbody></table></div>
-      <div id="circuitSearchResults" class="table-scroll search-results" hidden><table><thead><tr><th>Panel</th><th>Breaker</th><th>Circuit</th><th>Voltage</th><th>Amps</th><th>Wire</th><th>Directory shows</th><th>Open</th></tr></thead><tbody id="circuitSearchRows"></tbody></table></div>
-      <div id="emptyCircuits" class="empty">No circuits yet. Add one here, or type its name on the breaker map.</div>
-    </section>
-    <section class="directory card points-section rooms-view" data-mobile="points">
-      <div class="directory-heading"><div><h2>Rooms</h2><p>Draw each room and place its outlets, switches and lights. <span id="pointCount">0</span> recorded in this panel.</p></div><button id="addRoomBtn" class="button primary" type="button">+ Add room</button></div>
-      <div class="room-tools">
-        <div class="segments"><button id="roomView" aria-pressed="true">Rooms</button><button id="listView" aria-pressed="false">Table</button></div>
-        <input type="search" id="roomSearch" placeholder="Find a room or outlet" aria-label="Search rooms and outlets">
-        <button class="button undo-batch" hidden>↶ Undo</button>
-        <button id="addPointBtn" class="button" type="button">+ Add outlets</button><button class="button" id="organizeBtn">Set rooms</button>
+    <section class="directory" id="circuitDirectory" data-mobile="circuits">
+      <div class="directory-search">
+        <label class="search-field"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="m16 16 5 5"/></svg><input id="circuitSearch" type="search" placeholder="Search circuits" aria-label="Search circuits" autocomplete="off"></label>
+        <button id="circuitFilter" class="icon-btn" type="button" aria-expanded="false" aria-controls="circuitOptions" aria-label="Search and sort options"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h9M17 7h3M4 17h3M11 17h9M15 4.5v5M9 14.5v5"/></svg></button>
+        <button id="addCircuitBtn" class="button primary" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M12 5v14"/></svg><span>Add circuit</span></button>
+        <div id="circuitOptions" class="table-options"><label>Search in<select id="circuitSearchColumn"><option value="all">All fields</option><option value="assignment">Breaker</option><option value="name">Circuit name</option><option value="voltage">Voltage</option><option value="amps">Amps</option><option value="gauge">Wire</option><option value="labelMode">Directory shows</option><option value="verification">Verification</option><option value="protection">Protection / reset location</option></select></label><label>Panels<select id="circuitSearchScope"><option value="panel">This panel</option><option value="tree">Connected panels</option><option value="home">All panels in this home</option></select></label>
+          <div class="sort-by"><label>Sort by<select id="circuitSort" data-sort-by="circuits"></select></label><button class="button" type="button" data-sort-turn="circuits"></button></div></div>
+        <p id="circuitSearchStatus" class="search-status" role="status" aria-live="polite" hidden></p>
       </div>
+      <div id="circuitTableScroll" class="card table-scroll"><table id="circuitTable" class="circuits-table"><thead><tr><th><button type="button" data-sort-table="circuits" data-sort-key="assignment">Breaker</button></th><th><button type="button" data-sort-table="circuits" data-sort-key="name">Circuit</button></th><th><button type="button" data-sort-table="circuits" data-sort-key="voltage">Voltage</button></th><th><button type="button" data-sort-table="circuits" data-sort-key="amps">Amps</button></th><th><button type="button" data-sort-table="circuits" data-sort-key="gauge">Wire</button></th><th><button type="button" data-sort-table="circuits" data-sort-key="labelMode">Directory shows</button></th><th><span class="sr-only">Delete</span></th></tr></thead><tbody id="circuitRows"></tbody></table></div>
+      <div id="circuitSearchResults" class="card table-scroll search-results" hidden><table><thead><tr><th>Panel</th><th>Breaker</th><th>Circuit</th><th>Voltage</th><th>Amps</th><th>Wire</th><th>Directory shows</th><th>Open</th></tr></thead><tbody id="circuitSearchRows"></tbody></table></div>
+      <div id="emptyCircuits" class="empty">No circuits yet. Add one here, or type its name next to a breaker.</div>
+    </section>
+    <section class="directory points-section rooms-view" data-mobile="points">
+      <div class="view-bar room-tools">
+        <div class="segments" role="group" aria-label="Show the outlets as"><button id="roomView" type="button" aria-pressed="true">Rooms</button><button id="listView" type="button" aria-pressed="false">Table</button></div>
+        <button class="button undo-batch" type="button" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5 3 11l6 6M3 11h11q7 0 7 8"/></svg>Undo</button>
+        <button class="button" id="organizeBtn" type="button">Set rooms</button>
+        <button id="addPointBtn" class="button primary" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M12 5v14"/></svg>Add outlets</button>
+        <button id="addRoomBtn" class="button primary" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M12 5v14"/></svg>Add room</button>
+      </div>
+      <label class="search-field" id="roomFind"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="m16 16 5 5"/></svg><input type="search" id="roomSearch" placeholder="Find a room or outlet" aria-label="Search rooms and outlets"></label>
       <div id="tableOnly" class="house-breaker" hidden></div>
       <div id="roomBoard">
         <div id="roomGroups"></div>
       </div>
-      <div class="directory-search"><label>Search outlets<input id="pointSearch" type="search" placeholder="Search outlets" autocomplete="off"></label><label>Search in<select id="pointSearchColumn"><option value="all">All fields</option><option value="circuitId">Circuit</option><option value="name">Name</option><option value="room">Room</option><option value="location">Location notes</option><option value="id">No.</option><option value="verification">Verification</option><option value="protection">Protection / reset location</option></select></label><label>Panels<select id="pointSearchScope"><option value="panel">This panel</option><option value="tree">Connected panels</option><option value="home">All panels in this home</option></select></label><p id="pointSearchStatus" class="search-status" role="status" aria-live="polite" hidden></p></div>
-      <div id="pointTableScroll" class="table-scroll"><table id="pointTable" class="points-table"><thead><tr><th><button type="button" data-sort-table="points" data-sort-key="circuitId">Circuit</button></th><th><button type="button" data-sort-table="points" data-sort-key="name">Name</button></th><th><button type="button" data-sort-table="points" data-sort-key="location">Room &amp; location</button></th><th><button type="button" data-sort-table="points" data-sort-key="id">No.</button></th><th><span class="sr-only">Delete</span></th></tr></thead><tbody id="pointRows"></tbody></table></div>
-      <div id="pointSearchResults" class="table-scroll search-results" hidden><table><thead><tr><th>Panel</th><th>Circuit</th><th>Name</th><th>Room and location</th><th>No.</th><th>Open</th></tr></thead><tbody id="pointSearchRows"></tbody></table></div>
+      <div class="directory-search">
+        <label class="search-field"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="m16 16 5 5"/></svg><input id="pointSearch" type="search" placeholder="Search outlets" aria-label="Search outlets" autocomplete="off"></label>
+        <button id="pointFilter" class="icon-btn" type="button" aria-expanded="false" aria-controls="pointOptions" aria-label="Search and sort options"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h9M17 7h3M4 17h3M11 17h9M15 4.5v5M9 14.5v5"/></svg></button>
+        <div id="pointOptions" class="table-options"><label>Search in<select id="pointSearchColumn"><option value="all">All fields</option><option value="circuitId">Circuit</option><option value="name">Name</option><option value="room">Room</option><option value="location">Location notes</option><option value="id">No.</option><option value="verification">Verification</option><option value="protection">Protection / reset location</option></select></label><label>Panels<select id="pointSearchScope"><option value="panel">This panel</option><option value="tree">Connected panels</option><option value="home">All panels in this home</option></select></label>
+          <div class="sort-by"><label>Sort by<select id="pointSort" data-sort-by="points"></select></label><button class="button" type="button" data-sort-turn="points"></button></div></div>
+        <p id="pointSearchStatus" class="search-status" role="status" aria-live="polite" hidden></p>
+      </div>
+      <div id="pointTableScroll" class="card table-scroll"><table id="pointTable" class="points-table"><thead><tr><th><button type="button" data-sort-table="points" data-sort-key="circuitId">Breaker</button></th><th><button type="button" data-sort-table="points" data-sort-key="name">Name</button></th><th><button type="button" data-sort-table="points" data-sort-key="room">Room &amp; location</button></th><th><button type="button" data-sort-table="points" data-sort-key="id">No.</button></th><th><span class="sr-only">Delete</span></th></tr></thead><tbody id="pointRows"></tbody></table></div>
+      <div id="pointSearchResults" class="card table-scroll search-results" hidden><table><thead><tr><th>Panel</th><th>Circuit</th><th>Name</th><th>Room and location</th><th>No.</th><th>Open</th></tr></thead><tbody id="pointSearchRows"></tbody></table></div>
       <div id="emptyPoints" class="empty">No outlets yet. Add one and link it to its circuit.</div>
     </section>
     <datalist id="roomNames"></datalist>
@@ -332,11 +340,19 @@
     </dialog>
     <footer class="footer">Wire warnings use cautious 60 °C reference values for copper and aluminum. Check the wire, how it is installed, local rules and your panel’s own labels with a qualified electrician.</footer>
   </main>
-    <dialog id="circuitDetailDialog" class="app-dialog circuit-detail-dialog" aria-labelledby="circuitDetailTitle" aria-describedby="circuitDetailContext">
-    <div class="circuit-detail-header"><div><div class="eyebrow">CIRCUIT DETAILS</div><h2 id="circuitDetailTitle"></h2><p id="circuitDetailContext"></p></div><button id="circuitDetailCloseBtn" class="button" type="button" autofocus>Done</button></div>
+  <dialog id="circuitDetailDialog" class="app-dialog breaker-sheet" tabindex="-1" autofocus aria-labelledby="circuitDetailTitle" aria-describedby="circuitDetailContext">
+    <header><span id="circuitDetailIcon" class="look-icon"></span><div><p id="circuitDetailWhere"></p><h2 id="circuitDetailTitle"></h2><p id="circuitDetailContext"></p></div><button id="circuitDetailCloseBtn" class="round" type="button" aria-label="Done"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button></header>
     <div id="circuitDetailBody"></div>
     <p id="detailSaveStatus" class="detail-save-note" role="status" aria-live="polite"></p>
     <p id="detailMessage" class="dialog-warning" role="status" aria-live="polite"></p>
+  </dialog>
+  <dialog id="confirmDialog" class="app-dialog breaker-sheet" tabindex="-1" autofocus aria-labelledby="confirmTitle">
+    <header><span id="confirmIcon" class="look-icon"></span><div><p id="confirmWhere"></p><h2 id="confirmName"></h2></div><button class="round" type="button" data-close aria-label="Cancel"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button></header>
+    <h3 id="confirmTitle">Confirm this list is right</h3>
+    <ol class="steps"><li id="confirmOff"></li><li id="confirmTap"></li></ol>
+    <div id="confirmList" class="sheet-list"></div>
+    <p id="confirmHint" class="detail-hint">Anything that still has power is on another breaker, so leave it out.</p>
+    <button id="confirmSave" class="button primary" type="button"></button>
   </dialog>
   <dialog id="scopeDialog" class="app-dialog" aria-labelledby="scopeTitle"><form method="dialog"><h2 id="scopeTitle">Choose panels</h2><p id="scopeDescription"></p><fieldset id="scopeChoices" class="dialog-choices"></fieldset><div class="dialog-actions"><button class="button" type="submit" value="cancel">Cancel</button><button id="scopeConfirmBtn" class="button primary" type="submit" value="confirm">Continue</button></div></form></dialog>
   <dialog id="addSubDialog" class="app-dialog" aria-labelledby="addSubTitle"><form method="dialog"><h2 id="addSubTitle">Add subpanel</h2><p>Choose its feeder yourself. It must be an unused, assigned 240 V circuit with an amp rating in this panel.</p><label class="dialog-field">Subpanel name<input id="newSubName" type="text" maxlength="80" required placeholder="e.g. Garage panel"></label><label class="dialog-field">Feeder circuit<select id="newSubFeeder" required></select></label><div class="dialog-actions"><button class="button" type="submit" value="cancel" formnovalidate>Cancel</button><button class="button primary" type="submit" value="confirm">Add subpanel</button></div></form></dialog>

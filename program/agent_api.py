@@ -24,6 +24,12 @@ ICONS = {
     "oven": "Oven", "range-hood": "Range hood", "microwave": "Microwave", "refrigerator": "Refrigerator", "washer": "Washer",
     "dryer": "Dryer", "air-conditioner": "Air conditioner", "furnace": "Furnace", "heater": "Heater", "fan": "Fan",
     "smoke-alarm": "Smoke alarm", "door-opener": "Door opener", "pump": "Pump", "hot-tub": "Hot tub"}
+# A circuit can also be a kind of room or place. The app picks one from its name unless someone chose another.
+CIRCUIT_ICONS = {
+    "outlet": "Outlets", "light": "Lights", "kitchen": "Kitchen", "laundry": "Laundry", "bath": "Bathroom", "bed": "Bedroom",
+    "sofa": "Living room", "office": "Office", "garage": "Garage", "house": "Building", "outside": "Outside", "panel": "Panel", **ICONS}
+# "none" stays plain, also when the home colors its circuits by itself.
+COLORS = ("red", "orange", "yellow", "green", "teal", "blue", "purple", "pink")
 SIDES = {"north": "north", "n": "north", "top": "north", "south": "south", "s": "south", "bottom": "south",
          "east": "east", "e": "east", "right": "east", "west": "west", "w": "west", "left": "west"}
 OPPOSITE = {"north": "south", "south": "north", "east": "west", "west": "east"}
@@ -35,8 +41,8 @@ WIRE_AMPS = {
                  "1/0": 100, "2/0": 115, "3/0": 130, "4/0": 150, "250": 170}}
 PROTECTION = ("none", "gfci", "afci", "dual")
 PLAN_LIMIT, FLOOR_LIMIT = 2400, 20000
-# How high the app shows windows and ceilings until someone enters it, in inches from the floor.
-SILL, CEILING, HIGHEST = 36, 96, 240
+# How high the app shows doors, windows and ceilings until someone enters it, in inches from the floor.
+DOOR_HIGH, SILL, CEILING, HIGHEST = 80, 36, 96, 240
 MOST_SWITCHES = 12
 SHARED_WALL_GAP = 10
 NO_CHECK = {"status": "unverified", "verifiedAt": "", "verifiedBy": ""}
@@ -192,6 +198,11 @@ def span(wall):
 
 def meets(a, b):
     return abs(a[0] - b[0]) < 1 and abs(a[1] - b[1]) < 1
+
+
+def is_low(room, wall):
+    """Whether a wall ends below the ceiling, like a half wall or a banister."""
+    return bool(wall.get("top")) and wall["top"] < room.get("ceiling", CEILING)
 
 
 def outline_of(room):
@@ -399,7 +410,7 @@ def on_floor(plan, fit):
     walls = []
     for wall in plan["walls"]:
         a, b = (to_floor(fit, p) for p in ends(wall))
-        walls.append({"id": wall["id"], "x1": a[0], "y1": a[1], "x2": b[0], "y2": b[1]})
+        walls.append({"id": wall["id"], "x1": a[0], "y1": a[1], "x2": b[0], "y2": b[1], **({"top": wall["top"]} if wall.get("top") else {})})
     doors = []
     for door in plan["doors"]:
         i = next(i for i, wall in enumerate(plan["walls"]) if wall["id"] == door["wall"])
@@ -533,9 +544,13 @@ class Book:
     def breaker_view(self, panel, key):
         circuit = self.circuit_at(panel, key)
         view = {"position": key, "amps": panel["ratings"].get(key), "circuit": circuit["name"] if circuit else None}
+        unused = None if circuit else panel.get("unused", {}).get(key)
+        if unused:
+            view["unused"] = unused
         if circuit:
             view.update({"wire": wire_of(circuit)} if circuit["gauge"] else {})
             view.update(self.protection_view(panel, circuit))
+            view.update({key: circuit[key] for key in ("icon", "color") if circuit.get(key)})
         return view
 
     def feed_view(self, panel):
@@ -570,6 +585,9 @@ class Book:
         extra = [[wall["x1"] - ox, wall["y1"] - oy, wall["x2"] - ox, wall["y2"] - oy] for wall in room["walls"] if wall["id"] not in ids]
         if extra:
             view["extra_walls"] = extra
+        low = [{"wall": self.wall_name(room, wall), "height": wall["top"]} for wall in room["walls"] if is_low(room, wall)]
+        if low:
+            view["half_walls"] = low
         if room.get("ceiling"):
             view["ceiling"] = room["ceiling"]
         for key in ("doors", "windows"):
@@ -590,7 +608,7 @@ class Book:
         for wall in room["walls"]:
             a, b = wall_start(wall)
             side = side_of(room, wall) if wall["id"] in ids else None
-            result.append({"id": wall["id"], **({"side": side} if side else {}), "from": [a[0] - ox, a[1] - oy], "to": [b[0] - ox, b[1] - oy], "length": whole(span(wall))})
+            result.append({"id": wall["id"], **({"side": side} if side else {}), "from": [a[0] - ox, a[1] - oy], "to": [b[0] - ox, b[1] - oy], "length": whole(span(wall)), **({"height": wall["top"]} if is_low(room, wall) else {})})
         return result
 
     def door_view(self, room, door):
@@ -691,7 +709,7 @@ class Book:
             keys = sorted(panel_keys(panel["spaces"], panel["types"]), key=key_order)
             for key in keys:
                 circuit = self.circuit_at(panel, key)
-                if circuit or key in panel["ratings"] or not key.isdigit():
+                if circuit or key in panel["ratings"] or key in panel.get("unused", {}) or not key.isdigit():
                     extra = {"verified": circuit["verification"]["status"] == "confirmed", "devices": len(self.on_circuit(panel, circuit))} if circuit else {}
                     breakers.append({**self.breaker_view(panel, key), **extra})
             loose = [{"circuit": c["name"], "volts": c["voltage"], **({"wire": wire_of(c)} if c["gauge"] else {})} for c in panel["circuits"] if not c["assignment"]]
@@ -710,7 +728,7 @@ class Book:
         for panel, point in self.points():
             named = {} if (point.get("name") or "").strip() else {"number": point.get("number"), "label": label_of(point)}
             devices.append({"id": self.device_id(panel, point), **self.device_view(panel, point), **named, "verified": point["verification"]["status"] == "confirmed"})
-        return {"name": self.home["name"], "panels": panels, "floors": floors, "rooms": rooms, "devices": devices, "review": self.review()}
+        return {"name": self.home["name"], "auto_colors": bool(self.home.get("autoColors")), "panels": panels, "floors": floors, "rooms": rooms, "devices": devices, "review": self.review()}
 
     # What looks wrong, and what is still missing
 
@@ -742,7 +760,7 @@ class Book:
                     problems.append("%s has a %d A breaker but its feeder, %s, is %d A." % (panel["name"], highest, place(parent, feed["breaker"]), amps))
         for floor in self.floors:
             problems += self.floor_problems(floor)
-        used = [(panel, key) for panel in self.panels for key in sorted(panel["ratings"], key=key_order) if not self.circuit_at(panel, key)]
+        used = [(panel, key) for panel in self.panels for key in sorted(panel["ratings"], key=key_order) if not self.circuit_at(panel, key) and key not in panel.get("unused", {})]
         missing("breakers_without_a_circuit", [place(panel, key) for panel, key in used])
         feeders = {(p["parentPanelId"], p["parentCircuitId"]) for p in self.panels}
         missing("circuits_without_devices", ["%s, %s" % (place(panel, c["assignment"]) if c["assignment"] else "no breaker", c["name"] or "unnamed")
@@ -797,17 +815,19 @@ class Update(Book):
         self.used_panels, self.original = set(), Book(home)
 
     def run(self, document):
-        fields = ("name", "panels", "floors", "rooms", "devices", "delete", "dry_run")
+        fields = ("name", "auto_colors", "panels", "floors", "rooms", "devices", "delete", "dry_run")
         try:
             check_fields(document, "request", fields, ("id", "revision", "role", "can", "review"))
         except Problem as problem:
             raise AgentError(400, str(problem), [{"at": problem.where, "message": str(problem)}])
-        if not any(document.get(key) for key in fields[:-1]):
-            raise AgentError(400, "Send at least one of name, panels, floors, rooms, devices or delete. GET /api/v1 explains them.")
+        if not any(document.get(key) for key in fields[:-1]) and document.get("auto_colors") is None:
+            raise AgentError(400, "Send at least one of name, auto_colors, panels, floors, rooms, devices or delete. GET /api/v1 explains them.")
         if document.get("delete") is not None:
             self.attempt("delete", self.delete, document["delete"], "delete")
         if document.get("name") is not None:
             self.attempt("name", self.rename_home, document, "request")
+        if document.get("auto_colors") is not None:
+            self.attempt("auto_colors", self.set_auto_colors, document["auto_colors"], "request")
         self.each(document.get("floors"), "floors", self.set_floor)
         rooms = self.each(document.get("rooms"), "rooms", self.set_room)
         self.attempt("rooms", self.join_rooms)
@@ -917,6 +937,16 @@ class Update(Book):
             before, self.home["name"] = {"name": self.home["name"]}, name
             self.compare("panels", "home", where, "the home", before, {"name": name})
 
+    def set_auto_colors(self, wanted, where):
+        if not isinstance(wanted, bool):
+            raise Problem(where + ".auto_colors", "Expected true or false.")
+        before = bool(self.home.get("autoColors"))
+        if wanted:
+            self.home["autoColors"] = True
+        else:
+            self.home.pop("autoColors", None)
+        self.compare("panels", "home", where, "the home", {"auto_colors": before}, {"auto_colors": wanted})
+
     def find_floor(self, name):
         return next((floor for floor in self.floors if norm(floor["name"]) == norm(name)), None)
 
@@ -948,7 +978,7 @@ class Update(Book):
     # Rooms
 
     def set_room(self, spec, where):
-        check_fields(spec, where, ("name", "new_name", "floor", "x", "y", "turn", "width", "depth", "outline", "extra_walls", "ceiling", "doors", "windows", "counters"),
+        check_fields(spec, where, ("name", "new_name", "floor", "x", "y", "turn", "width", "depth", "outline", "extra_walls", "half_walls", "ceiling", "doors", "windows", "counters"),
                      ("walls", "shares_walls_with"))
         name = words(spec, "name", where, 80, True)
         room, before = self.plan(name), None
@@ -974,6 +1004,13 @@ class Update(Book):
         if spec.get("counters") is not None:
             self.set_counters(room, spec["counters"], where + ".counters")
         self.read_high(spec, "ceiling", room, "ceiling", where, 48)
+        if spec.get("half_walls") is not None:
+            self.set_half_walls(room, spec["half_walls"], where + ".half_walls")
+        if any(spec.get(key) is not None for key in ("doors", "windows", "half_walls")):
+            low = {wall["id"]: wall["top"] for wall in room["walls"] if is_low(room, wall)}
+            for door in room["doors"]:
+                if door.get("top", DOOR_HIGH) > low.get(door["wall"], HIGHEST):
+                    self.warn(where, "A door or window in %s reaches %d inches, above its half wall of %d. Check it." % (room["name"], door.get("top", DOOR_HIGH), low[door["wall"]]))
         tops = [item["top"] for item in room["doors"] + room["counters"] if item.get("top")]
         if max(tops, default=0) > room.get("ceiling", CEILING) and any(spec.get(key) is not None for key in ("doors", "windows", "counters", "ceiling")):
             self.warn(where, "Something in %s reaches %d inches, above its ceiling at %d. Check it, or send the room's ceiling." % (room["name"], max(tops), room.get("ceiling", CEILING)))
@@ -1035,9 +1072,13 @@ class Update(Book):
         spots = [point["spot"] for _, point in self.points_in(room["name"]) if point.get("spot")]
         held = [nearest_wall(room, (spot["x"], spot["y"]), 1.5) for spot in spots]
         before = {wall["id"]: span(wall) for wall in room["walls"]}
+        low = {wall["id"]: wall["top"] for wall in room["walls"] if wall.get("top")}
+        if set(low) - steady:
+            self.warn(where, "%s has a new shape, so the half walls among its old walls are gone. Send half_walls again." % room["name"])
         for wall in extra:
             (wall["x1"], wall["y1"]), (wall["x2"], wall["y2"]) = ([whole(v) for v in moved(*p)] for p in ends(wall))
-        room["walls"] = [{"id": new_ids[i], "x1": p[0], "y1": p[1], "x2": points[(i + 1) % len(points)][0], "y2": points[(i + 1) % len(points)][1]} for i, p in enumerate(points)] + extra
+        room["walls"] = [{"id": new_ids[i], "x1": p[0], "y1": p[1], "x2": points[(i + 1) % len(points)][0], "y2": points[(i + 1) % len(points)][1],
+                          **({"top": low[new_ids[i]]} if new_ids[i] in steady and new_ids[i] in low else {})} for i, p in enumerate(points)] + extra
         walls = {wall["id"]: wall for wall in room["walls"]}
         for c in room["counters"]:
             (x1, y1), (x2, y2) = moved(c["x"], c["y"]), moved(c["x"] + c["w"], c["y"] + c["h"])
@@ -1106,7 +1147,7 @@ class Update(Book):
             raise Problem(where, "Expected a list of walls such as [[60, 0, 60, 40]].")
         ox, oy, w, h = bounds(corners(room))
         ids, walls = outline_of(room)[1], []
-        old = {ends(wall): wall["id"] for wall in room["walls"] if wall["id"] not in ids}
+        old = {ends(wall): wall for wall in room["walls"] if wall["id"] not in ids}
         base = [wall for wall in room["walls"] if wall["id"] in ids]
         fresh = next_id(room["walls"])
         for i, item in enumerate(value):
@@ -1119,15 +1160,36 @@ class Update(Book):
             wall = {"x1": x1 + ox, "y1": y1 + oy, "x2": x2 + ox, "y2": y2 + oy}
             if span(wall) < 1:
                 raise Problem(at, "This wall has no length.")
-            number = old.pop(ends(wall), None)
-            if number is None:
-                number, fresh = fresh, fresh + 1
-            walls.append({"id": number, **wall})
-        gone = set(old.values())
+            same = old.pop(ends(wall), None)
+            if same is None:
+                same, fresh = {"id": fresh}, fresh + 1
+            walls.append({"id": same["id"], **wall, **({"top": same["top"]} if same.get("top") else {})})
+        gone = {wall["id"] for wall in old.values()}
         room["walls"] = base + walls
         room["doors"] = [door for door in room["doors"] if door["wall"] not in gone]
         for floor in self.floors:
             floor["joins"] = [j for j in floor["joins"] if not (j["a"] == room["id"] and j["aw"] in gone or j["b"] == room["id"] and j["bw"] in gone)]
+
+    def set_half_walls(self, room, value, where):
+        """The walls that end below the ceiling. Every wall that isn't in the list goes all the way up."""
+        if not isinstance(value, list):
+            raise Problem(where, 'Expected a list such as [{"wall": "south", "height": 42}].')
+        ceiling, low = room.get("ceiling", CEILING), {}
+        for i, item in enumerate(value):
+            at = "%s[%d]" % (where, i)
+            check_fields(item, at, ("wall", "height"))
+            wall = self.find_wall(room, item.get("wall"), at + ".wall")
+            if wall["id"] in low:
+                raise Problem(at + ".wall", "This wall is in the list twice.")
+            if item.get("height") is None:
+                raise Problem(at + ".height", "Say how high this wall is, in inches from the floor.")
+            self.read_high(item, "height", low, wall["id"], at, 12)
+            if low[wall["id"]] >= ceiling:
+                raise Problem(at + ".height", "This is not below the ceiling, which is at %d inches. Leave out walls that go all the way up." % ceiling)
+        for wall in room["walls"]:
+            wall.pop("top", None)
+            if wall["id"] in low:
+                wall["top"] = low[wall["id"]]
 
     def find_wall(self, room, value, where):
         if isinstance(value, str) and value.strip().isdigit():
@@ -1384,7 +1446,7 @@ class Update(Book):
 
     @staticmethod
     def is_blank(panel):
-        return not (panel["circuits"] or panel["points"] or panel["ratings"] or panel["types"])
+        return not (panel["circuits"] or panel["points"] or panel["ratings"] or panel["types"] or panel.get("unused"))
 
     def set_panel(self, spec, where):
         check_fields(spec, where, ("name", "new_name", "id", "spaces", "fed_by", "breakers", "unassigned_circuits"))
@@ -1447,7 +1509,7 @@ class Update(Book):
         for i, spec in enumerate(specs):
             at = "%s[%d]" % (where, i)
             try:
-                check_fields(spec, at, ("position", "amps", "circuit", "volts", "wire", "protection", "reset_at"), ("verified", "devices"))
+                check_fields(spec, at, ("position", "amps", "circuit", "volts", "wire", "protection", "reset_at", "icon", "color", "unused"), ("verified", "devices"))
                 key = read_position(spec.get("position"), at + ".position", panel["spaces"])
                 if key in seen:
                     raise Problem(at + ".position", "Breaker %s is listed twice." % key)
@@ -1459,7 +1521,7 @@ class Update(Book):
                 self.problems.append({"at": problem.where, "message": str(problem)})
         types = self.wanted_types(panel, [(at, key) for at, key, _ in wanted])
         old_keys = set(panel_keys(panel["spaces"], panel["types"]))
-        before = {key: self.breaker_view(panel, key) if key in old_keys and (key in panel["ratings"] or self.circuit_at(panel, key)) else None for _, key, _ in wanted}
+        before = {key: self.breaker_view(panel, key) if key in old_keys and (key in panel["ratings"] or key in panel.get("unused", {}) or self.circuit_at(panel, key)) else None for _, key, _ in wanted}
         moved = self.set_types(panel, types, where)
         moved += self.place_circuits(panel, [(at, key, spec["circuit"]) for at, key, spec in wanted if "circuit" in spec])
         for circuit in moved:
@@ -1608,13 +1670,53 @@ class Update(Book):
         if circuit:
             self.set_wire(circuit, spec, where)
             self.set_protection(panel, circuit, spec, where, "breaker")
-        elif any(spec.get(name) is not None for name in ("wire", "protection", "reset_at")):
-            raise Problem(where, "Wire and protection belong to a circuit. Name the circuit on breaker %s too, or use \"\" if you don't know its name." % key)
+            self.set_look(circuit, spec, where)
+        elif any(spec.get(name) is not None for name in ("wire", "protection", "reset_at", "icon", "color")):
+            raise Problem(where, "Wire, protection, icon and color belong to a circuit. Name the circuit on breaker %s too, or use \"\" if you don't know its name." % key)
+        self.set_unused(panel, key, spec, where, circuit)
         after = self.breaker_view(panel, key)
-        if before is None and after["amps"] is None and after["circuit"] is None:
+        if before is None and after["amps"] is None and after["circuit"] is None and "unused" not in after:
             return
         details = ", ".join(filter(None, (circuit and (circuit["name"] or "unnamed"), "%d A" % after["amps"] if before is None and after["amps"] else "")))
         self.compare("panels", "breakers", where, "breaker %s%s" % (key, " (%s)" % details if details else ""), before, after)
+
+    @staticmethod
+    def set_unused(panel, key, spec, where, circuit):
+        """A spare breaker with nothing connected, or a blank space without a breaker."""
+        marks, word = panel.get("unused", {}), spec.get("unused")
+        if word is not None and word not in ("spare", "blank"):
+            raise Problem(where + ".unused", "Expected spare (a breaker with nothing connected), blank (no breaker in this space) or null.")
+        if word and circuit:
+            raise Problem(where + ".unused", "Breaker %s has a circuit, so it isn't %s. Send \"circuit\": null with it to take the circuit off." % (key, word))
+        if word == "blank" and not key.isdigit():
+            raise Problem(where + ".unused", "Only a single space such as 5 can be blank. Half of a tandem with nothing connected is a spare.")
+        if word == "blank" and spec.get("amps") is not None:
+            raise Problem(where + ".unused", "A blank space has no breaker, so it has no amps. Use spare if there is a breaker.")
+        if circuit or "unused" in spec:
+            marks = {k: v for k, v in marks.items() if k != key}
+        if word:
+            marks = {**marks, key: word}
+            if word == "blank":
+                panel["ratings"].pop(key, None)
+        elif marks.get(key) == "blank" and key in panel["ratings"]:
+            marks = {k: v for k, v in marks.items() if k != key}
+        if marks:
+            panel["unused"] = marks
+        else:
+            panel.pop("unused", None)
+
+    @staticmethod
+    def set_look(circuit, spec, where):
+        """An icon and a color someone asked for. Without them, the name decides."""
+        for key, allowed in (("icon", tuple(CIRCUIT_ICONS)), ("color", COLORS + ("none",))):
+            if key not in spec:
+                continue
+            if spec[key] is None:
+                circuit.pop(key, None)
+            elif spec[key] in allowed:
+                circuit[key] = spec[key]
+            else:
+                raise Problem(where + "." + key, "Expected one of: %s. Or null to go by the circuit's name." % ", ".join(allowed))
 
     @staticmethod
     def set_wire(circuit, spec, where):
@@ -2346,6 +2448,12 @@ def draw(book, floor=None, room=None):
     for _, shape, _ in shapes:
         for wall in shape["walls"]:
             canvas.line(*(at(p) for p in ends(wall)), 5, WALL)
+            if is_low(shape, wall):
+                # Hollow, as in the app. It stops short of the corners.
+                (x1, y1), (x2, y2) = (at(p) for p in ends(wall))
+                size = math.hypot(x2 - x1, y2 - y1) or 1
+                short = min(5 / size, .3)
+                canvas.line((x1 + (x2 - x1) * short, y1 + (y2 - y1) * short), (x2 - (x2 - x1) * short, y2 - (y2 - y1) * short), 2, PAPER)
     for _, shape, _ in shapes:
         for door in shape["doors"]:
             draw_door(canvas, shape, door, at, scale)
@@ -2530,11 +2638,17 @@ the left side and even spaces down the right, starting at the top. If the panel'
 convert them and tell the user.
 - One space: `"5"`. Two spaces (240 V, handles tied together or one wide handle): `"5/7"` or `"6/8"`, always the same side.
 - Tandem, two small breakers in one space: `"5a"` (upper) and `"5b"`. Four circuits over two spaces: `"5a"`, `"5b/7a"`, `"7b"`.
-- `amps` is the number on the handle. `circuit` is the label. `null` means a breaker with nothing recorded, such as a
-  spare; `""` means a circuit whose name you don't know. Leave empty spaces out.
+- `amps` is the number on the handle. `circuit` is the label. `null` means nothing is recorded there;
+  `""` means a circuit whose name you don't know. Leave spaces you can't see out.
+- `unused` is for a breaker without a circuit. `"spare"`: the label says spare, or the user says nothing is connected. `"blank"`:
+  a space with a filler plate and no breaker. They no longer count as breakers without a circuit. `null` takes it back.
+  An empty label alone doesn't make it a spare, so ask the user.
 - `protection` is `gfci`, `afci`, `dual` or `none`: a breaker or outlet with its own TEST button. If the reset button is somewhere
   else, say where in `reset_at`. `wire` is the size, only if printed or known. A plain
   size such as `"12"` means copper; write aluminum as `"6 aluminum"`.
+- `icon` and `color` are only how a circuit looks. The app picks an icon from the name, so set one only if that is wrong or the user
+  asks. Circuits have no color until the user wants them. `"auto_colors": true` next to `panels` colors every circuit in the home
+  by what it is for. A `color` on a breaker is the user's own choice and stays; `"none"` keeps it plain; `null` takes the choice back.
 - `fed_by` makes a subpanel. `new_name` renames a panel, room or floor.
 
 **Rooms.** Give `width` (west to east) and `depth` (north to south), or an `outline` of corners in order. `extra_walls` such as
@@ -2546,6 +2660,9 @@ Windows only need a wall, a place and a width, and are blue in the pictures.
 Heights are optional, in inches from the floor. Send one only when it was measured or clearly isn't the usual: a window's `top` (80) and `bottom` (36),
 the `height` of the top of a door or opening (80), a counter's `height` (36; a fridge or a tall cabinet is a counter of about 70 to 84), and the room's `ceiling` (96).
 Without them Panelbook shows the usual height. If you send a list again without heights, what is still in the same place keeps its own. `null` goes back to the usual one.
+Every wall goes up to the ceiling, except those in `half_walls`: `[{"wall": 5, "height": 42}]` is a half wall, a banister or a railing with its top at 42 inches. `wall` is the
+same as for a door. The list replaces the one before, so `[]` makes every wall full again. A half wall between two rooms belongs to both, so send it for each. If only a part
+of a wall is lower, make it a wall of its own: put a corner in the `outline` where the height changes. Half walls are hollow in the pictures.
 Hallways, closets, stairs, bathrooms and the garage are rooms too. So is a shed or another outbuilding: give it the same `floor`, and
 the `x` and `y` where it stands from the house. Rooms more than 10 inches apart stay apart.
 

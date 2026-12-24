@@ -865,12 +865,50 @@ class ServerTests(unittest.TestCase):
             self.assertEqual(owner.request(url, "PUT", saved)[0], 400, (key, bad))
             point[key] = keep
 
+    def test_spare_breakers_and_blank_spaces_are_kept_and_checked(self):
+        owner = self.setup_owner()
+        home = self.documented_home(owner)
+        url = f"/api/homes/{home['id']}"
+        panel = home["panels"][0]
+        used = next(c["assignment"] for c in panel["circuits"] if c["assignment"])
+        panel["types"]["15"] = "tandem"
+        # Marks on a breaker in use, on one that doesn't exist or for half a breaker mean nothing.
+        panel["unused"] = {"15a": "spare", "15b": "blank", "17": "blank", used: "spare", "99": "spare", "15": "spare"}
+        self.assertEqual(owner.request(url, "PUT", home)[0], 200)
+        saved = owner.request("/api/workspace")[1]["homes"][0]
+        self.assertEqual(saved["panels"][0]["unused"], {"15a": "spare", "17": "blank"})
+        saved["panels"][0]["unused"] = {}
+        self.assertEqual(owner.request(url, "PUT", saved)[0], 200)
+        saved = owner.request("/api/workspace")[1]["homes"][0]
+        self.assertNotIn("unused", saved["panels"][0])
+        for bad in ([], {"17": "empty"}, {"17": 1}, "spare"):
+            self.assertEqual(owner.request(url, "PUT", {**saved, "panels": [{**saved["panels"][0], "unused": bad}]})[0], 400)
+
+    def test_circuit_colors_and_icons_are_kept_and_checked(self):
+        owner = self.setup_owner()
+        home = self.documented_home(owner)
+        url = f"/api/homes/{home['id']}"
+        circuit = home["panels"][0]["circuits"][0]
+        circuit.update(color="teal", icon="bath")
+        home["autoColors"] = True
+        self.assertEqual(owner.request(url, "PUT", home)[0], 200)
+        saved = owner.request("/api/workspace")[1]["homes"][0]
+        self.assertEqual((saved["autoColors"], *(saved["panels"][0]["circuits"][0][key] for key in ("color", "icon"))), (True, "teal", "bath"))
+        for change in ({"color": "beige"}, {"color": 1}, {"icon": "rocket"}, {"icon": ["bath"]}):
+            bad = {**saved, "panels": [{**saved["panels"][0], "circuits": [{**saved["panels"][0]["circuits"][0], **change}]}]}
+            self.assertEqual(owner.request(url, "PUT", bad)[0], 400)
+        self.assertEqual(owner.request(url, "PUT", {**saved, "autoColors": "yes"})[0], 400)
+        saved["autoColors"] = False
+        self.assertEqual(owner.request(url, "PUT", saved)[0], 200)
+        self.assertNotIn("autoColors", owner.request("/api/workspace")[1]["homes"][0])
+
     def test_switch_links_outlet_halves_and_heights_are_kept_and_checked(self):
         owner = self.setup_owner()
         home = self.documented_home(owner)
         url = f"/api/homes/{home['id']}"
         window = {"id": 1, "wall": 1, "at": 60, "width": 40, "flip": 0, "kind": "window", "top": 90, "bottom": 0}
-        room = {"id": 1, "name": "Kitchen", "walls": [{"id": 1, "x1": 0, "y1": 0, "x2": 144, "y2": 0}], "doors": [window, {"id": 2, "wall": 1, "at": 120, "width": 32, "flip": 0, "top": 84}],
+        room = {"id": 1, "name": "Kitchen", "walls": [{"id": 1, "x1": 0, "y1": 0, "x2": 144, "y2": 0}, {"id": 2, "x1": 144, "y1": 0, "x2": 144, "y2": 60, "top": 42}],
+                "doors": [window, {"id": 2, "wall": 1, "at": 120, "width": 32, "flip": 0, "top": 84}],
                 "counters": [{"id": 1, "x": 0, "y": 0, "w": 72, "h": 24, "top": 40}], "ceiling": 108}
         home["rooms"] = [room]
         outlet, switch = home["panels"][0]["points"]
@@ -892,7 +930,8 @@ class ServerTests(unittest.TestCase):
         for key, bad in [("link", 0), ("link", "7"), ("link", True), ("switches", 7), ("switches", [0]), ("switches", ["7"]), ("switches", list(range(1, 14))),
                          ("bottom", 7), ("bottom", {"circuitId": "1"}), ("bottom", {"circuitId": 1, "switches": [None]})]:
             self.assertEqual(owner.request(url, "PUT", {**saved, "panels": [{**saved["panels"][0], "points": [{**outlet, key: bad}]}]})[0], 400, (key, bad))
-        for bad in [{"ceiling": 0}, {"ceiling": 241}, {"ceiling": 96.5}, {"ceiling": True}, {"doors": [{**window, "bottom": -1}]}, {"doors": [{**window, "top": "90"}]}, {"counters": [{**room["counters"][0], "top": 0}]}]:
+        for bad in [{"ceiling": 0}, {"ceiling": 241}, {"ceiling": 96.5}, {"ceiling": True}, {"doors": [{**window, "bottom": -1}]}, {"doors": [{**window, "top": "90"}]}, {"counters": [{**room["counters"][0], "top": 0}]},
+                    {"walls": [{**room["walls"][0], "top": 0}]}, {"walls": [{**room["walls"][0], "top": 42.5}]}]:
             self.assertEqual(owner.request(url, "PUT", {**saved, "rooms": [{**room, **bad}]})[0], 400, bad)
 
     def test_floors_keep_placements_and_drop_matches_whose_walls_are_gone(self):

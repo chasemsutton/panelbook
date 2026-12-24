@@ -26,6 +26,7 @@ function app(runtime = {}) {
       updateCircuit, updatePoint, convert, renderCircuitDetail, updateDetail, searchFields,
       resolvedProtection, deletePointRecord, deleteCircuitRecord,
       assignCircuit, swapBreakers, undoMove, setRating, setSpaces, totals, newCircuit, commitName,
+      saveConfirm, setLook, colorOf, symbolFor, autoColor, guessFor, breakerActions, pointAt:key=>{selectedKey=key;selected=owner(breakerNumber(key));}, colorAll:on=>{home().autoColors=on;},
       applyBatch, groupRooms, makePoints, matchingPoints, reviewItems, finishMove,
       buildGrid, buildSlot, compareRow, halfSpace,
       wallLines, freeSpot, crossWall, buildingsOf, frameHouse, tieFor, boxAround, boundsOf, cornersOf, insideOutline, shapeWalls, reshape, moveWall, moveCorner, setWallLength, wallLength, snapSpot, dragSpot, anchorOf, markOf, wallWidth, labelSpot, snapCorner, floorOutline,
@@ -33,7 +34,7 @@ function app(runtime = {}) {
       homeRooms:()=>workbook.homes[0].rooms, homePanels:()=>workbook.homes[0].panels,
       plans(rooms,floors=[]) { workbook.homes[0].rooms=rooms;workbook.homes[0].floors=floors; },
       testTapSelection(grid,onSelect) {
-        selectKey=key=>{selectedKey=key;onSelect(key);};
+        selectKey=key=>{selectedKey=key;picked=true;onSelect(key);};
         wireTapSelection(grid);
       },
       reopen(drafts) {
@@ -45,7 +46,7 @@ function app(runtime = {}) {
       },
       connect, disconnect, linkPoint, linkHalf, entryOf, allEntries, entryAt, setups, setupsOf, setupPick, matesOf, pointsOn, nameOn, freshLinks, joinUp, wiresMarkup, spanOf, ceilingOf, counterTop, seenWith, toggleShown, wiresOf, readShown, onBreaker, thingsOn, bestFloor, countKinds, showOnly, checkOnly,
       hide(...kinds) { mapShows.off=new Set(kinds); }, lines(on) { mapShows.lines=on; }, noRedraw() { renderHouse=renderPlan=()=>{}; },
-      whyNotMove, withDots, fillSlots, gather, share, takeOut, joinNear, neighborOf, boxesOf, heightOf, boxmates, shapeOf, cellAt, onSide, wallFrame, wallName, wallOrder, wallChoices, planSnapshot, restorePlan, roomEntries, typeIn:field=>{typingIn=field;},
+      whyNotMove, withDots, fillSlots, gather, share, takeOut, joinNear, neighborOf, boxesOf, heightOf, boxmates, shapeOf, cellAt, onSide, wallFrame, wallName, wallOrder, wallChoices, wallRun, wallTop, setWallTop, cutWall, mergeWalls, twinsOf, setUnused, unusedAt, makeBlank, printedLabel, joinPins, panel:()=>state, planSnapshot, restorePlan, roomEntries, typeIn:field=>{typingIn=field;},
       testDrag(grid,onMove,onSelect=()=>{},onPreview=()=>{}) {
         selectKey=onSelect; moveTo=onMove; showMovePreview=onPreview; hideMovePreview=()=>onPreview(); wireDrag(grid);
       },
@@ -131,13 +132,13 @@ function dragHarness(mode="breaker", role="owner", grip=false) {
     classList:{add(...names){names.forEach(n=>classes.add(n));},remove(...names){names.forEach(n=>classes.delete(n));}}};
   source.classList.toggle=()=>{};
   const destination={dataset:{key:"6"},classList:{add(){},remove(){},toggle(){}}};
-  const target={closest:selector=>selector==="[data-key]"?source:selector===".grip"&&!grip?null:target,matches:()=>false,setPointerCapture(){}};
+  // What is held decides what moves: the breaker itself, or the name beside it.
+  const target={closest:selector=>selector==="[data-key]"?source:selector===".matches"||selector===".grip"&&!grip||selector===".hardware"&&mode!=="breaker"?null:target,matches:()=>false,setPointerCapture(){}};
   a.document.elementFromPoint=x=>({closest:()=>x>150?destination:source});
   a.document.querySelector=()=>({});
   a.document.addEventListener=(type,fn)=>handlers[type]=fn;
   a.document.createElement=()=>({style:{},offsetWidth:100,remove(){ghosts.delete(this);}});
   a.document.body={append:ghost=>ghosts.add(ghost),classList:{add(){},remove(){}}};
-  a.document.getElementById("dragMode").value=mode;
   a.testDrag({addEventListener(type,fn,opts){handlers[type]=fn;options[type]=opts;},removeEventListener(){}},(...args)=>moves.push(args),key=>selections.push(key),(...args)=>previews.push(args));
   return {classes,ghosts,moves,selections,options,previews,
     fire(type,overrides={}) {
@@ -254,7 +255,7 @@ test("breakers select first and edit only a subsequent tap on the amp number or 
     const a=app({requestAnimationFrame:fn=>frames.push(fn)});
     a.configure(panel());
     const row={dataset:{key}};
-    const hardware={closest:selector=>selector==="[data-key]"?row:selector.startsWith(".hardware")?hardware:null,matches:()=>false};
+    const hardware={closest:selector=>selector==="[data-key]"?row:null,matches:()=>false};
     let focuses=0, selects=0;
     const field={value:"20",readOnly:false,
       closest:hardware.closest,matches:selector=>selector.split(",").includes(cls),
@@ -284,6 +285,10 @@ test("breakers select first and edit only a subsequent tap on the amp number or 
     a.document.activeElement=null;field.readOnly=true;
     fire("pointerdown",field);fire("click",field);
     assert.equal(focuses,1,"viewers cannot enter editing");
+    field.readOnly=false;
+    const beside={closest:selector=>selector==="[data-key]"?row:selector.includes(".num")?beside:null,matches:()=>false};
+    fire("pointerdown",beside);fire("click",beside);
+    assert.equal(focuses,1,"the number and the lines never open a field");
   }
 });
 
@@ -390,8 +395,8 @@ test("protective device choices include only this circuit's endpoints and suppor
   assert.equal(c.protection.devicePointId, 1);
   a.renderCircuitDetail();
   const html = a.document.getElementById("circuitDetailBody").innerHTML;
-  assert.match(html, /Breaker itself/);
-  assert.match(html, /Something else, or a group/);
+  assert.match(html, /On the breaker \(5\)/);
+  assert.match(html, /Somewhere else/);
   assert.match(html, /value="point:1" selected/);
   assert.doesNotMatch(html, /value="point:2"/);
   change("deviceChoice", "breaker", 1);
@@ -403,6 +408,35 @@ test("protective device choices include only this circuit's endpoints and suppor
   change("type", "", 1);
   assert.equal(p.points[0].protection, null);
   assert.equal(a.protectionOf(c, p.points[0]).deviceKind, "point");
+});
+
+test("confirming goes by what lost power, and an outlet can have its own reset button", () => {
+  const a = app(), p = panel(), c = p.circuits[0];
+  p.points.push({ id: 2, circuitId: 1, name: "Island outlet", location: "" });
+  p.nextPointId = 3;
+  a.configure(p); a.stubRendering();
+  const tap = (attribute, dataset, rest) => a.updateDetail({ dataset, hasAttribute: name => name === attribute, ...rest });
+  const status = () => [c, ...p.points].map(record => record.verification?.status || "unverified");
+  a.saveConfirm(c, new Set([2]));
+  assert.deepEqual(status(), ["confirmed", "unverified", "confirmed"], "one that went dark says the breaker is right too");
+  a.saveConfirm(c, new Set([1, 2]));
+  assert.deepEqual(status(), ["confirmed", "confirmed", "confirmed"]);
+  p.points[0].verification.status = "needs-recheck";
+  a.saveConfirm(c, new Set([2]));
+  assert.deepEqual(status(), ["confirmed", "needs-recheck", "confirmed"], "one that kept its power still needs a look");
+  p.points[0].verification = undefined;
+  a.saveConfirm(c, new Set());
+  assert.deepEqual(status(), ["unverified", "unverified", "unverified"]);
+  c.assignment = "";
+  a.saveConfirm(c, new Set([1]));
+  assert.deepEqual(status(), ["unverified", "unverified", "unverified"], "without a breaker there is nothing to turn off");
+  c.assignment = "5";
+  tap("data-own-reset", {}, { value: "2" });
+  assert.deepEqual([p.points[1].protection.type, p.points[1].protection.deviceKind, p.points[1].protection.devicePointId], ["gfci", "point", 2]);
+  a.renderCircuitDetail();
+  const html = a.document.getElementById("circuitDetailBody").innerHTML;
+  assert.match(html, /1 outlet has its own/);
+  assert.match(html, /GFCI · Reset at Island outlet/);
 });
 
 test("selected endpoints follow edits, are searchable across panels, and allow an explicit reset location", () => {
@@ -1020,6 +1054,105 @@ test("windows, doors, counters and ceilings have the usual height until someone 
   assert.equal(a.heightOf(den, [key(1)]), 50);
 });
 
+test("a half wall has a height of its own, and walls in a straight line are one wall in parts", () => {
+  const a = app(), line = (id, x1, y1, x2, y2, more) => ({ id, x1, y1, x2, y2, ...more });
+  const walls = [line(1, 0, 0, 60, 0), line(2, 144, 0, 60, 0, { top: 42 }), line(3, 144, 0, 144, 120), line(4, 144, 120, 0, 120), line(5, 0, 120, 0, 0), line(6, 72, 120, 72, 60, { top: 36 }), line(7, 72, 60, 72, 30)];
+  const room = { id: 1, name: "Den", walls, doors: [], counters: [], ceiling: 108 };
+  assert.deepEqual(plain(a.assertRooms([room])), [room]);
+  for (const top of [0, 241, 40.5, "42"]) assert.throws(() => a.assertRooms([{ ...room, walls: [{ ...walls[0], top }] }]), /height/i);
+  a.plans([room]);
+  assert.deepEqual([1, 2, 6, 7].map(id => a.wallTop(room, walls.find(w => w.id === id))), [108, 42, 36, 108]);
+  assert.equal(a.wallTop({ ceiling: 40 }, walls[1]), 40, "never above the ceiling");
+  const run = id => { const { wall, run } = a.wallRun(room, walls.find(w => w.id === id)); return [run.map(w => w.id), Math.round(a.wallFrame(room, wall, false).length)]; };
+  assert.deepEqual(plain([1, 2, 3, 6, 7].map(run)), [[[1, 2], 144], [[2, 1], 144], [[3], 120], [[6, 7], 90], [[6, 7], 90]]);
+  assert.deepEqual(plain(a.wallOrder(room).map(w => w.id)), [1, 3, 4, 5, 6], "each straight run once");
+  assert.deepEqual([6, 7, 1].map(id => a.wallName(room, walls.find(w => w.id === id))), ["Half wall", "Inside wall", "North wall"]);
+  // Without a measured height, things stay below the top.
+  const spot = (x, y) => [{ p: { kind: "switch", spot: { x, y } } }];
+  assert.deepEqual([a.heightOf(room, spot(30, 0)), a.heightOf(room, spot(100, 0)), a.heightOf(room, spot(72, 90))], [48, 32, 26]);
+});
+
+test("a wall can be split and joined again without moving anything on it", () => {
+  const a = app(), den = roomOf(a, 1, 144, 120), porch = { ...roomOf(a, 2, 144, 100), name: "Porch", doors: [], counters: [] }, door = (id, at) => ({ id, wall: 1, at, width: 30, flip: 0 });
+  Object.assign(den, { name: "Den", doors: [door(1, 30), door(2, 110)], counters: [] });
+  const floor = { id: 1, name: "1st floor", rooms: [{ room: 1, x: 0, y: 0, turn: 0 }, { room: 2, x: 0, y: -110, turn: 0 }], joins: [{ id: 1, kind: "wall", a: 1, aw: 1, ae: 0, b: 2, bw: 3, be: 0 }] };
+  a.plans([den, porch], [floor]);
+  const before = plain([den, porch, floor]), fits = plain([...a.fitFloor(floor)]), north = den.walls[0], [twin] = a.twinsOf("Den", north);
+  assert.deepEqual([twin.name, twin.wall.id, twin.back], ["Porch", 3, true]);
+  const added = a.cutWall(den, north, 60), lower = a.cutWall(porch, twin.wall, 84);
+  assert.deepEqual(plain(den.walls.map(w => [w.id, w.x1, w.x2])).slice(0, 2), [[1, 0, 60], [5, 60, 144]]);
+  assert.deepEqual(plain(den.doors.map(d => [d.wall, d.at])), [[1, 30], [5, 50]]);
+  assert.deepEqual([a.floorOutline(den).length, a.wallOrder(den).length], [6, 4], "still one closed room, seen as four walls");
+  assert.deepEqual(plain([...a.fitFloor(floor)]), fits, "the rooms stay where they were");
+  // Each part has its own height, in both rooms.
+  a.setWallTop({ room: porch }, lower, 42);
+  assert.deepEqual([north.top, added.top, twin.wall.top], [80, undefined, undefined], "only as low as the door in that part");
+  delete north.top; delete lower.top;
+  // The parts move together, and the place where they meet slides along the wall.
+  a.reshape(den, [], () => a.moveWall(den, added, 3, 12));
+  assert.deepEqual(plain(den.walls.slice(0, 2).map(w => [w.y1, w.y2])), [[12, 12], [12, 12]]);
+  a.reshape(den, [], () => a.moveWall(den, north, 0, -12));
+  a.reshape(den, [], () => a.moveCorner(den, north, 1, { x: 72, y: 5 }));
+  assert.deepEqual([north.x2, added.x1, north.y2], [72, 72, 0]);
+  a.reshape(den, [], () => a.moveCorner(den, added, 0, { x: 60, y: 0 }));
+  a.mergeWalls(den, added, north); a.mergeWalls(porch, twin.wall, lower);
+  const back = plain([den, porch, floor]);
+  assert.deepEqual(back[0].walls.map(w => [w.x1, w.x2]).filter(([p, q]) => Math.abs(p - q) === 144)[0], [0, 144]);
+  assert.deepEqual(back[0].doors.map(d => d.at), before[0].doors.map(d => d.at));
+  assert.deepEqual(back[1].walls, before[1].walls);
+  assert.deepEqual(back[2].joins, [{ ...before[2].joins[0], aw: 5 }], "matched as a whole wall again");
+});
+
+test("a spare or a blank space is no longer empty, and moves with its breaker", () => {
+  const a = app(), circuit = (id, assignment) => ({ ...a.newCircuit("Circuit " + id, assignment), id, assignment }), panel = { id: 1, name: "Main", kind: "main", spaces: 12, types: { 5: "tandem", 9: "double" }, ratings: { 1: 20, "5b": 15, "9/11": 30 }, circuits: [circuit(1, "1"), circuit(2, "5a")], nextCircuitId: 3, points: [], nextPointId: 1 };
+  a.configure(panel); a.stubRendering();
+  a.setUnused("5b", "spare"); a.setUnused("1", "spare");
+  assert.deepEqual(plain(panel.unused), { "5b": "spare" }, "not one with a circuit");
+  assert.equal(a.printedLabel("5b"), "Spare · 15 A");
+  assert.deepEqual(plain(a.assertPanel(panel).unused), { "5b": "spare" });
+  a.setUnused("2", "blank"); a.setRating("2", "20");
+  assert.equal(a.unusedAt("2"), "", "amps need a breaker");
+  a.swapBreakers(5, 2);
+  assert.deepEqual(plain(panel.unused), { "2b": "spare" });
+  a.undoMove();
+  assert.deepEqual(plain(panel.unused), { "5b": "spare" });
+  a.assignCircuit(panel.circuits[0], "5b");
+  assert.equal(panel.unused, undefined, "in use");
+  a.undoMove();
+  assert.deepEqual(plain(panel.unused), { "5b": "spare" });
+  // Taking a two-space breaker out leaves two blank spaces.
+  a.makeBlank(5);
+  assert.equal(a.unusedAt("5"), "", "not with a circuit on it");
+  a.makeBlank(9);
+  assert.deepEqual(plain([panel.unused, panel.types, Object.keys(panel.ratings)]), [{ "5b": "spare", 9: "blank", 11: "blank" }, { 5: "tandem" }, ["1", "2", "5b"]]);
+  a.convert(9, "double");
+  assert.deepEqual(plain([panel.unused, panel.types]), [{ "5b": "spare" }, { 5: "tandem", 9: "double" }]);
+  // Naming an empty one "Spare" is enough.
+  const field = { value: " spare ", closest: () => ({ dataset: { key: "4" } }), setAttribute() {}, removeAttribute() {}, parentElement: { querySelector: () => ({}) } };
+  a.commitName(field);
+  assert.deepEqual([a.unusedAt("4"), panel.circuits.length], ["spare", 2]);
+  for (const unused of [[], "5b", { "5b": "empty" }]) assert.throws(() => a.assertPanel({ ...panel, unused }), /spare/);
+  assert.deepEqual(plain(a.assertPanel({ ...panel, unused: { 99: "spare", 1: "spare", "9/11": "blank", 3: "blank" } }).unused), { 3: "blank" });
+});
+
+test("a wall that two rooms share has one height, and is never lower than what is in it", () => {
+  const a = app(), den = roomOf(a, 1, 144, 120), porch = { ...roomOf(a, 2, 144, 100), name: "Porch", doors: [], counters: [] };
+  Object.assign(den, { name: "Den", doors: [], counters: [] });
+  a.plans([den, porch], [{ id: 1, name: "1st floor", rooms: [{ room: 1, x: 0, y: 0, turn: 0 }, { room: 2, x: 0, y: -110, turn: 0 }], joins: [{ id: 1, kind: "wall", a: 1, aw: 1, ae: 0, b: 2, bw: 3, be: 0 }] }]);
+  const [north, east] = den.walls, south = porch.walls[2];
+  assert.equal(a.setWallTop({ room: den }, north, 42), "");
+  assert.deepEqual([north.top, south.top], [42, 42]);
+  a.setWallTop({ room: porch }, south, 200);
+  assert.deepEqual([north.top, south.top], [undefined, undefined], "up to the ceiling again");
+  porch.doors.push({ id: 1, wall: 3, at: 40, width: 30, flip: 0 });
+  assert.match(a.setWallTop({ room: den }, north, 42, true), /door in this wall/);
+  assert.equal(north.top, undefined, "a height that doesn't fit changes nothing");
+  assert.match(a.setWallTop({ room: den }, north, 42), /door in this wall reaches 80/);
+  assert.deepEqual([north.top, south.top], [80, 80]);
+  assert.equal(a.setWallTop({ room: den }, east, 3), "");
+  assert.equal(east.top, 12);
+});
+
 test("a wall is seen from the side someone stands on", () => {
   const a = app(), { room, entries } = furnished(a, [["outlet", 20, 0], ["outlet", 100, 0, { spot: { x: 100, y: 0, face: "north" } }], ["switch", 20, 120], ["outlet", 144, 30]]);
   const [north, east, south] = room.walls, see = (wall, away) => a.onSide(room, wall, away, entries()).map(b => [b.row[0].p.id, Math.round(b.u)]);
@@ -1224,6 +1357,56 @@ test("floors drop rooms and matches that no longer exist", () => {
   assert.deepEqual(plain(a.assertFloors([floor],rooms.slice(0,1))),[{...floor,rooms:[place],joins:[]}]);
   assert.throws(()=>a.assertFloors([{...floor,rooms:[{...place,turn:4}]}],rooms));
   assert.throws(()=>a.assertFloors([floor,floor],rooms));
+});
+
+test("circuits are plain until someone colors them, and their icon goes by the name", () => {
+  const a = app(), p = panel(), c = p.circuits[0];
+  a.configure(p);a.stubRendering();
+  assert.deepEqual(["EV charger","Water heater","Heat (bedrooms)","Master bedroom","High hallway plug","Kitchen plugs 1","Laundry sub panel"].map(name=>a.symbolFor({name})),
+    ["ev-charger","water-heater","heater","bed","outlet","kitchen","laundry"]);
+  assert.deepEqual([a.colorOf(c),a.colorOf(null)],["",""]);
+  a.setLook(c,"color","teal");a.setLook(c,"icon","office");
+  assert.deepEqual([a.colorOf(c),a.symbolFor(c)],["teal","office"]);
+  a.colorAll(true);
+  assert.deepEqual([a.colorOf(c),a.colorOf(p.circuits[1])],["teal","yellow"],"a color someone picked stays");
+  a.setLook(c,"color","none");
+  assert.deepEqual([a.colorOf(c),c.color],["","none"]);
+  a.setLook(c,"color","");a.setLook(c,"icon","");
+  assert.deepEqual([a.colorOf(c),a.symbolFor(c),"color" in c,"icon" in c],["orange","kitchen",false,false]);
+  a.colorAll(false);
+  a.setLook(c,"color","red");a.setLook(c,"color","none");
+  assert.equal("color" in c,false,"plain is what they are anyway");
+  assert.equal(a.autoColor("Cottage 1"),a.autoColor("Cottage 2"));
+  assert.equal(a.autoColor(""),"");
+  // A name that says nothing still gets a color of its own.
+  assert.ok(a.autoColor("Zorbl"));
+  a.configure(p,[],"viewer");a.setLook(c,"color","blue");
+  assert.equal("color" in c,false);
+  const look = {...plain(p),circuits:[{...plain(c),color:"pink",icon:"sofa"},plain(p.circuits[1])]};
+  assert.deepEqual([a.assertPanel(look).circuits[0].color,a.assertPanel(look).circuits[0].icon],["pink","sofa"]);
+  for(const bad of [{color:"beige"},{icon:"rocket"}])assert.throws(()=>a.assertPanel({...look,circuits:[{...look.circuits[0],...bad},look.circuits[1]]}));
+});
+
+test("the icons and colors are the same ones the server and the AI guide know", () => {
+  const source = fs.readFileSync(path.join(__dirname, "../program/app.js"), "utf8"), agent = fs.readFileSync(path.join(__dirname, "../program/agent_api.py"), "utf8");
+  const words = text => [...text.matchAll(/"([a-z-]+)"/g)].map(m=>m[1]).sort();
+  const listed = name => words(agent.match(new RegExp(`^${name} = [({]([^)}]*)`,"m"))[1]);
+  const keys = name => [...source.match(new RegExp(`const ${name} = \\{([^}]*)\\}`))[1].matchAll(/(?:^|,)\s*"?([a-z-]+)"?:/g)].map(m=>m[1]).sort();
+  assert.deepEqual(keys("COLORS"), listed("COLORS"));
+  assert.deepEqual(keys("CIRCUIT_ICONS"), listed("CIRCUIT_ICONS"));
+});
+
+test("a breaker offers what makes sense for it", () => {
+  const a = app(), p = panel();
+  a.configure(p);a.stubRendering();
+  const acts = (c,key) => [...a.breakerActions(c,key,true).matchAll(/data-do="(\w+)"/g)].map(m=>m[1]);
+  assert.deepEqual(acts(p.circuits[0],"5"),["seeOutlets","confirmBtn","moveBtn","moreBtn"]);
+  assert.deepEqual(acts(p.circuits[1],"6"),["assignOutlets","confirmBtn","moveBtn","moreBtn"]);
+  assert.deepEqual(acts(undefined,"7"),["focusName","markSpare","moveBtn","moreBtn"]);
+  a.setUnused("8","blank");
+  assert.deepEqual(acts(undefined,"8"),["markSpare","moreBtn"]);
+  a.configure(p,[],"viewer");
+  assert.deepEqual([acts(p.circuits[0],"5"),acts(undefined,"7")],[["seeOutlets","moreBtn"],["moreBtn"]]);
 });
 
 test("circuit details edited from the breaker map follow the table's rules", () => {

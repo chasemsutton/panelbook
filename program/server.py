@@ -32,7 +32,7 @@ else:
     import agent_api
 
 
-VERSION = "0.6.0-beta.14"
+VERSION = "0.6.0-beta.15"
 ROOT = Path(sys.executable if getattr(sys, "frozen", False) else __file__).resolve().parent
 PROGRAM_LAYOUT = ROOT.name.lower() == "program"
 APP_ROOT = ROOT.parent if PROGRAM_LAYOUT else ROOT
@@ -322,7 +322,8 @@ def validate_rooms(rooms):
         # Heights in inches from the floor, for whatever isn't as high as usual.
         for source, target, key, low in ([(source, door, "top", 1) for door, source in zip(doors, room["doors"])]
                                          + [(source, door, "bottom", 0) for door, source in zip(doors, room["doors"]) if door.get("kind") == "window"]
-                                         + [(source, counter, "top", 1) for counter, source in zip(counters, room["counters"])] + [(room, plan, "ceiling", 1)]):
+                                         + [(source, counter, "top", 1) for counter, source in zip(counters, room["counters"])]
+                                         + [(source, wall, "top", 1) for wall, source in zip(walls, room["walls"])] + [(room, plan, "ceiling", 1)]):
             if source.get(key) is not None:
                 if type(source[key]) is not int or not low <= source[key] <= 240:
                     raise ApiError(400, "Invalid height in a room plan.")
@@ -419,9 +420,12 @@ def validate_home(home):
             if not position.isdecimal() or not 1 <= int(position) <= spaces or breaker_type not in ("single", "double", "tandem", "quad"):
                 raise ApiError(400, "Invalid breaker type or position.")
         # Older v4 clients send only circuit.amps. Keep their payloads readable.
-        layout = {}
+        layout, allowed = {}, breaker_keys(spaces, types)
+        # Nothing is meant to be here: a spare breaker, or a blank space without one.
+        unused = panel.get("unused", {})
+        if not isinstance(unused, dict) or any(value not in ("spare", "blank") for value in unused.values()):
+            raise ApiError(400, "Invalid spare breaker.")
         if "ratings" in panel:
-            allowed = breaker_keys(spaces, types)
             ratings = panel["ratings"]
             if not isinstance(ratings, dict) or any(
                 key not in allowed or type(value) is not int or not 1 <= value <= 400
@@ -458,8 +462,11 @@ def validate_home(home):
                     raise ApiError(400, "Breaker and circuit do not match.")
                 amps = layout["ratings"].get(assignment)
             wire = validate_wire(circuit)
+            look = {key: circuit[key] for key in ("icon", "color") if circuit.get(key) is not None}
+            if look.get("icon", "outlet") not in tuple(agent_api.CIRCUIT_ICONS) or look.get("color", "none") not in agent_api.COLORS + ("none",):
+                raise ApiError(400, "Invalid circuit icon or color.")
             clean_circuits.append({"id": circuit["id"], "name": circuit["name"], "assignment": assignment, "voltage": voltage,
-                                   "amps": amps, "gauge": circuit["gauge"], **wire, "labelMode": circuit["labelMode"],
+                                   "amps": amps, "gauge": circuit["gauge"], **wire, **look, "labelMode": circuit["labelMode"],
                                    "verification": validate_verification(circuit.get("verification", {}), bool(assignment)),
                                    "protection": validate_protection(circuit.get("protection", {}))})
             if "previousAmps" in circuit:
@@ -467,6 +474,10 @@ def validate_home(home):
                 if type(previous) is not int or not 1 <= previous <= 400:
                     raise ApiError(400, "Invalid previous breaker rating.")
                 clean_circuits[-1]["previousAmps"] = previous
+        # A breaker that has a circuit is in use, and only a single space can be without a breaker.
+        unused = {key: value for key, value in unused.items() if key in allowed and key not in assignments and (value == "spare" or key.isdecimal())}
+        if unused:
+            layout["unused"] = unused
         point_ids, clean_points = set(), []
         for point in points:
             if not isinstance(point, dict) or not valid_id(point.get("id")) or point["id"] >= next_point or point["id"] in point_ids:
@@ -549,7 +560,10 @@ def validate_home(home):
             seen.add(cursor["id"])
             cursor = by_id.get(cursor["parentPanelId"])
     rooms = validate_rooms(home.get("rooms", []))
-    return {"name": home["name"].strip(), "panels": clean_panels, "rooms": rooms, "floors": validate_floors(home.get("floors", []), rooms)}
+    if type(home.get("autoColors", False)) is not bool:
+        raise ApiError(400, "Invalid color setting.")
+    return {"name": home["name"].strip(), **({"autoColors": True} if home.get("autoColors") else {}),
+            "panels": clean_panels, "rooms": rooms, "floors": validate_floors(home.get("floors", []), rooms)}
 
 
 def connect_db(path):
@@ -656,9 +670,9 @@ def owner_of(db, home_id):
     return row["user_id"] if row else 0
 
 
-def create_home(db, user_id, name="Home", panels=None, rooms=(), floors=()):
+def create_home(db, user_id, name="Home", panels=None, rooms=(), floors=(), auto_colors=False):
     panels = panels or [initial_panel(secrets.randbelow(2**45) + 1)]
-    clean = validate_home({"name": name, "panels": panels, "rooms": list(rooms), "floors": list(floors)})
+    clean = validate_home({"name": name, "panels": panels, "rooms": list(rooms), "floors": list(floors), "autoColors": auto_colors})
     content = json.dumps(clean, separators=(",", ":"))
     require_space(db, user_id, content)
     cursor = db.execute("INSERT INTO homes(name,content) VALUES(?,?)", (clean["name"], content))
@@ -1620,8 +1634,9 @@ class PanelbookHandler(BaseHTTPRequestHandler):
                 copy["id"] = id_map[panel["id"]]
                 copy["parentPanelId"] = None if panel.get("parentPanelId") is None else id_map.get(panel["parentPanelId"])
                 mapped.append(copy)
-            clean = validate_home({"name": source.get("name"), "panels": mapped, "rooms": source.get("rooms", []), "floors": source.get("floors", [])})
-            imported.append(create_home(db, user_id, clean["name"], clean["panels"], clean["rooms"], clean["floors"]))
+            clean = validate_home({"name": source.get("name"), "panels": mapped, "rooms": source.get("rooms", []), "floors": source.get("floors", []),
+                                   "autoColors": source.get("autoColors", False)})
+            imported.append(create_home(db, user_id, clean["name"], clean["panels"], clean["rooms"], clean["floors"], clean.get("autoColors", False)))
         return imported
 
 
