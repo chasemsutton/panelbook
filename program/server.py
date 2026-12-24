@@ -31,7 +31,7 @@ else:
     import agent_api
 
 
-VERSION = "0.6.0-beta.11"
+VERSION = "0.6.0-beta.12"
 ROOT = Path(sys.executable if getattr(sys, "frozen", False) else __file__).resolve().parent
 PROGRAM_LAYOUT = ROOT.name.lower() == "program"
 APP_ROOT = ROOT.parent if PROGRAM_LAYOUT else ROOT
@@ -82,6 +82,12 @@ MAX_HOMES = 100
 MAX_ACCOUNT = 5 * 1024 * 1024
 SIGNUPS_PER_ADDRESS = 10
 SIGNUPS_PER_HOUR = 60
+# Cloudflare's own addresses (cloudflare.com/ips). It passes on who the visitor was just before its own.
+CLOUDFLARE = [ipaddress.ip_network(block) for block in (
+    "173.245.48.0/20 103.21.244.0/22 103.22.200.0/22 103.31.4.0/22 141.101.64.0/18 108.162.192.0/18 "
+    "190.93.240.0/20 188.114.96.0/20 197.234.240.0/22 198.41.128.0/17 162.158.0.0/15 104.16.0.0/13 "
+    "104.24.0.0/14 172.64.0.0/13 131.0.72.0/22 2400:cb00::/32 2606:4700::/32 2803:f800::/32 "
+    "2405:b500::/32 2405:8100::/32 2a06:98c0::/29 2c0f:f248::/32").split()]
 SPACES = range(2, 85, 2)
 MAX_CIRCUITS = 168
 QUIET_PATHS = ("/api/revisions", "/api/local/presence", "/api/status")
@@ -766,7 +772,13 @@ class PanelbookHandler(BaseHTTPRequestHandler):
         try:
             if self.server.secure_cookies and ipaddress.ip_address(address).is_private:
                 passed = [ipaddress.ip_address(part.strip()) for part in self.headers.get("X-Forwarded-For", "").split(",") if part.strip()]
-                return str(next((hop for hop in reversed(passed) if not hop.is_private), address))
+                passed = [getattr(hop, "ipv4_mapped", None) or hop for hop in passed]
+                hops = [hop for hop in reversed(passed) if not hop.is_private]
+                if len(hops) > 1 and any(hops[0] in block for block in CLOUDFLARE):
+                    hops.pop(0)
+                if hops and hops[0].version == 6:  # One connection has a whole /64 to itself.
+                    return str(ipaddress.ip_network("%s/64" % hops[0], strict=False))
+                return str(hops[0]) if hops else address
         except ValueError:
             pass
         return address
@@ -1078,7 +1090,7 @@ class PanelbookHandler(BaseHTTPRequestHandler):
                     self.server.login_failures = {who: at for who, at in self.server.login_failures.items() if at[-1] > recent}
                     attempts = [at for at in self.server.login_failures.get(key, []) if at > recent]
                     # One address can't go through many usernames either. A shared proxy address says too little for that.
-                    tried = 0 if ipaddress.ip_address(key[0]).is_private else sum(len(at) for who, at in self.server.login_failures.items() if who[0] == key[0])
+                    tried = 0 if ipaddress.ip_network(key[0]).is_private else sum(len(at) for who, at in self.server.login_failures.items() if who[0] == key[0])
                     if len(attempts) >= 8 or tried >= 40:
                         raise ApiError(429, "Too many sign-in attempts. Try again later.")
                 row = db.execute("SELECT id,password_hash FROM users WHERE username=? COLLATE NOCASE", (username,)).fetchone()

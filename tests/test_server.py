@@ -686,6 +686,14 @@ class ServerTests(unittest.TestCase):
             codes = {send("/api/login", {"username": "guess%d" % n, "password": "right"}, "9.9.9.9") for n in range(32)}
             self.assertEqual(codes, {401})
             self.assertEqual(send("/api/login", {"username": "guess", "password": "wrong"}, "9.9.9.9"), 429)
+            # Behind Cloudflare it's the visitor that counts, whichever Cloudflare address passes them on.
+            codes = [send("/api/login", {"username": "owner", "password": "wrong"}, "3.3.3.3, 4.4.4.4, 172.68.0.%d" % n) for n in range(9)]
+            self.assertEqual(codes, [401] * 8 + [429])
+            self.assertEqual(send("/api/login", {"username": "owner", "password": "right"}, "6.6.6.6, 172.68.0.1"), 200)
+            # Anyone else can't pass someone on, and an IPv6 visitor can't keep changing address.
+            self.assertEqual(send("/api/login", {"username": "owner", "password": "right"}, "6.6.6.6, 9.9.9.9"), 429)
+            codes = [send("/api/login", {"username": "owner", "password": "wrong"}, "2001:4860::%d, 2606:4700::1" % n) for n in range(1, 10)]
+            self.assertEqual(codes, [401] * 8 + [429])
 
     def setup_owner(self):
         owner = Client(self.base)

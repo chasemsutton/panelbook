@@ -104,7 +104,7 @@ Get the one-time first-account setup code from the container logs (`docker compo
 
 ### Limits on a server open to the internet
 
-Panelbook slows down password guessing and mass sign-ups by address, and limits how much each account can store. In HTTPS mode it reads the visitor's address from the `X-Forwarded-For` header, which the example NGINX configuration sets. If another proxy sits in front of NGINX, have NGINX restore the visitor's real address first (for example with `set_real_ip_from` and `real_ip_header`); otherwise visitors who arrive through the same proxy share one limit.
+Panelbook slows down password guessing and mass sign-ups by address, and limits how much each account can store. In HTTPS mode it reads the visitor's address from the `X-Forwarded-For` header, which the example NGINX configuration sets. Cloudflare in front of NGINX is recognized too. With any other proxy in front, have NGINX restore the visitor's real address first (for example with `set_real_ip_from` and `real_ip_header`); otherwise visitors who arrive through the same proxy share one limit.
 
 If you can reach the server from the internet, keep **Require a setup code for new accounts** on unless you want strangers to be able to register.
 
