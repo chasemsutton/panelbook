@@ -56,6 +56,42 @@ class DocumentTests(unittest.TestCase):
         self.assertEqual(apply(home, described, ADD_ONLY)[0], home)
         self.assertEqual(apply(home, described, ())[0], home)
 
+    def test_devices_can_share_a_gang_box_and_have_a_height(self):
+        room = {"rooms": [{"name": "Hall", "width": 120, "depth": 96}]}
+        at = {"room": "Hall", "wall": "south", "at": 60}
+        home, result = apply(empty_home(), {**room, "devices": [{**at, "kind": "switch", "name": "Porch", "gang": 2}, {**at, "kind": "switch", "name": "Hall light", "gang": 1, "height": 46},
+                                                                {**at, "kind": "outlet", "height": "1' 4\""}, {"room": "Hall", "kind": "switch", "wall": "north", "at": 20, "gang": 1}]})
+        points = {p["name"]: p for p in home["panels"][0]["points"]}
+        self.assertEqual(points["Porch"]["box"]["id"], points["Hall light"]["box"]["id"])
+        self.assertEqual([points[name]["box"]["place"] for name in ("Hall light", "Porch")], [0, 1])
+        self.assertEqual([points[name]["height"] for name in ("Hall light", "Porch")], [46, 46], "a box has one height")
+        outlet = next(p for p in home["panels"][0]["points"] if p["kind"] == "outlet")
+        self.assertEqual((outlet["height"], outlet.get("box")), (16, None))
+        self.assertEqual(len(result["warnings"]), 1)
+        self.assertIn("Nothing else is in this gang box", result["warnings"][0]["message"])
+        shown = {d["name"]: d for d in Book(home).describe()["devices"]}
+        self.assertEqual([(shown[name]["gang"], shown[name]["height"]) for name in ("Hall light", "Porch")], [(1, 46), (2, 46)])
+        self.assertNotIn("gang", shown[None])
+        # Everything can be sent back as it is, and two devices can trade places.
+        self.assertEqual(apply(home, json.loads(json.dumps(Book(home).describe())), ())[0], home)
+        again, _ = apply(home, {"devices": [{**at, "kind": "switch", "gang": 1, "name": "Porch"}, {**at, "kind": "switch", "gang": 2, "name": "Hall light"}]})
+        self.assertEqual([d["name"] for d in sorted((d for d in Book(again).describe()["devices"] if d.get("gang")), key=lambda d: d["gang"])], ["Porch", "Hall light"])
+        # Without names, their place in the box tells them apart.
+        plain = {"devices": [{**at, "kind": "switch", "gang": n, "breaker": None} for n in (1, 2, 3)]}
+        three, _ = apply(apply(empty_home(), room)[0], plain)
+        self.assertEqual(len(three["panels"][0]["points"]), 3)
+        self.assertEqual(apply(three, plain)[0], three)
+        error = refusal(home, {"devices": [{**at, "name": "Porch", "gang": 1}]})
+        self.assertIn("both number 1", error.problems[0]["message"])
+        self.assertEqual(error.problems[0]["at"], "devices[0].gang")
+        self.assertIn("another height", refusal(home, {"devices": [{**at, "name": "Closet", "kind": "switch", "gang": 3, "height": 50}]}, ADD_ONLY).problems[0]["message"])
+        self.assertIn("light itself", refusal(home, {"devices": [{**at, "name": "Lamp", "kind": "light", "gang": 3}]}).problems[0]["message"])
+        self.assertIn("1 to 240", refusal(home, {"devices": [{**at, "name": "Porch", "height": 300}]}).problems[0]["message"])
+        # Moving one takes it out, and the one that stays is no longer in a box.
+        moved, result = apply(home, {"devices": [{"room": "Hall", "name": "Porch", "wall": "east", "at": 40}]})
+        self.assertFalse([p for p in moved["panels"][0]["points"] if p.get("box") and p["name"]])
+        self.assertIn("taken out of the box", result["warnings"][0]["message"])
+
     def test_lengths_accept_common_ways_of_writing_them(self):
         for value, inches in ((150, 150), (12.4, 12), ("150", 150), ("12'", 144), ("12' 6\"", 150), ("12′ 6″", 150), ("12'6", 150), ("12 ft 6 in", 150),
                               ("12.5 feet", 150), ("6 1/2\"", 7), ("3.81 m", 150), ("381cm", 150), ("-2'", -24)):

@@ -75,6 +75,40 @@ class ServerTests(unittest.TestCase):
                 release = available_release()
                 self.assertEqual(release["version"] if release else None, expected)
 
+    def test_administrators_hear_about_new_versions(self):
+        import program.server as module
+        owner = self.setup_owner()
+        _, friend = self.add_user(owner, "friend")
+        releases = [{"tag_name": "v0.6.0-beta.9", "prerelease": True}, {"tag_name": "v0.6.0-beta.10", "prerelease": True},
+                    {"tag_name": "v0.7.0", "draft": True}, {"tag_name": "nonsense"}, {"tag_name": "v0.5.0.11"}]
+        with patch.object(module, "VERSION", "0.6.0-beta.9"), patch.object(module, "fetch_releases", return_value=releases) as fetch:
+            # This server only answers its own computer, which updates another way.
+            self.assertEqual(owner.request("/api/update/notice"), (200, {"checked": False, "release": None}))
+            self.server.local_mode = False
+            self.assertEqual(friend.request("/api/update/notice")[0], 403)
+            self.assertEqual(fetch.call_count, 0)
+            for _ in range(3):
+                code, answer = owner.request("/api/update/notice")
+            self.assertEqual((code, answer["checked"], answer["release"]["version"], answer["release"]["beta"]), (200, True, "0.6.0-beta.10", True))
+            self.assertTrue(answer["release"]["notes"].endswith("/releases/tag/v0.6.0-beta.10"))
+            owner.request("/api/update/notice/fresh")
+            self.assertEqual(fetch.call_count, 1)
+            # Opening the settings later asks again. If GitHub doesn't answer, the last answer stays.
+            self.server.update_state["at"] -= 3600
+            fetch.side_effect = OSError("offline")
+            code, answer = owner.request("/api/update/notice/fresh")
+            self.assertEqual((code, answer["checked"], answer["release"]["version"], fetch.call_count), (200, False, "0.6.0-beta.10", 2))
+            owner.request("/api/update/notice/fresh")
+            self.assertEqual(fetch.call_count, 2)
+            self.server.update_checks = False
+            self.assertEqual(owner.request("/api/update/notice/fresh")[1], {"checked": False, "release": None})
+        for current, tags, expected in (("0.6.0", ["v0.6.1-beta.1"], None), ("0.6.0", ["v0.6.1", "v0.6.0"], "0.6.1"),
+                                        ("0.6.0-beta.12", ["v0.6.0", "v0.6.0-beta.13"], "0.6.0"), ("0.6.0-beta.12", ["v0.6.0-beta.12", "v0.5.0.11"], None)):
+            with self.subTest(current=current), patch.object(module, "VERSION", current), \
+                 patch.object(module, "fetch_releases", return_value=[{"tag_name": tag, "prerelease": "-" in tag} for tag in tags]):
+                found = module.newer_release()
+                self.assertEqual(found and found["version"], expected)
+
     @unittest.skipUnless(os.name == "nt", "Windows process flags are required")
     def test_update_endpoint_starts_hidden_helper(self):
         local = Client(self.base)
@@ -790,12 +824,15 @@ class ServerTests(unittest.TestCase):
                 "counters": [{"id": 1, "x": 0, "y": 0, "w": 72, "h": 24}]}
         home["rooms"] = [{**room, "junk": True}]
         home["panels"][0]["points"][0]["spot"] = {"x": 24, "y": 0, "junk": 1}
-        home["panels"][0]["points"][1]["spot"] = {"x": 1, "y": 1}
+        home["panels"][0]["points"][0].update({"height": 44, "box": {"id": 7, "place": 1, "junk": 1}})
+        home["panels"][0]["points"][1].update({"spot": {"x": 1, "y": 1}, "box": {"id": 7, "place": 0}})
         self.assertEqual(owner.request(url, "PUT", home)[0], 200)
         saved = owner.request("/api/workspace")[1]["homes"][0]
         self.assertEqual(saved["rooms"], [room])
-        self.assertEqual(saved["panels"][0]["points"][0]["spot"], {"x": 24, "y": 0})
+        first = saved["panels"][0]["points"][0]
+        self.assertEqual((first["spot"], first["height"], first["box"]), ({"x": 24, "y": 0}, 44, {"id": 7, "place": 1}))
         self.assertNotIn("spot", saved["panels"][0]["points"][1], "an outlet without a room has no place on a plan")
+        self.assertNotIn("box", saved["panels"][0]["points"][1], "and shares no box there")
         code, result = owner.request("/api/import", "POST", {"version": 4, "scope": "home", "home": saved})
         self.assertEqual(code, 201)
         self.assertEqual(result["homes"][0]["rooms"], [room])
@@ -820,9 +857,13 @@ class ServerTests(unittest.TestCase):
             point[key] = bad
             self.assertEqual(owner.request(url, "PUT", saved)[0], 400, bad)
             point[key] = keep
-        for bad in [{"x": 1}, {"x": True, "y": 1}, {"x": 1, "y": 2401}, [1, 2]]:
-            saved["panels"][0]["points"][0]["spot"] = bad
-            self.assertEqual(owner.request(url, "PUT", saved)[0], 400, bad)
+        for key, bad in [("spot", {"x": 1}), ("spot", {"x": True, "y": 1}), ("spot", {"x": 1, "y": 2401}), ("spot", [1, 2]), ("height", 0), ("height", 241), ("height", True), ("height", "16"),
+                         ("box", 7), ("box", {"id": 0, "place": 0}), ("box", {"id": 7}), ("box", {"id": 7, "place": 6}), ("box", {"id": 7, "place": -1})]:
+            point = saved["panels"][0]["points"][0]
+            keep = point[key]
+            point[key] = bad
+            self.assertEqual(owner.request(url, "PUT", saved)[0], 400, (key, bad))
+            point[key] = keep
 
     def test_floors_keep_placements_and_drop_matches_whose_walls_are_gone(self):
         owner = self.setup_owner()

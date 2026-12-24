@@ -36,7 +36,17 @@ function app(runtime = {}) {
         selectKey=key=>{selectedKey=key;onSelect(key);};
         wireTapSelection(grid);
       },
-      testDrag(grid,onMove,onSelect=()=>{}) { selectKey=onSelect; moveTo=onMove; wireDrag(grid); },
+      reopen(drafts) {
+        savedHomes=new Map(workbook.homes.map(h=>[h.id,homeSnapshot(h)]));
+        const now=homeSnapshot(workbook.homes[0]);
+        for(const [i,change] of drafts.entries()){const mine=JSON.parse(now);change(mine);localStorage.setItem(draftPrefix()+"old"+i,JSON.stringify([{id:workbook.homes[0].id,base:now,mine:JSON.stringify(mine)}]));}
+        const taken=takeDrafts();clearTimeout(draftTimer);
+        return {taken,attached:state===workbook.homes[0].panels.find(p=>p.id===state.id),unsaved:unsavedEdits(),left:Object.keys(localStorage).filter(key=>!key.endsWith(draftTab)).length};
+      },
+      whyNotMove, withDots, fillSlots, gather, share, takeOut, joinNear, neighborOf, boxesOf, heightOf, boxmates, shapeOf, cellAt, onSide, wallFrame, wallName, wallOrder, wallChoices, planSnapshot, restorePlan, roomEntries, typeIn:field=>{typingIn=field;},
+      testDrag(grid,onMove,onSelect=()=>{},onPreview=()=>{}) {
+        selectKey=onSelect; moveTo=onMove; showMovePreview=onPreview; hideMovePreview=()=>onPreview(); wireDrag(grid);
+      },
       configure(panel,otherPanels=[],role="owner") {
         state=normalizeRatings(panel);otherPanels.forEach(normalizeRatings);workbook.homes[0].panels=[panel,...otherPanels];workbook.homes[0].role=role;
         workbook.selectedPanelId=panel.id;currentUser={username:"tester",isLocal:false};detailCircuitId=panel.circuits[0]?.id;
@@ -48,6 +58,46 @@ function app(runtime = {}) {
     };`), context);
   return { ...context.app, document, prompts, cancel:()=>context.confirm=()=>false };
 }
+
+test("crowded outlets shrink to dots, and all do once many have to", () => {
+  const a = app(), entry = (key, x, y = 0) => ({ key, p: { kind: "outlet" }, c: { assignment: "7" }, at: { x, y } });
+  const dots = (entries, scale, marks, pick) => a.withDots(entries, scale, marks, pick).filter(e => e.dot).map(e => e.key + (e.dot === "lit" ? "*" : "")).join();
+  const row = [entry("a", 0), entry("b", 4), ...["c", "d", "e", "f", "g", "h"].map((key, i) => entry(key, 100 + i * 60))];
+  // Two in one place, with room around them: only those two, until it is seen from far away.
+  assert.equal(dots(row, 1, { small: true }), "a,b");
+  assert.equal(dots(row, 1.5, { small: true }), "a,b,c,d,e,f,g,h");
+  assert.equal(dots(row.slice(2), 1.5, { small: true }), "");
+  // Up close the numbers matter more, so it takes most of them.
+  assert.equal(dots(row.slice(0, 4), .5), "a,b");
+  assert.equal(dots(row.slice(0, 2), .5), "a,b");
+  // What is lit up keeps its number and pushes others aside. The one that was tapped always stays whole.
+  const pick = { kind: "spot", id: "a", mates: ["a", "c"] };
+  assert.equal(dots(row, 1, { small: true }, pick), "b");
+  assert.equal(dots(row, 1.5, { small: true }, { ...pick, mates: ["a", "b", "c"] }), "b*,c*");
+  assert.equal(a.withDots(row, 1.5, { small: true }, pick).length, row.length);
+  // A dot is still easy to hit, and looks filled in only once its breaker is known.
+  const [dot] = a.withDots(row, 1.5, { small: true });
+  assert.ok(a.markOf(dot, dot.at, 1.5).w < a.markOf(row[0], row[0].at, 1.5).w);
+});
+
+test("a redraw leaves the field someone is typing in alone", () => {
+  const a = app(), p = panel(), fields = {};
+  a.configure(p);
+  const row = { dataset: { key: "5" }, classList: { toggle() {} }, querySelector: name => field(name) };
+  const field = name => fields[name] ??= { value: "", textContent: "", style: { setProperty() {} }, classList: { toggle() {} }, setAttribute() {}, parentElement: row, querySelector: field };
+  const redraw = () => a.fillSlots({ querySelectorAll: () => [row] });
+  redraw();
+  assert.deepEqual([fields[".slot-name"].value, fields[".slot-amps"].value], ["Kitchen", 20]);
+  for (const [name, typed, other, shown] of [[".slot-name", "Kitchen and d", ".slot-amps", 20], [".slot-amps", "1", ".slot-name", "Kitchen"]]) {
+    fields[name].value = typed;
+    a.typeIn(fields[name]);
+    redraw();
+    assert.deepEqual([fields[name].value, fields[other].value], [typed, shown]);
+  }
+  a.typeIn(null);
+  redraw();
+  assert.deepEqual([fields[".slot-name"].value, fields[".slot-amps"].value], ["Kitchen", 20]);
+});
 
 function panel() {
   return { id: 1, name: "Main panel", kind: "main", parentPanelId: null, parentCircuitId: null,
@@ -65,28 +115,29 @@ const target = (id, field, value, point = false) => ({
     classList: { toggle() {} }, querySelector: () => ({ textContent: "" }) }),
 });
 
-function dragHarness(mode="breaker", role="owner") {
-  const timers=new Map(), handlers={}, options={}, classes=new Set(), ghosts=new Set(), moves=[], selections=[];
+function dragHarness(mode="breaker", role="owner", grip=false) {
+  const timers=new Map(), handlers={}, options={}, classes=new Set(), ghosts=new Set(), moves=[], selections=[], previews=[];
   let now=0, timerId=0;
   const a=app({
     setTimeout(fn,delay) { const id=++timerId; timers.set(id,{fn,at:now+delay}); return id; },
     clearTimeout(id) { timers.delete(id); },
     requestAnimationFrame() { return 1; }, cancelAnimationFrame() {},
-    window:{matchMedia:()=>({matches:false}),innerHeight:900,addEventListener(type,fn){handlers[type]=fn;}},
+    window:{matchMedia:()=>({matches:false}),innerHeight:900,innerWidth:400,addEventListener(type,fn){handlers[type]=fn;}},
   });
   a.configure(panel(),[],role);
   const source={dataset:{key:"5"},querySelector:()=>null,
     classList:{add(...names){names.forEach(n=>classes.add(n));},remove(...names){names.forEach(n=>classes.delete(n));}}};
-  const destination={dataset:{key:"6"},classList:{add(){},remove(){}}};
-  const target={closest:selector=>selector==="[data-key]"?source:target,matches:()=>false,setPointerCapture(){}};
+  source.classList.toggle=()=>{};
+  const destination={dataset:{key:"6"},classList:{add(){},remove(){},toggle(){}}};
+  const target={closest:selector=>selector==="[data-key]"?source:selector===".grip"&&!grip?null:target,matches:()=>false,setPointerCapture(){}};
   a.document.elementFromPoint=x=>({closest:()=>x>150?destination:source});
   a.document.querySelector=()=>({});
   a.document.addEventListener=(type,fn)=>handlers[type]=fn;
-  a.document.createElement=()=>({style:{},remove(){ghosts.delete(this);}});
-  a.document.body={append:ghost=>ghosts.add(ghost)};
+  a.document.createElement=()=>({style:{},offsetWidth:100,remove(){ghosts.delete(this);}});
+  a.document.body={append:ghost=>ghosts.add(ghost),classList:{add(){},remove(){}}};
   a.document.getElementById("dragMode").value=mode;
-  a.testDrag({addEventListener(type,fn,opts){handlers[type]=fn;options[type]=opts;},removeEventListener(){}},(...args)=>moves.push(args),key=>selections.push(key));
-  return {classes,ghosts,moves,selections,options,
+  a.testDrag({addEventListener(type,fn,opts){handlers[type]=fn;options[type]=opts;},removeEventListener(){}},(...args)=>moves.push(args),key=>selections.push(key),(...args)=>previews.push(args));
+  return {classes,ghosts,moves,selections,options,previews,
     fire(type,overrides={}) {
       const event={button:0,isPrimary:true,pointerId:1,clientX:100,clientY:100,target,
         touches:[{}],cancelable:true,defaultPrevented:false,preventDefault(){this.defaultPrevented=true;},...overrides};
@@ -103,11 +154,11 @@ test("mouse and touch moves require a stationary hold before dragging in either 
     h.advance(399);
     h.fire("pointermove",{clientX:103,pointerType});
     assert.equal(h.ghosts.size,0);
-    assert.equal(h.classes.has("drag-ready"),false);
+    assert.equal(h.classes.has("dragging"),false);
     h.advance(1);
-    assert.equal(h.classes.has("drag-ready"),true);
-    h.fire("pointermove",{clientX:200,pointerType});
+    assert.equal(h.classes.has("dragging"),true);
     assert.equal(h.ghosts.size,1);
+    h.fire("pointermove",{clientX:200,pointerType});
     h.fire("pointerup",{clientX:200,pointerType});
     assert.deepEqual(h.moves,[["5","6",mode]]);
     assert.equal(h.ghosts.size,0);
@@ -135,6 +186,34 @@ test("quick taps, early swipes, and canceled holds never move a breaker",()=>{
   assert.equal(h.classes.size,0);
 });
 
+test("the drag handle needs a shorter hold on a phone and none with a mouse, and a tap does nothing",()=>{
+  let h=dragHarness("circuit","owner",true);
+  h.fire("pointerdown",{pointerType:"touch"});h.advance(249);assert.equal(h.ghosts.size,0);
+  h.advance(1);assert.equal(h.ghosts.size,1);
+  h.fire("pointerup",{clientX:200,pointerType:"touch"});
+  assert.deepEqual(h.moves,[["5","6","circuit"]]);
+  h=dragHarness("circuit","owner",true);
+  h.fire("pointerdown",{pointerType:"mouse"});h.advance(1000);assert.equal(h.ghosts.size,0);
+  h.fire("pointermove",{clientX:103,pointerType:"mouse"});assert.equal(h.ghosts.size,0);
+  h.fire("pointermove",{clientX:105,pointerType:"mouse"});assert.equal(h.ghosts.size,1);
+  h.fire("pointerup",{clientX:200,pointerType:"mouse"});assert.equal(h.moves.length,1);
+  h=dragHarness("circuit","owner",true);
+  h.fire("pointerdown",{pointerType:"mouse"});h.fire("pointerup",{pointerType:"mouse"});
+  assert.deepEqual([h.moves.length,h.selections.length,h.ghosts.size],[0,0,0]);
+});
+
+test("a drag explains why something can't go on a position",()=>{
+  const a=app(),p=panel();p.types={9:"double"};
+  p.circuits.push({id:3,name:"Range",assignment:"9/11",voltage:240,amps:40,gauge:"8",labelMode:"circuits"});
+  a.configure(p);
+  assert.equal(a.whyNotMove("5","6","circuit"),"");
+  assert.equal(a.whyNotMove("5","9/11","circuit"),"Needs a 120 V breaker");
+  assert.equal(a.whyNotMove("9/11","6","circuit"),"Needs a 240 V breaker");
+  assert.equal(a.whyNotMove("7","6","circuit"),"No circuit here to move");
+  assert.equal(a.whyNotMove("9/11","6","breaker"),"");
+  assert.equal(a.whyNotMove("9/11","24","breaker"),"Not enough room to swap here");
+});
+
 test("viewers and inputs already editing amperage cannot start a held drag",()=>{
   for(const viewer of [true,false]){
     const h=dragHarness("breaker",viewer?"viewer":"owner");
@@ -156,7 +235,8 @@ test("touch swipes stay native and do not select; only held single-finger moves 
   assert.equal(h.fire("touchmove").defaultPrevented,false);
   assert.deepEqual(h.selections,[]);
   h.fire("pointerdown",{pointerType:"touch"});h.advance(400);
-  assert.deepEqual(h.selections,["5"]);
+  // Holding lifts it without changing what is selected.
+  assert.deepEqual([h.ghosts.size,h.selections.length],[1,0]);
   assert.equal(h.fire("touchmove").defaultPrevented,true);
   assert.equal(h.fire("touchmove",{cancelable:false}).defaultPrevented,false);
   h.fire("touchstart",{touches:[{},{}]});
@@ -702,6 +782,97 @@ test("an outlet can be on the outside of an outer wall", () => {
   assert.deepEqual(plain(p.spot),{x:156,y:60,face:"east"},"it goes along when the wall moves");
 });
 
+// A home with one 12 by 10 foot room and these devices in it: [kind, x, y, more].
+function furnished(a, devices, change = () => {}) {
+  const room = { ...roomOf(a, 1, 144, 120), name: "Den", doors: [], counters: [] };
+  change(room);
+  const points = devices.map(([kind, x, y, more = {}], i) => ({ id: i + 1, circuitId: null, name: "", kind, number: i + 1, room: "Den", location: "", spot: { x, y }, verification: a.assertVerification({}, false), protection: null, ...more }));
+  a.configure({ ...panel(), points, nextPointId: points.length + 1 });
+  a.plans([room]);
+  return { room, entries: () => a.roomEntries("Den"), key: i => a.roomEntries("Den").find(e => e.p.id === i) };
+}
+
+test("devices share a gang box in order, or sit one above the other", () => {
+  const a = app(), at = { id: 9 };
+  const { room, entries } = furnished(a, [["switch", 60, 0, { box: { ...at, place: 1 } }], ["switch", 60, 0, { box: { ...at, place: 0 } }], ["outlet", 60, 0], ["outlet", 100, 0], ["light", 72, 60]]);
+  const units = a.gather(room, entries());
+  assert.equal(units.length, 3);
+  const [pair] = units.filter(e => e.rows);
+  assert.deepEqual(plain(pair.rows.map(row => row.map(e => e.p.id))), [[2, 1], [3]], "the box on top, then the outlet below it");
+  // Seen from the front, left to right turns around on the walls across from it.
+  const order = (x, y) => { const spot = { x, y }, row = [["switch", 1], ["outlet", 2]].map(([kind, id]) => ({ p: { id, kind, spot } })), mark = a.markOf({ rows: [row] }, a.anchorOf(room, spot), 1); return [mark.w > mark.h, mark.cells.map(c => c.e.p.id).join()]; };
+  assert.deepEqual(plain([order(60, 0), order(60, 120), order(144, 60), order(0, 60)]), [[true, "1,2"], [true, "2,1"], [false, "1,2"], [false, "2,1"]]);
+  // A tap picks the one that was tapped, in the box and in the row below it.
+  const mark = a.markOf(pair, pair.at, .5), hit = (dx, dy) => a.cellAt(pair, mark, { x: mark.x + dx * .5, y: mark.y + dy * .5 }).e.p.id;
+  assert.deepEqual([hit(-12, -10), hit(12, -10), hit(0, 10)], [2, 1, 3]);
+  assert.equal(a.cellAt(pair, mark, { x: mark.x + 100, y: mark.y }).missed > 30, true);
+});
+
+test("dropping a device on another one shares its box, or puts it above or below", () => {
+  const a = app(), { room, entries, key } = furnished(a, [["switch", 60, 0], ["switch", 30, 0], ["outlet", 100, 0], ["light", 20, 0], ["switch", 60, 120]]);
+  const drop = (id, x, y = 0) => { for (const e of a.boxmates(key(id))) e.p.spot = { x, y }; return a.joinNear(room, a.boxmates(key(id)), entries(), .5); };
+  assert.equal(drop(2, 72), "", "a foot away it stays on its own");
+  assert.equal(drop(2, 57), "Let go to share a box");
+  assert.deepEqual(plain(a.boxmates(key(1)).map(e => e.p.id)), [2, 1], "from the left, it goes on the left");
+  assert.deepEqual(plain(key(2).p.spot), { x: 60, y: 0 });
+  assert.equal(drop(3, 63), "Let go to put it below");
+  assert.deepEqual(plain([key(3).p.spot, !!key(3).p.box]), [{ x: 60, y: 0 }, false]);
+  assert.equal(drop(4, 60), "Let go to put it above", "a light goes in no box");
+  assert.equal(drop(5, 60, 120), "", "the wall across the room is somewhere else");
+  // Dragging a box takes all of it along, and undo puts everything back.
+  const before = a.planSnapshot("Den");
+  assert.equal(drop(1, 20), "");
+  assert.deepEqual(plain([key(1).p.spot, key(2).p.spot]), [{ x: 20, y: 0 }, { x: 20, y: 0 }]);
+  a.restorePlan(before);
+  assert.deepEqual(plain([key(1).p.spot, key(2).p.box]), [{ x: 60, y: 0 }, plain(before.spots.find(([k]) => k === key(2).key)[1].box)]);
+  // Out of the box again, clear of the one that stays. That one has no box any more.
+  a.takeOut(room, key(2), 20);
+  assert.deepEqual([key(2).p.spot.y, !!key(2).p.box, !!key(1).p.box], [0, false, false]);
+  assert.ok(key(2).p.spot.x <= 40);
+  // Moving to another room leaves the box as well as the place.
+  a.share([key(2)], [key(1)], 0);
+  a.setRoom(key(2).p, "Hall");
+  assert.equal(entries().length, 4);
+  assert.equal(a.boxmates(key(1)).length, 1);
+});
+
+test("heights are the usual ones until someone enters them", () => {
+  const counter = room => room.counters.push({ id: 1, x: 60, y: 0, w: 84, h: 25 });
+  const a = app(), { room, entries, key } = furnished(a, [["outlet", 20, 0], ["switch", 40, 0], ["outlet", 100, 0], ["light", 50, 0], ["outlet", 100, 0, { spot: { x: 100, y: 0, face: "north" } }], ["outlet", 20, 0, { height: 40 }]], counter);
+  const high = id => a.heightOf(room, a.boxmates(key(id)));
+  assert.deepEqual([1, 2, 3, 4, 5, 6].map(high), [16, 48, 44, 72, 16, 40], "above a counter it is higher, but not behind that wall");
+  // One next to it can share its box, unless both heights are known and differ.
+  assert.equal(a.neighborOf(room, [key(1)], entries()).row[0].p.id, 6);
+  key(1).p.height = 16;
+  assert.equal(a.neighborOf(room, [key(1)], entries()), null);
+  delete key(1).p.height;
+  a.share([key(1)], [key(6)], 0);
+  assert.deepEqual([key(1).p.height, key(6).p.height], [40, 40], "a box has one height");
+  for (const bad of [{ height: 0 }, { height: 1.5 }, { height: "16" }, { box: { id: 1 } }, { box: { id: 1, place: 6 } }, { box: 3 }])
+    assert.throws(() => a.assertPanel({ ...panel(), points: [{ ...panel().points[0], room: "Den", spot: { x: 1, y: 2 }, ...bad }] }), /height|gang/);
+  const kept = a.assertPanel({ ...panel(), points: [{ ...panel().points[0], room: "Den", spot: { x: 1, y: 2 }, height: 44, box: { id: 5, place: 2, junk: 1 } }] }).points[0];
+  assert.deepEqual(plain([kept.height, kept.box]), [44, { id: 5, place: 2 }]);
+  assert.equal(a.assertPanel({ ...panel(), points: [{ ...panel().points[0], room: "Den", height: 44, box: { id: 5, place: 2 } }] }).points[0].box, undefined, "off the plan there is no box");
+});
+
+test("a wall is seen from the side someone stands on", () => {
+  const a = app(), { room, entries } = furnished(a, [["outlet", 20, 0], ["outlet", 100, 0, { spot: { x: 100, y: 0, face: "north" } }], ["switch", 20, 120], ["outlet", 144, 30]]);
+  const [north, east, south] = room.walls, see = (wall, away) => a.onSide(room, wall, away, entries()).map(b => [b.row[0].p.id, Math.round(b.u)]);
+  assert.deepEqual(plain([see(north, false), see(north, true)]), [[[1, 20]], [[2, 44]]], "from outside, left and right trade places");
+  assert.deepEqual(plain([see(south, false), see(east, false)]), [[[3, 124]], [[4, 30]]]);
+  assert.deepEqual(plain(room.walls.map(w => a.wallName(room, w))), ["North wall", "East wall", "South wall", "West wall"]);
+  assert.deepEqual(plain(a.wallOrder(room).map(w => w.id)), [1, 2, 3, 4], "turning right goes clockwise");
+  assert.deepEqual(plain(a.wallChoices("Den", north.id).map(s => s.label)), ["Den", "Outside"]);
+  // Next to another room, the other side is that room's own wall.
+  const rooms = [room, { ...roomOf(a, 2, 144, 100), name: "Porch", doors: [], counters: [] }], floor = { id: 1, name: "1st floor", rooms: [{ room: 1, x: 0, y: 0, turn: 0 }, { room: 2, x: 0, y: -110, turn: 0 }], joins: [{ id: 1, kind: "wall", a: 1, aw: 1, ae: 0, b: 2, bw: 3, be: 0 }] };
+  a.plans(rooms, [floor]);
+  assert.deepEqual(plain(a.wallChoices("Den", south.id).map(s => s.label)), ["Den", "Outside"]);
+  assert.deepEqual(plain(a.wallChoices("Den", north.id).map(s => [s.label, s.wall, s.away])), [["Den", 1, false], ["Porch", 3, false], ["Outside", 1, true]], "outside stays while something is there");
+  room.walls.push({ id: 5, x1: 60, y1: 0, x2: 60, y2: 80 });
+  assert.deepEqual(plain([a.wallName(room, room.walls[4]), ...a.wallChoices("Den", 5).map(s => s.label)]).sort(), ["East side", "Inside wall", "West side"]);
+  assert.equal(a.wallOrder(room).at(-1).id, 5, "a wall inside the room comes last");
+});
+
 test("the house comes first and other buildings only count when they are near", () => {
   const a = app(), at = (id,x,y,w,h) => { const r=roomOf(a,id,w,h);for(const wall of r.walls){wall.x1+=x;wall.x2+=x;wall.y1+=y;wall.y2+=y;}return {id,plan:{name:"Room "+id},room:r}; };
   const house = [at(1,0,0,144,120),at(2,144,0,144,120)], barn = at(3,1400,0,600,500), rooms = [barn,...house];
@@ -1127,6 +1298,21 @@ test("panels from 2 to 84 spaces are accepted", () => {
     p.spaces = spaces; p.circuits = []; p.points = []; p.ratings = {};
     assert.throws(() => a.assertPanel(p));
   }
+});
+
+test("edits after a reload always go to the home that gets saved", () => {
+  const storage = () => Object.defineProperties({}, {
+    setItem: { value(key, text) { this[key] = text; } }, getItem: { value(key) { return this[key]; } }, removeItem: { value(key) { delete this[key]; } },
+  });
+  // The save got through, but the page closed before it cleared its own copy.
+  const same = app({ localStorage: storage() });
+  same.configure(panel());
+  assert.deepEqual(plain(same.reopen([() => {}])), { taken: 0, attached: true, unsaved: false, left: 0 });
+  // The save didn't get through.
+  const newer = app({ localStorage: storage() });
+  newer.configure(panel());
+  assert.deepEqual(plain(newer.reopen([home => { home.panels[0].name = "Garage panel"; }])), { taken: 1, attached: true, unsaved: true, left: 0 });
+  assert.equal(newer.homePanels()[0].name, "Garage panel");
 });
 
 test("a deletion can be undone until something else changes", () => {

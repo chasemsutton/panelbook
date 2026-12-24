@@ -19,6 +19,7 @@ services:
       - /tmp:rw,nosuid,noexec,size=64m
     environment:
       - PANELBOOK_PUBLIC_SCHEME
+      - PANELBOOK_UPDATE_CHECK
     volumes:
       - panelbook-data:/data
     ports:

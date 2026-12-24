@@ -16,6 +16,7 @@ import sys
 import threading
 import time
 import webbrowser
+import urllib.parse
 import urllib.request
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -31,7 +32,7 @@ else:
     import agent_api
 
 
-VERSION = "0.6.0-beta.12"
+VERSION = "0.6.0-beta.13"
 ROOT = Path(sys.executable if getattr(sys, "frozen", False) else __file__).resolve().parent
 PROGRAM_LAYOUT = ROOT.name.lower() == "program"
 APP_ROOT = ROOT.parent if PROGRAM_LAYOUT else ROOT
@@ -95,6 +96,10 @@ PUBLIC_POSTS = ("/api/setup", "/api/setup/local", "/api/login", "/api/register")
 REQUEST_TIMEOUT = 30
 MAX_ID = 2**53 - 1
 RELEASES_URL = "https://api.github.com/repos/chasemsutton/panelbook/releases?per_page=30"
+RELEASE_PAGE = "https://github.com/chasemsutton/panelbook/releases/tag/"
+# How old an answer about new versions may be: usually, when an administrator opens the settings, and after a failure.
+UPDATE_AGE = 12 * 60 * 60
+UPDATE_AGE_FRESH = 10 * 60
 
 
 def version_tuple(value):
@@ -102,10 +107,37 @@ def version_tuple(value):
     return tuple(int(part or 0) for part in match.groups()) if match else None
 
 
-def available_release():
+def fetch_releases():
     request = urllib.request.Request(RELEASES_URL, headers={"Accept": "application/vnd.github+json", "User-Agent": "Panelbook/" + VERSION})
     with urllib.request.urlopen(request, timeout=15) as response:
-        releases = json.load(response)
+        return json.load(response)
+
+
+def release_order(tag):
+    """Sorts versions, with 0.6.0-beta.9 before 0.6.0-beta.10 and both before 0.6.0."""
+    number, _, beta = str(tag).partition("-")
+    version = version_tuple(number)
+    if version is None or (beta and not re.fullmatch(r"[a-z]+\.\d+", beta)):
+        return None
+    return version, (0, int(beta.split(".")[1])) if beta else (1, 0)
+
+
+def newer_release():
+    """The newest release after this one, for a server that is updated by hand. Betas are only offered to betas."""
+    current = release_order(VERSION)
+    found = []
+    for release in fetch_releases():
+        order = release_order(release.get("tag_name", ""))
+        beta = bool(release.get("prerelease")) or "-" in str(release.get("tag_name", ""))
+        if release.get("draft") or order is None or order <= current or (beta and "-" not in VERSION):
+            continue
+        found.append((order, {"version": release["tag_name"].lstrip("v"), "beta": beta,
+                              "notes": RELEASE_PAGE + urllib.parse.quote(release["tag_name"])}))
+    return max(found, key=lambda item: item[0])[1] if found else None
+
+
+def available_release():
+    releases = fetch_releases()
     current = version_tuple(VERSION.split("-", 1)[0])
     for release in sorted(releases, key=lambda item: version_tuple(item.get("tag_name", "")) or (0, 0, 0, 0), reverse=True):
         version = version_tuple(release.get("tag_name", ""))
@@ -430,7 +462,19 @@ def validate_home(home):
                 if type(point["number"]) is not int or not 1 <= point["number"] <= 9999:
                     raise ApiError(400, "Invalid outlet number.")
                 extra["number"] = point["number"]
+            # Inches from the floor to its middle.
+            if point.get("height") is not None:
+                if type(point["height"]) is not int or not 1 <= point["height"] <= 240:
+                    raise ApiError(400, "Invalid outlet height.")
+                extra["height"] = point["height"]
             spot = {"spot": validate_spot(point["spot"])} if room.strip() and point.get("spot") is not None else {}
+            # Devices with the same box id share one gang box, in order from left to right.
+            box = point.get("box")
+            if box is not None:
+                if not isinstance(box, dict) or not valid_id(box.get("id")) or type(box.get("place")) is not int or not 0 <= box["place"] < 6:
+                    raise ApiError(400, "Invalid gang box.")
+                if spot:
+                    spot["box"] = {"id": box["id"], "place": box["place"]}
             clean_points.append({**({"room": room.strip()} if room.strip() else {}), **extra, **spot, "id": point["id"], "circuitId": circuit_id, "name": point["name"], "location": point["location"],
                                  "verification": validate_verification(point.get("verification", {}), circuit_id is not None),
                                  "protection": validate_protection(point["protection"]) if point.get("protection") is not None else None})
@@ -640,9 +684,24 @@ class PanelbookServer(ThreadingHTTPServer):
         self.presence_seen = False
         self.presence_empty_since = None
         self.presence_thread = None
+        self.update_checks = os.environ.get("PANELBOOK_UPDATE_CHECK", "on").strip().lower() not in ("off", "0", "no", "false")
+        self.update_lock = threading.Lock()
+        self.update_state = {"at": 0, "ok": False, "release": None}
         with database(db_path) as db:
             row = db.execute("SELECT auto_close FROM users WHERE is_local=1").fetchone()
             self.auto_close_enabled = bool(row and row["auto_close"])
+
+    def newer_version(self, fresh=False):
+        """What GitHub last said about new versions. It is only asked for an administrator, and not often."""
+        with self.update_lock:
+            state = self.update_state
+            if time.time() - state["at"] > (UPDATE_AGE_FRESH if fresh or not state["ok"] else UPDATE_AGE):
+                try:
+                    self.update_state = {"at": time.time(), "ok": True, "release": newer_release()}
+                except Exception as error:
+                    print("Could not check for a new version: %s" % error, file=sys.stderr)
+                    self.update_state = {**state, "at": time.time(), "ok": False}
+            return self.update_state
 
     def set_auto_close(self, enabled):
         with self.presence_lock:
@@ -968,6 +1027,18 @@ class PanelbookHandler(BaseHTTPRequestHandler):
                 except Exception as error:
                     raise ApiError(503, "Could not check GitHub releases: %s" % error)
                 self.json_response({"release": None if release is None else {"version": release["version"]}})
+                return
+            if path in ("/api/update/notice", "/api/update/notice/fresh"):
+                user = self.require_user(db)
+                if not user["is_admin"]:
+                    raise ApiError(403, "Only an administrator can check for new versions.")
+                # The Windows app has its own button for this.
+                if self.server.local_mode or not self.server.update_checks:
+                    self.json_response({"checked": False, "release": None})
+                    return
+                db.commit()  # Nobody else should wait for GitHub.
+                state = self.server.newer_version(path.endswith("fresh"))
+                self.json_response({"checked": state["ok"], "release": state["release"]})
                 return
             if path == "/api/status":
                 user = self.session(db)

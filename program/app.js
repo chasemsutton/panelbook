@@ -93,8 +93,8 @@
   const isUnsaved = h => h.role!=="viewer" && savedHomes.has(h.id) && homeSnapshot(h)!==savedHomes.get(h.id);
   const unsavedEdits = () => workbook.homes.some(isUnsaved);
   function midEdit(typing=true) {
-    const live=["planDialog","houseDialog","apiDialog"],field=document.activeElement;
-    return !!(planView?.drag || planView?.pinch || houseView?.drag || houseView?.pinch || document.querySelector(".dragging,.drag-ready"))
+    const live=["planDialog","houseDialog","wallDialog","apiDialog"],field=document.activeElement;
+    return !!(planView?.drag || planView?.pinch || houseView?.drag || houseView?.pinch || wallView?.drag || document.querySelector(".dragging"))
       || [...document.querySelectorAll("dialog[open]")].some(d=>!live.includes(d.id))
       || typing && !!field?.matches?.("input:not([type=checkbox],[type=radio],[readonly]),textarea,select") && !field.closest("#apiDialog");
   }
@@ -103,8 +103,16 @@
     selected=selected<=state.spaces?owner(selected):1;
     if(planView){planView.history=[];if(planView.pick&&!planItem())planView.pick=null;}
     if(houseView)Object.assign(houseView,{history:[],pick:null,first:null});
+    if(wallView)wallView.history=[];
     renderAll();
   }
+  // What is typed in a field only counts once the field is left, so nothing may redraw it before that.
+  let typingIn=null, lastTyped=0;
+  function leaveField() {
+    const field=document.activeElement;
+    if(field?.matches?.("input:not([type=search]),textarea") && !field.closest("#apiDialog,#signInDialog"))field.blur();
+  }
+  const layoutOf = panel => JSON.stringify([panel.id,panel.spaces,panel.types]);
   let pulling=false;
   async function pullChanges() {
     if(pulling || !currentUser || document.hidden || document.body.classList.contains("locked") || el("signInDialog").open || midEdit())return;
@@ -206,8 +214,10 @@
     return merged;
   }
   // Someone else saved first. Take their version, put this page's edits on top, and save again.
+  // Waits for a pause in the typing, but not for a field that was only left open.
   async function whenCalm() {
-    for(let wait=0;midEdit(wait<12);wait++)await new Promise(resolve=>setTimeout(resolve,250));
+    const start=Date.now();
+    while(midEdit(Date.now()-Math.max(start,lastTyped)<3000))await new Promise(resolve=>setTimeout(resolve,250));
   }
   async function mergeHome(homeId) {
     await whenCalm();
@@ -215,6 +225,9 @@
     await whenCalm();
     const theirs=homes.find(h=>h.id===homeId),mine=workbook.homes.find(h=>h.id===homeId);
     if(!theirs || !mine || theirs.role==="viewer")throw refusal("You can no longer change this home.");
+    // The fields on the breakers stay through a redraw. Any other is replaced, so take in what it says first.
+    const there=theirs.panels.find(p=>p.id===state.id);
+    if(home()===mine && !(document.activeElement?.closest?.("#panelGrid") && there && layoutOf(there)===layoutOf(state)))leaveField();
     for(const panel of theirs.panels)normalizeRatings(panel);
     const snapshot=homeSnapshot(theirs);
     const merged=mergeHomes(JSON.parse(savedHomes.get(homeId)),JSON.parse(homeSnapshot(mine)),JSON.parse(snapshot));
@@ -557,15 +570,15 @@
         }
       }catch{ /* A damaged copy can't be used. */ }
     }
-    if(taken){
-      state=home().panels.find(p=>p.id===workbook.selectedPanelId)||home().panels[0];
-      workbook.selectedPanelId=state.id;
-    }
+    // The panels were replaced even when the server already had every edit. Anything written to the old ones would be lost.
+    state=home().panels.find(p=>p.id===workbook.selectedPanelId)||home().panels[0];
+    workbook.selectedPanelId=state.id;
     keepDrafts();
     if(draftKept)for(const key of keys)if(key!==draftPrefix()+draftTab)localStorage.removeItem(key);
     return taken;
   }
   function reloadPage() {
+    leaveField();
     keepDrafts();
     if(unsavedEdits()&&!draftKept)return;
     leaving=true;
@@ -676,10 +689,11 @@
     el("detailMessage").textContent=el("circuitDetailDialog").open?message:"";
     el("planMessage").textContent=el("planDialog").open?message:"";
     el("houseMessage").textContent=el("houseDialog").open?message:"";
+    el("wallMessage").textContent=el("wallDialog").open?message:"";
     clearTimeout(messageTimer);
     messageTimer = setTimeout(() => {
       node.textContent = "";
-      el("detailMessage").textContent = el("planMessage").textContent = "";
+      for (const id of ["detailMessage","planMessage","houseMessage","wallMessage"]) el(id).textContent = "";
     }, ok && !undo ? 2400 : 8000);
   }
   function assertVerification(value,assigned) {
@@ -736,9 +750,11 @@
       if (!p || !Number.isSafeInteger(p.id) || p.id < 1 || p.id >= data.nextPointId || ids.has(p.id) || typeof p.name !== "string" || p.name.length > 160 || typeof p.location !== "string" || p.location.length > 500 || !(p.circuitId === null || Number.isSafeInteger(p.circuitId) && usedIds.has(p.circuitId))) throw Error("Invalid or duplicate point of consumption.");
       if(p.room!==undefined && (typeof p.room!=="string"||p.room.length>80))throw Error("Invalid room name.");
       if(p.spot!=null && (![p.spot.x,p.spot.y].every(v=>Number.isInteger(v)&&Math.abs(v)<=PLAN_LIMIT)||p.spot.face!==undefined&&!Object.hasOwn(FACES,p.spot.face)))throw Error("Invalid outlet position.");
+      if(p.height!==undefined&&!(Number.isInteger(p.height)&&p.height>=1&&p.height<=HIGHEST))throw Error("Invalid outlet height.");
+      if(p.box!==undefined&&!(p.box&&Number.isSafeInteger(p.box.id)&&p.box.id>0&&Number.isInteger(p.box.place)&&p.box.place>=0&&p.box.place<MOST_IN_BOX))throw Error("Invalid gang box.");
       if(p.kind!==undefined&&!Object.hasOwn(KINDS,p.kind)||p.number!==undefined&&!(Number.isInteger(p.number)&&p.number>0&&p.number<=9999)||p.icon!==undefined&&!Object.hasOwn(ICONS,p.icon))throw Error("Invalid outlet type or number.");
       ids.add(p.id);
-      return {id:p.id,circuitId:p.circuitId,name:p.name,location:p.location,...(p.kind?{kind:p.kind}:{}),...(iconOf(p)?{icon:p.icon}:{}),...(p.number?{number:p.number}:{}),...(p.room?.trim()?{room:p.room.trim(),...(p.spot?{spot:{x:p.spot.x,y:p.spot.y,...(p.spot.face?{face:p.spot.face}:{})}}:{})}:{}),
+      return {id:p.id,circuitId:p.circuitId,name:p.name,location:p.location,...(p.kind?{kind:p.kind}:{}),...(iconOf(p)?{icon:p.icon}:{}),...(p.number?{number:p.number}:{}),...(p.room?.trim()?{room:p.room.trim(),...(p.spot?{spot:{x:p.spot.x,y:p.spot.y,...(p.spot.face?{face:p.spot.face}:{})},...(p.box?{box:{id:p.box.id,place:p.box.place}}:{})}:{})}:{}),...(p.height?{height:p.height}:{}),
         verification:assertVerification(p.verification===undefined?{}:p.verification,p.circuitId!==null),protection:p.protection==null?null:assertProtection(p.protection)};
     });
     for(const record of [...circuits,...points]){
@@ -1091,21 +1107,20 @@
     if (!warnings.length) return apply();
     reviewAssignment(warnings,apply);
   }
-  function swapBreakers(from, to) {
-    if (home().role === "viewer" || from === to) return;
+  // The spaces two breakers trade, or null without enough room for both of them whole.
+  function tradedSpaces(from, to) {
     // A two-space assembly may trade places with two one-space assemblies.
     // Refuse partial overlaps or an exchange that would split another breaker.
     const size = spansTwo(kind(from)) || spansTwo(kind(to)) ? 2 : 1;
     const positions = n => size === 2 ? [n,n+2] : [n];
     const all = [...positions(from),...positions(to)];
-    if (new Set(all).size !== all.length || all.some(n=>!isPosition(n)) ||
-        [from,to].some(n=>owner(n)!==n || (size===2 && spansTwo(kind(n+2))))) {
-      notify("Choose two separate areas with enough room for the whole breaker.");
-      return;
-    }
-    const before = JSON.stringify(state), types = {}, ratings = {}, moves = [];
-    for (const [start,end] of [[from,to],[to,from]]) {
-      for (const n of positions(start)) {
+    return new Set(all).size !== all.length || all.some(n=>!isPosition(n)) ||
+      [from,to].some(n=>owner(n)!==n || (size===2 && spansTwo(kind(n+2)))) ? null : [positions(from),positions(to)];
+  }
+  function tradeBreakers([here,there]) {
+    const types = {}, ratings = {}, moves = [], all = [...here,...there];
+    for (const [spaces,start,end] of [[here,here[0],there[0]],[there,there[0],here[0]]]) {
+      for (const n of spaces) {
         if (owner(n)!==n) continue;
         const target = end+n-start, type = kind(n);
         if (type!=="single") types[target] = type;
@@ -1124,7 +1139,54 @@
     Object.assign(state.types,types);
     Object.assign(state.ratings,ratings);
     for (const [c,key] of moves) markMoved(c,key);
+  }
+  function swapBreakers(from, to) {
+    if (home().role === "viewer" || from === to) return;
+    const spaces = tradedSpaces(from,to);
+    if (!spaces) {
+      notify("Choose two separate areas with enough room for the whole breaker.");
+      return;
+    }
+    const before = JSON.stringify(state);
+    tradeBreakers(spaces);
     return finishMove(before,keysAt(to)[0],"Breakers moved with their ratings and circuits.");
+  }
+  // Why something held can't be dropped on a position, in a few words.
+  function whyNotMove(key, target, mode) {
+    if (mode==="breaker") return tradedSpaces(owner(breakerNumber(key)),owner(breakerNumber(target))) ? "" : "Not enough room to swap here";
+    const c = circuitAt(key);
+    return !c ? "No circuit here to move" : isCompatible(c.voltage,target) ? "" : `Needs a ${c.voltage} V breaker`;
+  }
+  // Draws the panel as it would be after a move, over the real one. It works on a copy, so nothing changes yet.
+  function showMovePreview(key, target, mode) {
+    const grid = el("movePreview"), real = state, c = circuitAt(key);
+    let arrived, displaced;
+    state = JSON.parse(JSON.stringify(real));
+    try {
+      if (mode==="breaker") {
+        const spaces = tradedSpaces(owner(breakerNumber(key)),owner(breakerNumber(target)));
+        tradeBreakers(spaces);
+        [displaced,arrived] = spaces.map(list=>list.filter(n=>owner(n)===n).flatMap(n=>keysAt(n)));
+      } else {
+        const other = circuitAt(target);
+        circuitFor(c.id).assignment = target;
+        if (other) other.assignment = key;
+        [displaced,arrived] = [[key],[target]];
+      }
+      normalizeRatings(state);
+      buildGrid(grid,buildSlot);
+      fillSlots(grid);
+      for (const [list,name] of [[displaced,"displaced"],[arrived,"arrived"]])
+        for (const at of list) grid.querySelector(`[data-key="${at}"]`).classList.add(name);
+    } finally { state = real; }
+    grid.classList.toggle("whole",mode==="breaker");
+    grid.hidden = false;
+    el("panelGrid").classList.add("previewed");
+  }
+  function hideMovePreview() {
+    el("movePreview").hidden = true;
+    el("movePreview").replaceChildren?.();
+    el("panelGrid").classList.remove("previewed");
   }
   function newCircuit(name="", key="") {
     return {id:state.nextCircuitId,name,assignment:"",voltage:key.includes("/")?240:120,amps:null,
@@ -1172,7 +1234,7 @@
     row.dataset.key = key;
     row.innerHTML = `
       <div class="slot-tools">
-        <button class="grip" title="Hold to drag, or click to move" aria-label="Move from ${key}"><svg viewBox="0 0 16 24" aria-hidden="true"><path d="M5 6h.1M11 6h.1M5 12h.1M11 12h.1M5 18h.1M11 18h.1"/></svg></button>
+        <span class="grip" title="Drag to move" aria-hidden="true"><svg viewBox="0 0 20 14"><path d="M2 2h16M2 7h16M2 12h16"/></svg></span>
         <button class="num" aria-label="Select breaker ${key}">${key}</button>
       </div>
       <span class="slot-icon"></span><div class="label-wrap">
@@ -1230,9 +1292,32 @@
     grid.parentElement.scrollTop=0;
     grid.querySelector(".selected").scrollIntoView({block:"nearest"});
   }
+  function fillSlots(grid) {
+    const readonly = home().role==="viewer";
+    for (const row of grid.querySelectorAll("[data-key]")) {
+      const key = row.dataset.key, c = circuitAt(key), amps = state.ratings[key];
+      const name = row.querySelector(".slot-name"), rating = row.querySelector(".slot-amps");
+      const warning = wireAlert(c,amps);
+      row.className = "breaker-row"+(key===selectedKey?" selected":"")+(warning?" warning":"")+(c?" assigned":"");
+      row.classList.toggle("half-space",halfSpace(key));
+      if (name!==typingIn) name.value = c?.name || "";
+      row.querySelector(".slot-icon").innerHTML=glyph(c?symbolFor(c.name):"plus");
+      row.querySelector(".wrapped-name").textContent = name.value;
+      name.placeholder = c ? "Unnamed circuit" : readonly ? "Unassigned" : "Add circuit";
+      name.title = c?.name || "Type to create or assign a circuit";
+      if (rating!==typingIn) rating.value = amps ?? "";
+      syncHandle(rating);
+      rating.title = `Breaker ${key} · ${amps ? amps+" A" : "Amperage unknown"}${readonly?"":" · Edit amperage"}`;
+      name.readOnly = rating.readOnly = readonly;
+      const meta = row.querySelector("small");
+      const points = c?.labelMode==="points" ? pointsFor(c.id).map(p=>pointName(p)).join(", ") || "No outlets linked" : c && pointsFor(c.id).length ? pointsFor(c.id).length+" linked" : "";
+      meta.textContent = [warning?"⚠ Check wire":"",wireWords(c),key.includes("/")?"240 V":"",points].filter(Boolean).join(" · ");
+      meta.title = warning || meta.textContent;
+    }
+  }
   function renderPanel() {
-    const grid = el("panelGrid"), readonly = home().role==="viewer";
-    const layout = JSON.stringify([state.id,state.spaces,state.types]);
+    const grid = el("panelGrid");
+    const layout = layoutOf(state);
     selected = owner(Math.min(selected,state.spaces));
     if (!keysAt(selected).includes(selectedKey)) selectedKey = keysAt(selected)[0];
     // Retain inputs across commits so Tab, clicks and drags don't lose focus.
@@ -1240,27 +1325,7 @@
       grid.dataset.layout = layout;
       buildGrid(grid,buildSlot);
     }
-    for (const row of grid.querySelectorAll("[data-key]")) {
-      const key = row.dataset.key, c = circuitAt(key), amps = state.ratings[key];
-      const name = row.querySelector(".slot-name"), rating = row.querySelector(".slot-amps");
-      const warning = wireAlert(c,amps);
-      row.className = "breaker-row"+(key===selectedKey?" selected":"")+(warning?" warning":"")+(c?" assigned":"");
-      row.classList.toggle("half-space",halfSpace(key));
-      name.value = c?.name || "";
-      row.querySelector(".slot-icon").innerHTML=glyph(c?symbolFor(c.name):"plus");
-      row.querySelector(".wrapped-name").textContent = name.value;
-      name.placeholder = c ? "Unnamed circuit" : readonly ? "Unassigned" : "Add circuit";
-      name.title = c?.name || "Type to create or assign a circuit";
-      rating.value = amps ?? "";
-      syncHandle(rating);
-      rating.title = `Breaker ${key} · ${amps ? amps+" A" : "Amperage unknown"}${readonly?"":" · Edit amperage"}`;
-      name.readOnly = rating.readOnly = readonly;
-      row.querySelector(".grip").disabled = readonly;
-      const meta = row.querySelector("small");
-      const points = c?.labelMode==="points" ? pointsFor(c.id).map(p=>pointName(p)).join(", ") || "No outlets linked" : c && pointsFor(c.id).length ? pointsFor(c.id).length+" linked" : "";
-      meta.textContent = [warning?"⚠ Check wire":"",wireWords(c),key.includes("/")?"240 V":"",points].filter(Boolean).join(" · ");
-      meta.title = warning || meta.textContent;
-    }
+    fillSlots(grid);
     el("panelCaption").textContent = state.name.trim() || "Untitled panel";
     el("panelCapacity").textContent = `${state.spaces} spaces`;
     el("tabPointCount").textContent = roomNames().length || "";
@@ -1413,6 +1478,7 @@
     if(el("circuitDetailDialog").open)renderCircuitDetail();
     if(el("houseDialog").open)renderHouse(false);
     if(el("planDialog").open)renderPlan();
+    if(el("wallDialog").open)renderWall();
   }
   function applyRole() {
     const role=home().role,readonly=role==="viewer";
@@ -1686,6 +1752,7 @@
     el("pickOff").hidden=!away.length;
     el("pickOff").textContent=`${away.length} not on the map`;
   }
+  const pickLit = () => ({kind:"spot",open:true,mates:[...draft.chosen].map(id=>state.id+":"+id)});
   function drawPickMap(refit=true){
     if(!pickMap||draft?.view!=="map"||!pickMap.floor&&!pickMap.room)return;
     const canvas=el("pickCanvas"),{room,floor}=pickMap,rooms=pickRooms(),width=canvas.clientWidth||360,height=canvas.clientHeight||360;
@@ -1693,9 +1760,9 @@
       pickMap.near=0;
       pickMap.box=room?planBox(rooms[0].plan,roomEntries(room).map(e=>e.p),width,height,46):frameHouse(rooms,width,height,width>700?52:34);
     }else Object.assign(pickMap.box,{w:width*pickMap.box.scale,h:height*pickMap.box.scale});
-    const {x,y,w,h,scale}=pickMap.box,mates=[...draft.chosen].map(id=>state.id+":"+id),pick={kind:"spot",open:true,mates},names=scale<.5;
+    const {x,y,w,h,scale}=pickMap.box,pick=pickLit(),names=scale<.5;
     canvas.setAttribute("viewBox",[x,y,w,h].join(" "));
-    canvas.innerHTML=room?planMarkup(rooms[0].plan,roomEntries(room).map(pickEntry),{scale,pick,names}):
+    canvas.innerHTML=room?planMarkup(rooms[0].plan,withDots(gather(rooms[0].plan,roomEntries(room).map(pickEntry)),scale,{},pick),{scale,pick,names}):
       houseMarkup(houseFloors().find(f=>f.id===floor),{scale,pick,names,marks:pickMarks(scale),entry:pickEntry});
     el("pickFit").hidden=!pickMap.zoomed;
     pointAway(el("pickAway"),pickMap,width,height,rooms,new Set(rooms.filter(r=>roomEntries(r.plan.name).some(e=>e.p.spot&&pickEntry(e).on)).map(r=>r.id)));
@@ -1724,9 +1791,9 @@
     updatePickSummary();
   }
   function tapPick(p,pointer){
-    const {box:{scale},room,near}=pickMap,rooms=pickRooms(),marks=room?{small:false,tag:1}:pickMarks(scale),found=spotsNear(rooms,p,scale,marks,9,pickEntry);
+    const {box:{scale},room,near}=pickMap,rooms=pickRooms(),marks=room?{small:false,tag:1}:pickMarks(scale),found=spotsNear(rooms,p,scale,marks,pickLit(),9,pickEntry);
     // From further away a finger covers several outlets, so get closer before choosing one.
-    if(found.length>1&&!room&&pointer!=="mouse"&&marks.small&&near!==found[0].room){nearPick(found[0].room);return;}
+    if((found.length>1||found[0]?.several)&&!room&&pointer!=="mouse"&&(marks.small||found[0].dot)&&near!==found[0].room){nearPick(found[0].room);return;}
     if(found.length){togglePick(found[0].e);return;}
     const id=room?0:roomUnder(rooms,p);
     if(id&&id!==near)nearPick(id);
@@ -1880,7 +1947,7 @@
     el("locatePoint").textContent=key?"Show breaker "+key+" on map →":"";
     el("locatePoint").onclick=()=>{
       el("pointEditor").close();
-      el("planDialog").close();el("houseDialog").close();
+      for(const id of ["wallDialog","planDialog","houseDialog"])el(id).close();
       setMobileView("layout");jumpTo(key);
     };
     el("editCircuit").innerHTML='<option value="">Unassigned</option>'+state.circuits.map(c=>`<option value="${c.id}">${escapeHTML(circuitLabel(c))}</option>`).join("");
@@ -2011,10 +2078,13 @@
   function setRoom(p,name) {
     // A position only makes sense on the plan of the room it was placed in.
     const moved=normalizedName(p.room)!==normalizedName(name);
-    if(moved)delete p.spot;
+    if(moved)takeOff(p);
     if(name)p.room=name;else delete p.room;
     if(moved&&p.number){delete p.number;numberPoint(p);}
   }
+  // Where a device is on its plan: its place, how high it is, and the gang box it shares with the ones next to it.
+  const PLACING = ["spot","height","box"];
+  function takeOff(p) { delete p.spot;delete p.box; }
   function onWall(w,p) {
     const dx=w.x2-w.x1,dy=w.y2-w.y1,length=wallLength(w)||1;
     const at=Math.max(0,Math.min(length,((p.x-w.x1)*dx+(p.y-w.y1)*dy)/length));
@@ -2064,15 +2134,108 @@
     }
     return lines;
   }
+  const HIGHEST = 240, MOST_IN_BOX = 6;
+  const members = e => e.rows?e.rows.flat():[e];
+  const flush = (a,b) => a.wall===b.wall&&(!a.n||a.n.x*b.n.x+a.n.y*b.n.y>0);
+  // To the right for someone who faces the wall.
+  const rightOf = n => n?{x:n.y,y:-n.x}:{x:1,y:0};
+  // Devices that share a gang box, left to right. One without a box is on its own.
+  function boxesOf(entries) {
+    const boxes=new Map();
+    for(const e of entries){
+      const id=e.p.box?e.p.box.id:e;
+      if(boxes.has(id))boxes.get(id).push(e);else boxes.set(id,[e]);
+    }
+    return [...boxes.values()].map(row=>row.sort((a,b)=>(a.p.box?.place||0)-(b.p.box?.place||0)));
+  }
+  // Until someone enters a height, the usual one for its kind, or for above a counter.
+  const isSet = row => row.some(e=>e.p.height);
+  function heightOf(room,row,at=anchorOf(room,row[0].p.spot)) {
+    const set=row.find(e=>e.p.height),kinds=row.map(e=>kindOf(e.p));
+    if(set)return set.p.height;
+    if(kinds.includes("light"))return 72;
+    if(at.wall&&room.counters.some(c=>overCounter(c,{x:at.x+at.n.x*4,y:at.y+at.n.y*4})))return 44;
+    return kinds.some(kind=>kind!=="outlet")?48:16;
+  }
+  // The way things sit on their walls: on their own, side by side in a box, or one above the other. Rows go from the highest to the lowest.
+  function gather(room,entries,place=at=>at) {
+    const stacks=[];
+    for(const row of boxesOf(entries.filter(e=>e.p.spot))){
+      const at=anchorOf(room,row[0].p.spot),box={row,at,height:heightOf(room,row,at)};
+      const on=at.wall&&stacks.find(s=>s.every(o=>flush(o.at,at)&&Math.hypot(o.at.x-at.x,o.at.y-at.y)<=6&&Math.abs(o.height-box.height)>=8));
+      if(on)on.push(box);else stacks.push([box]);
+    }
+    return stacks.map(s=>{
+      s.sort((a,b)=>b.height-a.height);
+      return {...s[0].row[0],at:place(s[0].at),...(s.length>1||s[0].row.length>1?{rows:s.map(o=>o.row)}:{})};
+    });
+  }
+  // Cells in pixels around the middle of the shape. A box lies along its wall, so on a side wall it runs down.
+  // One above the other is shown as seen from the front, with a pointer to its place on the wall.
+  function shapeOf({rows,dot},n,small) {
+    const wide=!!n&&Math.abs(n.x)>Math.abs(n.y),right=rightOf(n),keyOf=e=>e.c?.assignment||"",cells=[];
+    const any=rows.flat().some(keyOf),longest=Math.max(...rows.flat().map(e=>keyOf(e).length));
+    if(rows.length>1){
+      const h=small?18:21,fit=row=>row.length>1||small?Math.max(small&&!any?18:22,...row.map(e=>keyOf(e).length*7+8)):Math.max(any?44:28,30+keyOf(row[0]).length*7);
+      const w=Math.max(...rows.map(row=>row.length*fit(row))),high=rows.length*h,tip=small?7:10.5;
+      rows.forEach((row,i)=>row.forEach((e,k)=>cells.push({e,x:-w/2+k*w/row.length,y:-high/2+i*h,w:w/row.length,h,look:row.length>1||small?"text":"wide",
+        ends:{left:!k,right:k===row.length-1,top:!i,bottom:i===rows.length-1}})));
+      return dot?{w:dot==="lit"?21:18,h:dot==="lit"?21:18,cells,tip:0}:{w,h:high,cells,tip:n?tip:0};
+    }
+    const row=(wide?right.y:right.x)<0?[...rows[0]].reverse():rows[0],count=row.length;
+    const w=small?Math.max(19,longest*7+(wide?9:6)):wide?any?Math.max(46,31+longest*7):30:Math.max(27,longest*7+7),h=wide?small?17:25:small?any?21:18:any?41:28;
+    row.forEach((e,i)=>cells.push({e,x:wide?-w/2:(i-count/2)*w,y:wide?(i-count/2)*h:-h/2,w,h,look:small?"text":wide?"wide":"tall",
+      ends:{left:wide||!i,right:wide||i===count-1,top:!wide||!i,bottom:!wide||i===count-1}}));
+    const long=5+6*count,thick=dot==="lit"?15:11;
+    return dot?{w:wide?thick:long,h:wide?long:thick,cells,tip:0}:{w:wide?w:w*count,h:wide?h*count:h,cells,tip:0};
+  }
   function markOf(e,at,scale,small=false,tag=1) {
-    const key=e.c?.assignment||"",size=scale*tag;
+    if(e.rows){
+      const size=e.dot?scale:scale*tag,shape=shapeOf(e,at.n,small),{w,h,tip}=shape;
+      const off=at.n?(Math.abs(at.n.x)*w/2+Math.abs(at.n.y)*h/2+tip)*size+wallWidth(scale)/2:0;
+      return {...shape,x:at.x+(at.n?.x||0)*off,y:at.y+(at.n?.y||0)*off,size,off,n:at.n};
+    }
+    const key=e.c?.assignment||"",size=e.dot?scale:scale*tag,round=e.dot==="lit"?15:11;
     // The plate grows a second row for the breaker once that is known.
-    const w=small?key?Math.max(22,key.length*7.5+9):18:Math.max(28,key.length*7+10),h=small?key?21:18:key?41:28;
+    const w=e.dot?round:small?key?Math.max(22,key.length*7.5+9):18:Math.max(28,key.length*7+10),h=e.dot?round:small?key?21:18:key?41:28;
     const off=at.n?(Math.abs(at.n.x)*w/2+Math.abs(at.n.y)*h/2)*size+wallWidth(scale)/2:0;
     return {x:at.x+(at.n?.x||0)*off,y:at.y+(at.n?.y||0)*off,w,h,size,off};
   }
+  // Plates that would cover each other shrink to dots. Once many have to, the few left over would look odd, so all do.
+  // The further away, the fewer it takes. Up close it takes most of them, because the numbers matter there. What is lit up is judged on its own and goes first.
+  function withDots(entries,scale,{small=false,tag=1}={},pick=null) {
+    const lit=e=>members(e).some(o=>o.key===pick?.id||pick?.mates?.includes(o.key)),most=scale>1.2?.15:small||scale>.9?.4:.75;
+    const all=entries.map(e=>({e:{...e,dot:""},lit:lit(e),kept:members(e).some(o=>o.key===pick?.id)})),place=o=>{o.mark=markOf(o.e,o.e.at,scale,small,tag);};
+    const shrink=o=>{o.e.dot=o.lit?"lit":"plain";place(o);};
+    const cover=({mark:a},{mark:b})=>Math.min((a.w*a.size+b.w*b.size)/2-Math.abs(a.x-b.x),(a.h*a.size+b.h*b.size)/2-Math.abs(a.y-b.y))>2*scale;
+    all.forEach(place);
+    const settled=[];
+    for(const group of [all.filter(o=>o.lit),all.filter(o=>!o.lit)]){
+      const full=o=>!o.e.dot&&!o.kept;
+      const tight=group.filter(o=>full(o)&&(settled.some(s=>cover(o,s))||group.some(s=>s!==o&&cover(o,s))));
+      tight.forEach(shrink);
+      // A plate can also be in the way of a new dot.
+      for(let next=tight;next.length;){
+        next=group.filter(o=>full(o)&&next.some(s=>cover(o,s)));
+        next.forEach(shrink);
+      }
+      if(group.filter(o=>o.e.dot).length>group.length*most)group.filter(full).forEach(shrink);
+      settled.push(...group);
+    }
+    return all.map(o=>o.e);
+  }
   // How far outside a marker a tap is, in inches. Fingers get a little extra room around it.
   const missedBy = (mark,p) => Math.max(0,Math.abs(p.x-mark.x)-mark.w/2*mark.size,Math.abs(p.y-mark.y)-mark.h/2*mark.size);
+  // Which one of several in a shape is nearest, and how far from it. Shrunk to a dot, its cells are squeezed in with it.
+  function cellAt(e,mark,p) {
+    if(!e.rows)return {e,missed:missedBy(mark,p)};
+    const all=boundsOf(mark.cells.flatMap(boxCorners)),k={x:mark.w/all.w*mark.size,y:mark.h/all.h*mark.size};
+    const near=mark.cells.map(c=>{
+      const dx=Math.abs(p.x-mark.x-(c.x+c.w/2)*k.x),dy=Math.abs(p.y-mark.y-(c.y+c.h/2)*k.y);
+      return {e:c.e,missed:Math.max(0,dx-c.w/2*k.x,dy-c.h/2*k.y),d:Math.hypot(dx,dy)};
+    });
+    return near.sort((a,b)=>a.missed-b.missed||a.d-b.d)[0];
+  }
   // Until someone chooses, a wide door is drawn as a pair.
   const doorKind = d => d.open?"open":d.kind||(d.width>=48?"double":"single");
   const swings = d => ["single","double"].includes(doorKind(d));
@@ -2195,8 +2358,73 @@
       const wall=room.walls.find(w=>w.id===anchor.wall.id),hit=onWall(wall,{x:anchor.x+by.x,y:anchor.y+by.y});
       if(hit.distance<=8*scale)return snapSpot(room,{x:hit.x+anchor.n.x,y:hit.y+anchor.n.y},0,hit);
     }
-    return snapSpot(room,at,spotReach(scale),undefined,6*scale);
+    // A wide box touches a wall with its edge sooner.
+    return snapSpot(room,at,Math.max(spotReach(scale),(Math.max(mark.w,mark.h)/2+6)*scale),undefined,6*scale);
   }
+  // Everything in the same box as this one, or just this one.
+  function boxmates(e) {
+    const {box,spot}=e.p;
+    return box&&spot?boxesOf(roomEntries(e.p.room).filter(o=>o.p.spot&&o.p.box?.id===box.id))[0]:[e];
+  }
+  // A light is a light itself, so it never goes in a box with switches.
+  const canShare = (a,b) => a.length+b.length<=MOST_IN_BOX&&![...a,...b].some(e=>kindOf(e.p)==="light");
+  function setHeight(row,height) { for(const {p} of row)if(height)p.height=height;else delete p.height; }
+  // Put these in another one's box, at its place and its height.
+  function share(row,others,index) {
+    const id=others.find(e=>e.p.box)?.p.box.id||1+Math.floor(Math.random()*2**40),{spot}=others[0].p,height=[...others,...row].find(e=>e.p.height)?.p.height,all=[...others];
+    all.splice(index,0,...row);
+    all.forEach(({p},place)=>{p.spot={...spot};p.box={id,place};});
+    setHeight(all,height);
+  }
+  // Out of its box and onto the wall beside it, by at least this many inches.
+  function takeOut(room,e,gap) {
+    const row=boxmates(e),i=row.indexOf(row.find(o=>o.key===e.key)),at=anchorOf(room,e.p.spot),right=rightOf(at.n),by=Math.max(8,Math.min(30,gap*(.5+row.length/2)));
+    if(row.length<2)return;
+    const place=way=>({x:Math.round(at.x+right.x*by*way),y:Math.round(at.y+right.y*by*way)}),fits=p=>!at.wall||onWall(at.wall,p).distance<1;
+    const spots=[i<row.length/2?-1:1,i<row.length/2?1:-1].map(place),spot=spots.find(fits)||{x:Math.round(onWall(at.wall,spots[0]).x),y:Math.round(onWall(at.wall,spots[0]).y)};
+    e.p.spot={...e.p.spot,...spot};
+    delete e.p.box;
+    const left=row.filter(o=>o.key!==e.key);
+    left.forEach((o,place)=>{if(left.length>1)o.p.box={...o.p.box,place};else delete o.p.box;});
+  }
+  // The others on the same side of the same wall, how far along they are from this one, and whether they are level with it.
+  function besides(room,row,entries,from=null) {
+    const at=anchorOf(room,row[0].p.spot),right=rightOf(at.n),height=heightOf(room,row,at),keys=row.map(e=>e.key);
+    return boxesOf(entries.filter(e=>e.p.spot&&!keys.includes(e.key))).flatMap(others=>{
+      const there=anchorOf(room,others[0].p.spot),{x,y}=from||at,dx=x-there.x,dy=y-there.y;
+      if(at.wall?!flush(at,there):there.wall)return [];
+      const along=dx*right.x+dy*right.y,high=heightOf(room,others,there);
+      return [{row:others,along,far:at.wall?Math.abs(along):Math.hypot(dx,dy),height:high,below:height<high,level:!at.wall||Math.abs(high-height)<8,wall:at.wall}];
+    });
+  }
+  // Let go on top of another one, it joins that: in its box at the same height, otherwise right above or below it.
+  // The finger's own place tells which side it comes from, because places on a wall go in steps.
+  function joinNear(room,row,entries,scale,finger=anchorOf(room,row[0].p.spot)) {
+    const found=besides(room,row,entries,finger).flatMap(o=>{
+      const reach=o.level?Math.min(12,Math.max(3.1,(o.row.length*13.5-3.5)*scale)):Math.max(6,Math.min(9,10*scale));
+      return o.far<=reach&&(!o.level||canShare(row,o.row))?[{...o,reach}]:[];
+    }).sort((a,b)=>b.level-a.level||a.far-b.far)[0];
+    if(!found)return "";
+    if(found.level)share(row,found.row,Math.max(0,Math.min(found.row.length,Math.round((found.along/found.reach+1)/2*found.row.length))));
+    else for(const {p} of row)p.spot={...found.row[0].p.spot};
+    return found.level?"Let go to share a box":`Let go to put it ${found.below?"below":"above"}`;
+  }
+  // One next to it that could be in the same box. Unless both heights are known, a different one doesn't rule that out.
+  // Next to it means close to touching on the screen, where a pixel is this many inches.
+  function neighborOf(room,row,entries,pixel=0) {
+    if(!row[0].p.spot)return null;
+    const near=besides(room,row,entries).filter(o=>o.far<=Math.max(12,Math.min(36,((row.length+o.row.length)*13.5+24)*pixel))&&canShare(row,o.row)&&(o.level||!isSet(row)||!isSet(o.row))).sort((a,b)=>a.far-b.far||b.level-a.level)[0];
+    return near?{...near,before:near.along<0}:null;
+  }
+  function dragHint() {
+    const {drag,box:{x,y,w,h,scale}}=planView;
+    if(!drag?.hint)return "";
+    const room=roomPlan(planView.name),unit=gather(room,roomEntries(planView.name)).find(e=>members(e).some(o=>o.key===drag.id)),mark=markOf(unit,unit.at,scale),wide=drag.hint.length*6.4+22;
+    // Above the finger, or below it at the top edge.
+    const up=mark.y-(mark.h/2+30)*scale,at={x:Math.max(x+(wide/2+6)*scale,Math.min(x+w-(wide/2+6)*scale,mark.x)),y:up<y+18*scale?mark.y+(mark.h/2+44)*scale:up};
+    return hintMarkup(at.x,at.y,drag.hint,scale);
+  }
+  const hintMarkup = (x,y,text,scale=1) => `<g class="plan-hint" transform="translate(${+x.toFixed(1)} ${+y.toFixed(1)}) scale(${+scale.toFixed(4)})"><rect x="${-text.length*3.2-11}" y="-13" width="${text.length*6.4+22}" height="26" rx="9"/><text>${escapeHTML(text)}</text></g>`;
   function snapBox(room,box,reach) {
     const {w,h}=box;
     let x=snap(box.x),y=snap(box.y),nearX=reach,nearY=reach;
@@ -2252,8 +2480,46 @@
   const planLabel = (x,y,text,name,scale,turn=0) => `<text class="${name}" transform="translate(${+x.toFixed(1)} ${+y.toFixed(1)}) scale(${+scale.toFixed(4)})${turn?` rotate(${turn})`:""}">${escapeHTML(text)}</text>`;
   const markMarkup = ({x,y,w,h,size},e,classes,small,name) => {
     const type=kindOf(e.p),key=e.c?.assignment||"",n=v=>+v.toFixed(1);
+    if(e.dot)return `<g class="plan-spot dot ${type}${key?"":" loose"}${classes}" transform="translate(${n(x)} ${n(y)}) scale(${+size.toFixed(4)})"><circle class="plate" r="${w/2-.8}"/></g>`;
     return `<g class="plan-spot ${type}${key?"":" loose"}${small?" small":""}${classes}" transform="translate(${n(x)} ${n(y)}) scale(${+size.toFixed(4)})"><g class="body">${classes.includes("picked")?plate(w+7,h+7,type,"ring"):""}${plate(w,h,type)}${small&&key?"":plateSymbol(symbolOf(e.p),small?-w/2:-14,-h/2-(key?1:0),small?18:28)}${key?`<text y="${small?0:9.5}">${escapeHTML(key)}</text>`:""}</g>${name?`<text class="plan-name" y="${h/2+12}">${escapeHTML(name)}</text>`:""}</g>`;
   };
+  // A line through these points, rounded where a third number says so.
+  const trace = points => points.map(([x,y,r=0],i)=>{
+    const v=(a,b)=>`${+a.toFixed(1)} ${+b.toFixed(1)}`,to=([u,w])=>{const d=Math.hypot(u-x,w-y)||1;return v(x+(u-x)*r/d,y+(w-y)*r/d);};
+    return (i?"L":"M")+(r?`${to(points.at(i-1))}Q${v(x,y)} ${to(points[(i+1)%points.length])}`:v(x,y));
+  }).join("")+"Z";
+  // Cells share their edges, so a box is one plate with thin lines in it. The pointer grows out of the cells next to it.
+  function cellMarkup({e,x,y,w,h,look,ends},{n,tip=0,rows=1},classes) {
+    const type=kindOf(e.p),key=e.c?.assignment||"",l=x+(ends.left?.7:0),r=x+w-(ends.right?.7:0),t=y+(ends.top?.7:rows?.3:0),b=y+h-(ends.bottom?.7:rows?.3:0),half=8.5;
+    const wide=!!n&&Math.abs(n.x)>Math.abs(n.y),side=!tip?"":wide?n.x>0?"left":"right":n.y>0?"top":"bottom",points=ends[side]||false;
+    const [low,high]=wide?[y,y+h]:[x,x+w],a=Math.max(low,-half),z=Math.min(high,half),rise=v=>tip*(1-Math.abs(v)/half);
+    const bump=points&&a<z?[[a,rise(a)],...(a<0&&z>0?[[0,tip]]:[]),[z,rise(z)]]:[];
+    const round=(one,two,at)=>ends[one]&&ends[two]&&!(bump.length&&(one===side||two===side)&&at>-half&&at<half)?7:0;
+    const path=trace([[l,t,round("left","top",wide?t:l)],...(side==="top"?bump.map(([v,d])=>[v,t-d]):[]),[r,t,round("right","top",wide?t:r)],...(side==="right"?bump.map(([v,d])=>[r+d,v]):[]),
+      [r,b,round("right","bottom",wide?b:r)],...(side==="bottom"?bump.map(([v,d])=>[v,b+d]).reverse():[]),[l,b,round("left","bottom",wide?b:l)],...(side==="left"?bump.map(([v,d])=>[l-d,v]).reverse():[])]);
+    const cx=x+w/2,cy=y+h/2,tall=look==="tall",bare=!key||look==="text",size=tall?28:look==="wide"?20:16,left=!tall&&!bare?cx-(size+key.length*7)/2-1:cx-size/2;
+    return `<g class="plan-spot ${type}${key?"":" loose"}${tall?"":" small"}${classes}"><path class="plate" d="${path}"/>${look==="text"&&key?"":plateSymbol(symbolOf(e.p),left,tall?y-(key?1:0)+(key?0:(h-28)/2):cy-size/2,size)}${key?`<text x="${tall||look==="text"?cx:left+size+key.length*3.5+1}" y="${tall?y+h/2+9.5:cy+.5}">${escapeHTML(key)}</text>`:""}</g>`;
+  }
+  function gangMarkup(mark,e,state,names,held) {
+    const {x,y,w,h,size,cells,tip,n}=mark,at=`transform="translate(${+x.toFixed(1)} ${+y.toFixed(1)}) scale(${+size.toFixed(4)})"`,stack=e.rows.length>1;
+    if(e.dot){
+      const all=cells.map(c=>state(c.e)),lit=all.find(s=>/picked|mate/.test(s)),classes=`plan-spot dot ${kindOf(e.p)}${cells.some(c=>c.e.c?.assignment)?"":" loose"}${lit||(all.every(s=>/faded/.test(s))?" faded":"")}`;
+      return `<g class="${classes}" ${at}>${stack?`<circle class="plate" r="${w/2-4.8}"/><circle class="orbit" r="${w/2-1.6}"/>`:`<rect class="plate" x="${.8-w/2}" y="${.8-h/2}" width="${w-1.6}" height="${h-1.6}" rx="${Math.min(w,h)/2-.8}"/>`}</g>`;
+    }
+    const ring=c=>`<rect class="ring" x="${c.x-3.5}" y="${c.y-3.5}" width="${c.w+7}" height="${c.h+7}" rx="10"/>`,own=held?.length?boundsOf(cells.filter(c=>held.includes(c.e.key)).flatMap(boxCorners)):null;
+    const under=c=>held?.length>1&&c.e.key===held.picked?`<rect class="mine" x="${c.x+c.w/2-7}" y="${c.y+c.h-4.6}" width="14" height="2" rx="1"/>`:"";
+    // Whatever is lit goes last, so its edge is whole.
+    const order=[...cells].sort((a,b)=>/picked|mate/.test(state(a.e))-/picked|mate/.test(state(b.e)));
+    return `<g class="plan-gang${cells.some(c=>/fresh/.test(state(c.e)))?" fresh":""}" ${at}><g class="body">${own?ring(own):cells.filter(c=>/picked/.test(state(c.e))).map(ring).join("")}${order.map(c=>cellMarkup(c,{n,tip,rows:stack},state(c.e))+under(c)).join("")}</g>${names.map((name,i)=>`<text class="plan-name" y="${h/2+12+i*13+(tip&&n.y<-.5?tip:0)}">${escapeHTML(name)}</text>`).join("")}</g>`;
+  }
+  // A line in the wall behind a box, or a dot where the pointer of an above-and-below pair ends.
+  function gangBack({w,h,size,n,x,y,off},e,scale) {
+    if(!n||e.dot)return "";
+    const at={x:x-n.x*off,y:y-n.y*off},v=k=>+k.toFixed(1),thick=Math.min(3.2*scale,wallWidth(scale)*.45);
+    if(e.rows.length>1)return `<circle class="plan-pin" cx="${v(at.x)}" cy="${v(at.y)}" r="${v(Math.min(2.8*scale,wallWidth(scale)*.4))}"/>`;
+    const wide=Math.abs(n.x)>Math.abs(n.y),half=((wide?h:w)/2-3)*size,u=rightOf(n);
+    return `<path class="plan-bar" stroke-width="${v(thick)}" d="M${v(at.x-u.x*half)} ${v(at.y-u.y*half)}L${v(at.x+u.x*half)} ${v(at.y+u.y*half)}"/>`;
+  }
   // Every outlet, switch and light is a small wall plate: outlined until its breaker is known, then filled in.
   const plate = (w,h,type,name="plate") => `<rect class="${name}" x="${-w/2+.7}" y="${-h/2+.7}" width="${w-1.4}" height="${h-1.4}" rx="${Math.min(w,h)*(type!=="light"?.29:w===h?.5:.42)}"/>`;
   // The other symbols are drawn 24 by 24, so they are fitted inside it.
@@ -2310,26 +2576,33 @@
         parts.push(planLabel(c.x+nx*16*scale,c.y+ny*16*scale,feet(Math.round(length)),"plan-size"+picked("wall",w),scale,n(turn)));
       }
     }
+    // Places are worked out here, unless they already were.
+    const units=thumb||entries.some(e=>e.at)?entries:gather(room,entries);
     // Whatever is lit up goes on top.
-    const lit=e=>pick?.kind==="spot"&&(pick.id===e.key?2:pick.mates?.includes(e.key)?1:0);
+    const lit=e=>pick?.kind==="spot"?Math.max(...members(e).map(o=>pick.id===o.key?2:pick.mates?.includes(o.key)?1:0)):0;
     // Zoomed in, everything shows its name, as long as that covers no other outlet or name.
-    const taken=!thumb&&!edit&&!pick&&names===undefined&&scale<.4?entries.filter(e=>e.p.spot).map(e=>({...markOf(e,e.at||anchorOf(room,e.p.spot),scale,small,tag),key:e.key})):[];
+    const taken=!thumb&&!edit&&!pick&&names===undefined&&scale<.4?units.map(e=>({...markOf(e,e.at,scale,small,tag),key:e.key})):[];
     const nameIfClear=(e,mark)=>{
-      const name=pointName(e.p,true),box={x:mark.x,y:mark.y+(mark.h/2+12)*mark.size,w:name.length*6.6,h:13};
-      if(taken.some(o=>o.key!==e.key&&Math.abs(o.x-box.x)<(o.w+box.w)/2*mark.size&&Math.abs(o.y-box.y)<(o.h+box.h)/2*mark.size))return "";
+      // A full box has more names than fit until someone is close.
+      if(e.dot||members(e).length>2&&scale>.2)return [];
+      const names=members(e).map(o=>pointName(o.p,true)),high=13*names.length,box={x:mark.x,y:mark.y+(mark.h/2+5.5+high/2)*mark.size,w:Math.max(...names.map(name=>name.length))*6.6,h:high};
+      if(taken.some(o=>o.key!==e.key&&Math.abs(o.x-box.x)<(o.w+box.w)/2*mark.size&&Math.abs(o.y-box.y)<(o.h+box.h)/2*mark.size))return [];
       taken.push(box);
-      return name;
+      return names;
     };
-    for(const e of [...entries].sort((a,b)=>lit(a)-lit(b))){
+    for(const e of [...units].sort((a,b)=>lit(a)-lit(b))){
       if(!e.p.spot)continue;
       const place=e.at||anchorOf(room,e.p.spot);
       if(thumb){parts.push(`<circle class="plan-dot${e.c?"":" loose"}" cx="${n(place.x)}" cy="${n(place.y)}" r="${n((scale>4?2.4:3.6)*scale)}"/>`);continue;}
-      const chosen=pick?.kind==="spot"&&pick.id===e.key,mate=pick?.mates?.includes(e.key);
+      const mark=markOf(e,place,scale,small,tag),chosen=o=>pick?.kind==="spot"&&pick.id===o.key,mate=o=>!!pick?.mates?.includes(o.key);
       // While the walls are being changed, outlets are only shown for reference.
-      const faded=edit==="room"||e.away||!edit&&pick?.kind==="spot"&&!pick.open&&!chosen&&!mate;
-      const mark=markOf(e,place,scale,small,tag);
-      parts.push(markMarkup(mark,e,(chosen?" picked":mate?" mate":"")+(faded?" faded":"")+(fresh===e.key?" fresh":""),small,
-        names??(!edit&&(chosen||mate))?pointName(e.p,true):taken.length?nameIfClear(e,mark):""));
+      const state=o=>(chosen(o)?" picked":mate(o)?" mate":"")+(edit==="room"||o.away||!edit&&pick?.kind==="spot"&&!pick.open&&!chosen(o)&&!mate(o)?" faded":"")+(fresh===o.key?" fresh":"");
+      const named=e.dot?[]:members(e).filter(o=>names??(!edit&&(chosen(o)||mate(o)))).map(o=>pointName(o.p,true)),shown=named.length||!taken.length?named:nameIfClear(e,mark);
+      if(!e.rows){parts.push(markMarkup(mark,e,state(e),small,shown[0]));continue;}
+      // Dragging takes the whole box along, so that is what the ring goes around.
+      const held=edit==="outlets"&&e.rows.find(row=>row.some(chosen))?.map(o=>o.key);
+      if(held)held.picked=pick.id;
+      parts.push(gangBack(mark,e,scale),gangMarkup(mark,e,state,shown,held));
     }
     const grip=p=>`<circle class="plan-grip" cx="${n(p.x)}" cy="${n(p.y)}" r="${n(8*scale)}" stroke-width="${n(2.5*scale)}"/>`;
     if(edit&&pick?.kind==="wall")parts.push(...room.walls.filter(w=>w.id===pick.id).flatMap(wallEnds).map(grip));
@@ -2466,16 +2739,17 @@
     box.x=spot.x-box.w/2;box.y=spot.y-box.h/2;
     return true;
   }
-  function planSnapshot() {
-    return {room:copy(roomPlan(planView.name)),floors:copy(home().floors||[]),spots:roomEntries(planView.name).map(e=>[e.key,e.p.spot&&{...e.p.spot}])};
+  function planSnapshot(name=planView.name) {
+    return {name,room:copy(roomPlan(name)),floors:copy(home().floors||[]),spots:roomEntries(name).map(e=>[e.key,copy(Object.fromEntries(PLACING.filter(field=>e.p[field]).map(field=>[field,e.p[field]])))])};
   }
-  function restorePlan({room,floors,spots}) {
+  function restorePlan({name,room,floors,spots}) {
     home().floors=copy(floors);
-    Object.assign(roomPlan(planView.name),copy(room));
+    Object.assign(roomPlan(name),copy(room));
     const places=new Map(spots);
-    for(const {key,p} of roomEntries(planView.name)){
+    for(const {key,p} of roomEntries(name)){
       if(!places.has(key))continue;
-      if(places.get(key))p.spot={...places.get(key)};else delete p.spot;
+      for(const field of PLACING)delete p[field];
+      Object.assign(p,copy(places.get(key)));
     }
   }
   function keepPlan(before) {
@@ -2516,7 +2790,7 @@
       return;
     }
     changePlan((room,points)=>{
-      if(pick.kind==="spot")delete item.p.spot;
+      if(pick.kind==="spot")takeOff(item.p);
       else if(pick.kind==="wall")reshape(room,points,()=>{
         room.walls=room.walls.filter(w=>w!==item);
         room.doors=room.doors.filter(d=>d.wall!==item.id);
@@ -2528,12 +2802,13 @@
     const {name,edit,pick}=planView,room=roomPlan(name),canvas=el("planCanvas");
     if(!room)return;
     const entries=roomEntries(name),width=canvas.clientWidth||360,height=canvas.clientHeight||360;
-    if(!planView.box||refit&&!planView.zoomed)planView.box=planBox(room,entries.map(e=>e.p),width,height,46);
+    // One above the other on the outside of a wall sticks out further.
+    if(!planView.box||refit&&!planView.zoomed)planView.box=planBox(room,entries.map(e=>e.p),width,height,gather(room,entries).some(e=>e.rows&&e.at.outside)?68:46);
     else Object.assign(planView.box,{w:width*planView.box.scale,h:height*planView.box.scale});
     const {x,y,w,h,scale}=planView.box,square=scale>1.7?120:12;
     canvas.setAttribute("viewBox",[x,y,w,h].join(" "));
     canvas.innerHTML=`<defs><pattern id="planGrid" width="${square}" height="${square}" patternUnits="userSpaceOnUse"><path d="M${square} 0H0V${square}" fill="none" stroke-width="${scale}"/></pattern></defs>
-      ${edit?`<rect class="plan-grid" x="${x}" y="${y}" width="${w}" height="${h}" fill="url(#planGrid)"/>`:""}${planMarkup(room,entries,{scale,edit,pick,fresh:planView.fresh})}`;
+      ${edit?`<rect class="plan-grid" x="${x}" y="${y}" width="${w}" height="${h}" fill="url(#planGrid)"/>`:""}${planMarkup(room,edit?entries:withDots(gather(room,entries),scale,{},pick),{scale,edit,pick,fresh:planView.fresh})}${dragHint()}`;
     planView.fresh="";
     el("planFit").hidden=!planView.zoomed;
   }
@@ -2552,9 +2827,11 @@
     if(pick?.kind==="counter"&&item)return `<h3>Counter</h3><div class="plan-fields">${feetFields("Width","w",item.w)}${feetFields("Depth","h",item.h)}${remove()}</div>`;
     if(edit==="outlets"){
       const entries=roomEntries(name),waiting=entries.filter(e=>!e.p.spot),just=item&&planView.added===pick.id;
-      const at=item?.p.spot?anchorOf(room,item.p.spot):{},across=at.wall?`<button class="button" data-plan-act="across">${at.both?"Other side":at.outside?"Put inside":"Put outside"}</button>`:"";
-      return `${item?`<div class="plan-chosen">${plateIcon(item)}<div><h3>${escapeHTML(pointName(item.p,true))}</h3><p>${just?"Drag it into place."+(symbolOf(item.p)==="other"?" To choose an icon, tap Edit device.":""):(at.outside?"Outside wall · ":"")+escapeHTML(planCircuit(item))}</p></div></div><div class="plan-fields"><button class="button" data-plan-act="edit">${editLabel(item.p)}</button>${across}${item.p.name||item.c?remove("Take off plan"):remove()}</div>`:
-        `<p>${entries.some(e=>e.p.spot)?"Add another, or tap one to select it. Then drag it into place.":"Tap a button to add one, then drag it into place."}</p>`}
+      const at=item?.p.spot?anchorOf(room,item.p.spot):{},row=item?boxmates(item):[],near=item&&neighborOf(room,row,entries,planView.box?.scale);
+      const across=(at.wall?`<button class="button" data-plan-act="across">${at.both?"Other side":at.outside?"Put inside":"Put outside"}</button><button class="button" data-plan-act="wall">See this wall</button>`:"")+
+        (row.length>1?'<button class="button" data-plan-act="out">Take out of box</button>':"")+(near?`<button class="button" data-plan-act="share">Share a box with ${escapeHTML(boxLabel(near.row))}</button>`:"");
+      return `${item?`<div class="plan-chosen">${plateIcon(item)}<div><h3>${escapeHTML(pointName(item.p,true))}</h3><p>${just?"Drag it into place."+(symbolOf(item.p)==="other"?" To choose an icon, tap Edit device.":""):(at.outside?"Outside wall · ":"")+(row.length>1?row.length+"-gang box · ":"")+escapeHTML(planCircuit(item))}</p></div></div><div class="plan-fields"><button class="button" data-plan-act="edit">${editLabel(item.p)}</button>${across}${item.p.name||item.c?remove("Take off plan"):remove()}</div>`:
+        `<p>${entries.some(e=>e.p.spot)?"Add another, or tap one to select it. Then drag it into place. Drop it on another one to put them in one box, or one above the other.":"Tap a button to add one, then drag it into place."}</p>`}
         ${waiting.length?`<h3>Not on the plan yet</h3><div class="plan-tray">${waiting.map(e=>
         `<button data-add="${e.key}" aria-label="Put ${escapeHTML(pointName(e.p,true))} on the plan"><b class="plus"></b>${plateIcon(e)}${escapeHTML(pointName(e.p,true))}${e.c?.assignment?breakerTag(e.c):""}</button>`).join("")}</div>`:""}`;
     }
@@ -2564,18 +2841,30 @@
     if(!c)return "No breaker yet";
     return [c.assignment?"Breaker "+c.assignment:"No breaker",c.name||"Unnamed circuit",c.amps&&c.amps+" A",home().panels.length>1&&panel.name].filter(Boolean).join(" · ");
   }
+  // Until a height is entered it is only the usual one, so it says about.
+  const highText = (row,height) => `${isSet(row)?"":"~"}${height}″`;
   const entryNote = (e,plan) => {
     const note=[e.c&&(e.c.name||"Unnamed circuit"),home().panels.length>1&&e.c&&e.panel.name].filter(Boolean).map(escapeHTML);
     if(plan&&!e.p.spot)note.push("<b>Not on plan</b>");
     else if(plan&&anchorOf(plan,e.p.spot).outside)note.push("Outside wall");
+    const together=plan&&e.p.box&&e.p.spot?boxmates(e).length:1;
+    if(together>1)note.push(together+"-gang box");
     return note.length?`<small>${note.join(" · ")}</small>`:"";
   };
+  // One with others in its box goes by its own name and how many more there are.
+  const boxLabel = row => pointName(row[0].p,true)+(row.length>1?` and ${row.length-1} more`:"");
   function planList() {
-    const {name,pick}=planView,plan=roomPlan(name),readonly=home().role==="viewer";
+    const {name,pick}=planView,plan=roomPlan(name),readonly=home().role==="viewer",wall=pick?.kind==="wall"&&planItem();
+    if(wall){
+      const boxes=onSide(plan,wall,pick.away,roomEntries(name)).sort((a,b)=>b.height-a.height||a.u-b.u),{both}=wallSides(plan,wall);
+      const side=both?`${sideWord(plan,wall,pick.away)} side`:pick.away?"Outside":"";
+      return `<div class="plan-head"><h3>${wallName(plan,wall)}${side?` <small>${side}</small>`:""}</h3><button class="button" data-plan-act="all">All outlets</button><button class="button tinted" data-plan-act="wall">See this wall</button></div>
+        ${boxes.map(b=>b.row.map(e=>`<div class="plan-row"><button data-entry="${e.key}">${plateIcon(e)}<span><strong>${escapeHTML(pointName(e.p,true))}</strong>${entryNote(e)}</span><i class="how-high">${highText(b.row,b.height)}</i>${e.c?.assignment?breakerTag(e.c):"<em>No breaker yet</em>"}</button></div>`).join("")).join("")||`<p>Nothing on ${side?"this side of ":""}this wall yet.</p>`}`;
+    }
     const rows=roomEntries(name).map(e=>{
-      const chosen=pick?.id===e.key;
+      const chosen=pick?.id===e.key,onWall=chosen&&plan&&e.p.spot&&anchorOf(plan,e.p.spot).wall;
       return `<div class="plan-row${chosen?" picked":pick?.mates?.includes(e.key)?" mate":""}"><button data-entry="${e.key}" aria-expanded="${chosen}">${plateIcon(e)}<span><strong>${escapeHTML(pointName(e.p,true))}</strong>${entryNote(e,plan)}</span>${e.c?.assignment?breakerTag(e.c):"<em>No breaker yet</em>"}</button>
-        ${chosen?`<div class="plan-fields">${e.p.location?`<p>${escapeHTML(e.p.location)}</p>`:""}<button class="button" data-plan-act="edit">${readonly?"Details":editLabel(e.p)}</button>${e.c?.assignment?'<button class="button" data-plan-act="breaker">Show breaker</button>':""}</div>`:""}</div>`;
+        ${chosen?`<div class="plan-fields">${e.p.location?`<p>${escapeHTML(e.p.location)}</p>`:""}<button class="button" data-plan-act="edit">${readonly?"Details":editLabel(e.p)}</button>${e.c?.assignment?'<button class="button" data-plan-act="breaker">Show breaker</button>':""}${onWall?'<button class="button" data-plan-act="wall">See this wall</button>':""}</div>`:""}</div>`;
     });
     const actions=readonly?"":`${plan&&roomEntries(name).some(e=>e.p.spot)?'<button class="button" data-plan-act="move">Move outlets</button>':""}<button class="button tinted" data-plan-act="add">+ Add outlets</button>`;
     return `<div class="plan-head"><h3>Outlets${rows.length?` <span class="count">${rows.length}</span>`:""}</h3>${actions}</div>${rows.join("")||'<p>Nothing in this room yet.</p>'}`;
@@ -2628,7 +2917,10 @@
       if(corner.d<=reach)return {...pick,corner:corner.i};
     }
     const on={
-      spot:()=>item.p.spot&&missedBy(markOf(item,anchorOf(room,item.p.spot),scale),p)<=10*scale,
+      spot:()=>{
+        const unit=item.p.spot&&gather(room,roomEntries(planView.name)).find(e=>members(e).some(o=>o.key===item.key)),near=unit&&cellAt(unit,markOf(unit,unit.at,scale),p);
+        return near&&near.missed<=10*scale&&boxmates(item).some(o=>o.key===near.e.key);
+      },
       door:()=>doorGap(room,item,p)<=doorReach(room,item,scale),
       wall:()=>onWall(item,p).distance<=14*scale,
       counter:()=>overCounter(item,p)
@@ -2639,11 +2931,17 @@
   function planHit(room,p) {
     const {scale}=planView.box,{edit,name}=planView;
     if(edit!=="room"){
-      const spot=roomEntries(name).filter(e=>e.p.spot).map(e=>{
-        const mark=markOf(e,anchorOf(room,e.p.spot),scale);
-        return {e,missed:missedBy(mark,p),d:Math.hypot(mark.x-p.x,mark.y-p.y)};
+      const spots=gather(room,roomEntries(name));
+      const spot=(edit?spots:withDots(spots,scale,{},planView.pick)).map(e=>{
+        const mark=markOf(e,e.at,scale);
+        return {...cellAt(e,mark,p),d:Math.hypot(mark.x-p.x,mark.y-p.y)};
       }).filter(s=>s.missed<=8*scale).sort((a,b)=>a.missed-b.missed||a.d-b.d)[0];
-      return spot?{kind:"spot",id:spot.e.key}:null;
+      if(spot)return {kind:"spot",id:spot.e.key};
+      // A wall shows what is on that side of it.
+      const hit=!edit&&nearestWall(room,p,14*scale);
+      if(!hit)return null;
+      const {n,both}=wallSides(room,hit.wall),behind=(p.x-hit.x)*n.x+(p.y-hit.y)*n.y;
+      return {kind:"wall",id:hit.wall.id,away:behind<(both?0:-7*scale)};
     }
     // On the wall, or where the door swings.
     const door=room.doors.map(d=>({id:d.id,distance:doorGap(room,d,p),reach:doorReach(room,d,scale)})).filter(d=>d.distance<=d.reach).sort((a,b)=>a.distance-b.distance)[0];
@@ -2696,7 +2994,11 @@
       Object.assign(item,snapBox(room,{x:x+p.x-drag.from.x,y:y+p.y-drag.from.y,w:item.w,h:item.h},reach));
       for(const o of carried)o.spot={x:o.spot.x+item.x-x,y:o.spot.y+item.y-y};
     }
-    else if(kind==="spot")item.p.spot=dragSpot(room,drag.mark,drag.anchor,{x:p.x-drag.from.x,y:p.y-drag.from.y},box.scale);
+    else if(kind==="spot"){
+      const by={x:p.x-drag.from.x,y:p.y-drag.from.y},spot=dragSpot(room,drag.mark,drag.anchor,by,box.scale),row=boxmates(item);
+      for(const o of row)o.p.spot={...spot};
+      drag.hint=joinNear(room,row,roomEntries(name),box.scale,{x:drag.mark.x+by.x,y:drag.mark.y+by.y});
+    }
     drawPlan(false);
   }
   function startDoor(room,p,reach,tool) {
@@ -2731,8 +3033,9 @@
       Object.assign(drag,hit);
       if(hit.kind==="spot"){
         const e=planItem();
+        const row=boxmates(e);
         drag.anchor=anchorOf(room,e.p.spot);
-        drag.mark=markOf(e,drag.anchor,box.scale);
+        drag.mark=markOf(row.length>1?{...e,rows:[row]}:e,drag.anchor,box.scale);
       }
     }else if(tool==="wall")Object.assign(drag,{kind:"new-wall",start:snapCorner(room,p,reach)});
     else if(tool==="counter")Object.assign(drag,{kind:"new-counter",start:snapBox(room,{...p,w:0,h:0},reach)});
@@ -2761,10 +3064,11 @@
     const {edit,tool,pick,name}=planView;
     if(edit&&(tool==="door"||tool==="window")){notify("Tap on a wall that is at least 2 feet long.");return;}
     const hit=planHit(roomPlan(name),p);
-    if(!hit||!edit&&hit.id===pick?.id)planView.pick=null;
+    if(!hit||!edit&&hit.id===pick?.id&&!hit.away===!pick.away)planView.pick=null;
     else if(hit.kind==="spot")pickSpot(hit.id);
-    else planView.pick={kind:hit.kind,id:hit.id};
+    else planView.pick=hit;
     renderPlan();
+    if(planView.pick?.kind==="wall")el("planPanel").scrollTop=0;
     if(!edit)el("planPanel").querySelector(".picked")?.scrollIntoView({block:"nearest"});
   }
   function planUp(e) {
@@ -2800,7 +3104,7 @@
   // A free place as near the middle of the room as possible, within the part of it that is on screen.
   function freeSpot(room,entries,e,box,inView=true) {
     const {scale}=box,outline=floorOutline(room),bounds=boundsOf(cornersOf(room)),mark=markOf(e,{x:0,y:0},scale),gap=7*scale;
-    const w=mark.w*scale,h=mark.h*scale,taken=entries.filter(o=>o.p.spot).map(o=>markOf(o,anchorOf(room,o.p.spot),scale));
+    const w=mark.w*scale,h=mark.h*scale,taken=gather(room,entries).map(o=>markOf(o,o.at,scale));
     const shows=(low,size,from,length,half)=>[Math.max(low,from+half),Math.min(low+size,from+length-half)];
     const [left,right]=shows(bounds.x,bounds.w,box.x,box.w,w/2+gap),[top,bottom]=shows(bounds.y,bounds.h,box.y,box.h,h/2+gap);
     // Zoomed in, that is the middle of what shows. With none of the floor showing, it is the whole room again.
@@ -2837,14 +3141,19 @@
     if(showSpot())drawPlan(false);
   }
   // An unnamed outlet, switch or light, straight onto the plan.
-  function dropPoint(kind,spot) {
-    if(state.points.length>=1000){notify("A panel can have up to 1,000 outlets and switches.");return;}
-    const before=planSnapshot(),[p]=makePoints([""],planView.name,"",null,0,kind);
+  function newPoint(kind,room,spot) {
+    if(state.points.length>=1000){notify("A panel can have up to 1,000 outlets and switches.");return "";}
+    const [p]=makePoints([""],room,"",null,0,kind);
     p.spot=spot;
     state.nextPointId++;
     state.points.push(p);
     numberPoint(p);
-    planView.added=planView.fresh=state.id+":"+p.id;
+    return state.id+":"+p.id;
+  }
+  function dropPoint(kind,spot) {
+    const before=planSnapshot(),made=newPoint(kind,planView.name,spot);
+    if(!made)return;
+    planView.added=planView.fresh=made;
     planView.history.push({...before,made:planView.added});
     pickSpot(planView.added);
     renderAll();
@@ -2866,7 +3175,14 @@
     if(action==="delete")deletePicked();
     else if(action==="hinge")changePlan(()=>{item.flip^=1;});
     else if(action==="side")changePlan(()=>{item.flip^=2;});
-    else if(action==="across")changePlan(room=>{item.p.spot=crossWall(room,item.p.spot);});
+    else if(action==="across")changePlan(room=>{const spot=crossWall(room,item.p.spot);for(const o of boxmates(item))o.p.spot={...spot};});
+    else if(action==="out")changePlan(room=>takeOut(room,item,30*planView.box.scale));
+    else if(action==="share")changePlan(room=>{const row=boxmates(item),near=neighborOf(room,row,roomEntries(planView.name),planView.box.scale);if(near)share(row,near.row,near.before?0:near.row.length);});
+    else if(action==="wall"){
+      const {pick}=planView,at=item.p&&anchorOf(roomPlan(planView.name),item.p.spot);
+      if(pick.kind==="wall")openWall(planView.name,pick.id,pick.away);
+      else openWall(planView.name,at.wall.id,!flush(at,{wall:at.wall,n:inwardOf(roomPlan(planView.name),at.wall)}),pick.id);
+    }else if(action==="all"){planView.pick=null;renderPlan();}
     else if(action==="add"){
       if(!roomPlan(planView.name)){editPoint(null,planView.name);return;}
       el("placeDialog").showModal();
@@ -2885,7 +3201,7 @@
       Object.assign(planView,{edit:"",pick:null,history:[],zoomed:false});
       el("planDialog").close();
       changeWithUndo(`Plan of ${name} deleted.`,()=>{
-        for(const {p} of roomEntries(name))delete p.spot;
+        for(const {p} of roomEntries(name))takeOff(p);
         home().rooms=home().rooms.filter(r=>r!==plan);
         pruneFloors();
       });
@@ -2918,6 +3234,358 @@
       return reshape(room,points,()=>setWallLength(room,item,inches));
     });
     if(!done)notify("That size doesn’t fit with the walls it joins.");
+  }
+  // Wall view: one side of a wall from the front, from the floor to the ceiling, with everything that is on it.
+  let wallView=null;
+  const DOOR_HIGH = 80, SILL = 36, COUNTER_HIGH = 36, USUAL_HEIGHTS = [["Outlet",16],["Counter",44],["Switch",48]];
+  // Where things are along a wall from the left, for someone who faces it. Away is the side that faces away from the room.
+  function wallFrame(room,wall,away) {
+    const inward=inwardOf(room,wall),n=away?flipped(inward):inward,right=rightOf(n),along=p=>p.x*right.x+p.y*right.y;
+    const left=wallEnds(wall).sort((a,b)=>along(a)-along(b))[0],length=wallLength(wall);
+    return {n,length,u:p=>along(p)-along(left),place:u=>({x:left.x+right.x*u,y:left.y+right.y*u})};
+  }
+  function onSide(room,wall,away,entries) {
+    const frame=wallFrame(room,wall,away);
+    return boxesOf(entries.filter(e=>e.p.spot)).flatMap(row=>{
+      const at=anchorOf(room,row[0].p.spot);
+      return at.wall===wall&&flush({wall,n:frame.n},at)?[{row,at,u:frame.u(at),height:heightOf(room,row,at)}]:[];
+    });
+  }
+  // The side a wall is on, as the map shows it.
+  function sideWord(room,wall,away) { return capital(facing(wallFrame(room,wall,away).n)); }
+  const capital = text => text[0].toUpperCase()+text.slice(1);
+  function wallName(room,wall) {
+    const {n,both}=wallSides(room,wall),slant=Math.min(Math.abs(n.x),Math.abs(n.y))>.38;
+    if(both)return "Inside wall";
+    return capital(slant?(n.y>0?"north":"south")+(n.x>0?"west":"east"):facing(flipped(n)))+" wall";
+  }
+  // What someone can look at from here: both sides of the wall. On a house plan, the other side is a wall of the next room.
+  function wallChoices(name,id) {
+    const plan=roomPlan(name),wall=plan.walls.find(w=>w.id===id),one={name,wall:id};
+    if(wallSides(plan,wall).both)return [false,true].map(away=>({...one,away,label:sideWord(plan,wall,away)+" side"}));
+    const floor=houseFloors().find(f=>f.rooms.some(r=>r.room===plan.id)),next=new Map();
+    if(floor){
+      const {rooms}=layoutFloor(floor),room=rooms.find(r=>r.id===plan.id).room,mine=room.walls.find(w=>w.id===id),{n,length,u}=wallFrame(room,mine,false);
+      for(const other of rooms)if(other.id!==plan.id)for(const w of other.room.walls){
+        const sides=wallSides(other.room,w),ends=wallEnds(w),us=ends.map(u);
+        if(sides.both||sides.n.x*n.x+sides.n.y*n.y>-.98||ends.some(p=>Math.abs((p.x-mine.x1)*n.x+(p.y-mine.y1)*n.y)>14))continue;
+        const shared=Math.min(length,Math.max(...us))-Math.max(0,Math.min(...us)),before=next.get(other.id);
+        if(shared>=12&&!(before?.shared>=shared))next.set(other.id,{name:other.plan.name,wall:w.id,away:false,label:other.plan.name,shared});
+      }
+    }
+    const others=[...next.values()].sort((a,b)=>b.shared-a.shared).slice(0,3),out={...one,away:true,label:"Outside"};
+    return [{...one,away:false,label:name},...others,...(!others.length||onSide(plan,wall,true,roomEntries(name)).length?[out]:[])];
+  }
+  const sameSide = (a,b) => normalizedName(a.name)===normalizedName(b.name)&&a.wall===b.wall&&!a.away===!b.away;
+  function openWall(name,wall,away=false,key="") {
+    wallView={name,wall,away,from:{name,wall},pick:key,history:[],drag:null,scroll:null};
+    el("wallDialog").showModal();
+    renderWall();
+  }
+  function wallNow() {
+    const room=roomPlan(wallView.name),wall=room?.walls.find(w=>w.id===wallView.wall),entries=room?roomEntries(wallView.name):[];
+    return {room,wall,entries,boxes:wall?onSide(room,wall,wallView.away,entries):[]};
+  }
+  const wallItem = () => {
+    for(const box of wallNow().boxes)for(const e of box.row)if(e.key===wallView.pick)return {...box,e};
+    return null;
+  };
+  // Walls in the order someone sees them who turns around inside the room. Walls inside the room come last.
+  function wallOrder(room) {
+    const outline=floorOutline(room),area=outline.reduce((t,p,i)=>{const q=outline[(i+1)%outline.length];return t+p.x*q.y-q.x*p.y;},0);
+    const around=outline.slice(1).flatMap((p,i)=>room.walls.filter(w=>{const [a,b]=wallEnds(w);return samePlace(a,p)&&samePlace(b,outline[i])||samePlace(b,p)&&samePlace(a,outline[i]);}).slice(0,1));
+    if(area<0)around.reverse();
+    return [...around,...room.walls.filter(w=>!around.includes(w))].filter(w=>wallLength(w)>=12);
+  }
+  function turnWall(by) {
+    const {room,wall}=wallNow(),order=wallOrder(room),i=order.indexOf(wall),next=order[(i+(i<0&&by<0?0:by)+order.length)%order.length];
+    if(next)Object.assign(wallView,{wall:next.id,away:false,from:{name:wallView.name,wall:next.id},pick:"",scroll:null});
+    renderWall();
+  }
+  function lookAt({name,wall,away}) {
+    Object.assign(wallView,{name,wall,away,pick:"",scroll:null});
+    renderWall();
+  }
+  const wallState = () => ({...planSnapshot(wallView.name),view:{name:wallView.name,wall:wallView.wall,away:wallView.away,from:wallView.from,pick:wallView.pick}});
+  function changeWall(change) {
+    if(home().role==="viewer")return;
+    const before=wallState();
+    change(wallNow());
+    keepWall(before);
+    renderWall();
+  }
+  function keepWall(before) {
+    const {view,...was}=before;
+    if(JSON.stringify(was)===JSON.stringify(planSnapshot(was.name)))return;
+    wallView.history.push(before);
+    // The map's own undo would take this back without showing it.
+    if(planView)planView.history=[];
+    save();
+  }
+  function undoWall() {
+    const last=wallView.history.pop();
+    if(!last)return;
+    restorePlan(last);
+    const made=last.made&&roomEntries(last.name).find(e=>e.key===last.made);
+    if(made){if(made.p.name||made.c)takeOff(made.p);else made.panel.points=made.panel.points.filter(p=>p!==made.p);}
+    Object.assign(wallView,copy(last.view));
+    if(made)renderAll();else{save();renderWall();}
+  }
+  // Sizes on screen: the whole wall if it fits, otherwise it scrolls sideways.
+  function wallScreen({room,wall,boxes}) {
+    const stage=el("wallScroll"),width=stage.clientWidth||360,height=stage.clientHeight||360,{length}=wallFrame(room,wall,wallView.away);
+    const ceiling=Math.max(96,...boxes.map(b=>b.height+14)),k=Math.max(1.3,Math.min((width-52)/length,(height-96)/ceiling,5));
+    const w=Math.max(width,length*k+52),floor=Math.round(Math.min(height-30,(height+ceiling*k)/2+18));
+    return {k,w,h:height,x:(w-length*k)/2,floor,ceiling,length};
+  }
+  function wallMarkup(now) {
+    const {room,wall,boxes}=now,{away,pick,drag}=wallView,s=wallScreen(now),{k,x,w,h,floor,length}=s,top=floor-s.ceiling*k,frame=wallFrame(room,wall,away),out=[];
+    const v=n=>+n.toFixed(1),rect=(name,a,b,low,high)=>`<rect class="${name}" x="${v(x+a*k)}" y="${v(floor-high*k)}" width="${v((b-a)*k)}" height="${v((high-low)*k)}"/>`,line=d=>`<path class="line" d="${d}"/>`;
+    const outside=away&&!wallSides(room,wall).both;
+    out.push(`<rect class="around" width="${v(w)}" height="${h}"/>`,rect("front"+(outside?" outside":""),0,length,0,s.ceiling),`<rect class="ground${outside?" outside":""}" y="${floor}" width="${v(w)}" height="${h-floor}"/>`);
+    // Another wall that meets this one partway along.
+    for(const end of touching(room,wall)){
+      const u=frame.u(end),other=room.walls.find(o=>o!==wall&&wallEnds(o).includes(end)||o!==wall&&wallEnds(o).some(p=>samePlace(p,end)));
+      const toward=other&&wallEnds(other).some(p=>(p.x-end.x)*frame.n.x+(p.y-end.y)*frame.n.y>3);
+      if(toward&&u>4&&u<length-4)out.push(rect("post",u-2.5,u+2.5,0,s.ceiling));
+    }
+    for(const d of room.doors.filter(d=>d.wall===wall.id)){
+      const [a,b]=doorEnds(room,d).map(frame.u).sort((a,b)=>a-b),kind=doorKind(d),mid=x+(a+b)/2*k;
+      if(kind==="window")out.push(rect("glass",a,b,SILL,DOOR_HIGH),b-a>20?`<path class="pane" d="M${v(mid)} ${v(floor-DOOR_HIGH*k)}V${v(floor-SILL*k)}"/>`:"");
+      else{
+        out.push(rect(kind==="open"?"opening":"leaf",a,b,0,DOOR_HIGH));
+        if(kind==="double"||kind==="sliding")out.push(line(`M${v(mid)} ${v(floor-DOOR_HIGH*k)}V${floor}`));
+        const hinge=kind==="single"&&frame.u(doorLeaves(room,d)[0].hinge),knobs=kind==="single"?[hinge<(a+b)/2?b-4:a+4]:kind==="double"?[(a+b)/2-3,(a+b)/2+3]:[];
+        out.push(...knobs.map(u=>`<circle class="knob" cx="${v(x+u*k)}" cy="${v(floor-38*k)}" r="2.2"/>`));
+      }
+    }
+    for(const c of room.counters){
+      const corners=boxCorners(c),off=corners.map(p=>(p.x-wall.x1)*frame.n.x+(p.y-wall.y1)*frame.n.y),us=corners.map(frame.u),a=Math.max(0,Math.min(...us)),b=Math.min(length,Math.max(...us));
+      if(Math.abs(Math.min(...off))<=3&&Math.max(...off)>3&&off.filter(d=>Math.abs(d)<=3).length>1&&b-a>3)out.push(rect("cabinet",a,b,0,COUNTER_HIGH),rect("worktop",a,b,COUNTER_HIGH-1.6,COUNTER_HIGH));
+    }
+    out.push(line(`M${v(x)} ${v(top)}H${v(x+length*k)}V${floor}M${v(x)} ${v(top)}V${floor}`));
+    const marks=boxes.map(b=>({...b,mark:markOf({rows:[b.row]},{x:x+b.u*k,y:floor-b.height*k},1)})),own=marks.find(b=>b.row.some(e=>e.key===pick));
+    if(own){
+      const {mark}=own,side=mark.x+mark.w/2+58>x+length*k&&mark.x-mark.w/2-58>x?-1:1,lx=mark.x+side*(mark.w/2+13),text=highText(own.row,own.height);
+      if(drag?.moved)out.push(`<path class="guide" d="M${v(x)} ${v(mark.y)}H${v(x+length*k)}M${v(mark.x)} ${v(top)}V${floor}"/>`);
+      out.push(`<path class="measure" d="M${v(lx)} ${v(mark.y)}V${floor}M${v(lx-4)} ${v(mark.y)}h8M${v(lx-4)} ${floor}h8"/><g class="tall" transform="translate(${v(lx+side*24)} ${v(Math.min(floor-12,(mark.y+floor)/2))})"><rect x="-21" y="-11" width="42" height="22" rx="7"/><text>${text}</text></g>`);
+    }
+    const state=e=>e.key===pick?" picked":"",order=[...marks].sort((a,b)=>(a===own)-(b===own));
+    for(const b of order){
+      const held=b===own?b.row.map(e=>e.key):null;
+      if(held)held.picked=pick;
+      out.push(gangMarkup(b.mark,{rows:[b.row]},b===own?state:()=>"",[],held));
+    }
+    if(drag?.hint&&own){const wide=drag.hint.length*3.2+15;out.push(hintMarkup(Math.max(wide,Math.min(w-wide,own.mark.x)),Math.max(18,own.mark.y-own.mark.h/2-24),drag.hint));}
+    wallView.marks=marks;
+    return {...s,body:out.join("")};
+  }
+  // A small plan with this wall lit up and an arrow for where someone stands to see it.
+  function drawWhere({room,wall}) {
+    const b=boundsOf(cornersOf(room)),k=Math.max(b.w/58,b.h/40,1),{n}=wallFrame(room,wall,wallView.away),c=alongWall(wall,wallLength(wall)/2),v=n=>+n.toFixed(1),pad=13*k;
+    const at={x:c.x+n.x*8.5*k,y:c.y+n.y*8.5*k},turn=v(Math.atan2(-n.y,-n.x)*180/Math.PI+90);
+    const svg=el("wallWhere");
+    Object.assign(svg.style,{width:(b.w+pad*2)/k+"px",height:(b.h+pad*2)/k+"px"});
+    svg.setAttribute("viewBox",[b.x-pad,b.y-pad,b.w+pad*2,b.h+pad*2].map(v).join(" "));
+    svg.innerHTML=`${wallLines(room).map(line=>`<path class="walls" stroke-width="${v(1.6*k)}" d="M${line.map(p=>v(p.x)+" "+v(p.y)).join("L")}"/>`).join("")}
+      <path class="here" stroke-width="${v(3.6*k)}" d="M${wallEnds(wall).map(p=>v(p.x)+" "+v(p.y)).join("L")}"/><path class="you" transform="translate(${v(at.x)} ${v(at.y)}) scale(${v(k)}) rotate(${turn})" d="M0-5.4 5 4.4 0 2-5 4.4z"/>`;
+  }
+  function drawWall() {
+    const now=wallNow(),canvas=el("wallCanvas"),stage=el("wallScroll"),{w,h,k,x,body}=wallMarkup(now);
+    Object.assign(canvas.style,{width:w+"px",height:h+"px"});canvas.setAttribute("viewBox",`0 0 ${w} ${h}`);
+    canvas.innerHTML=body;
+    if(wallView.scroll===null){
+      // A long wall opens at what was picked, or at its middle.
+      const picked=wallItem();
+      stage.scrollLeft=picked?x+picked.u*k-stage.clientWidth/2:(w-stage.clientWidth)/2;
+      wallView.scroll=true;
+    }
+  }
+  function wallSheet() {
+    const readonly=home().role==="viewer",item=wallItem(),{room,entries,boxes}=wallNow();
+    if(!item){
+      const waiting=entries.filter(e=>!e.p.spot);
+      return `<p>${readonly?boxes.length?"Tap one to see what it is.":"Nothing on this side yet.":boxes.length?"Tap one to set its height. Drag to move it, and drop it on a neighbor to share a box.":"Nothing on this side yet. Add something, then drag it into place."}</p>${readonly?"":`<div class="plan-tools wall-add" role="group" aria-label="Add to this wall">${el("planTools").querySelectorAll?[...el("planTools").querySelectorAll("[data-add]")].map(b=>b.outerHTML.replace(" hidden=\"\"","")).join(""):""}</div>
+        ${waiting.length?`<h3>Not on the plan yet</h3><div class="plan-tray">${waiting.map(e=>`<button data-add="${e.key}" aria-label="Put ${escapeHTML(pointName(e.p,true))} on this wall"><b class="plus"></b>${plateIcon(e)}${escapeHTML(pointName(e.p,true))}${e.c?.assignment?breakerTag(e.c):""}</button>`).join("")}</div>`:""}`}`;
+    }
+    const {e,row,height}=item,many=row.length>1,set=isSet(row),i=row.indexOf(e),near=neighborOf(room,row,entries,1/wallScreen(wallNow()).k),light=kindOf(e.p)==="light";
+    const chosen=`<div class="plan-chosen">${plateIcon(e)}<div><h3>${escapeHTML(pointName(e.p,true))}</h3><p>${escapeHTML(planCircuit(e))}${many?` · ${row.length}-gang box`:""}</p></div><button class="button" data-wall-act="edit">${readonly?"Details":editLabel(e.p)}</button></div>`;
+    if(readonly)return chosen+`<p>${set?`${height}″ from the floor to its middle.`:"Its height hasn’t been measured."}</p>`;
+    const arrow=(way,d,off)=>`<button class="icon-btn" data-wall-act="${way}" aria-label="Move ${way}"${off?" disabled":""}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="${d}"/></svg></button>`;
+    return `${chosen}<div class="wall-row"><span>${many?"Box height":"Height"}</span><button class="icon-btn" data-wall-by="-1" aria-label="Lower"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14"/></svg></button>
+        <label><input id="wallHeight" inputmode="numeric" autocomplete="off" aria-label="Height in inches, from the floor to its middle" value="${height}">in</label><button class="icon-btn" data-wall-by="1" aria-label="Higher"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M12 5v14"/></svg></button>${set?"":"<small>Usual height, not measured</small>"}</div>
+      ${light?"":`<div class="wall-row">${USUAL_HEIGHTS.map(([name,high])=>`<button class="button" data-wall-to="${high}" aria-pressed="${set&&height===high}">${name} ${high}″</button>`).join("")}</div>`}
+      ${many?`<div class="wall-row"><span>Place in box</span>${arrow("left","m15 5-7 7 7 7",!i)}${arrow("right","m9 5 7 7-7 7",i===row.length-1)}<button class="button" data-wall-act="out">Take out</button></div>`:""}
+      ${near?`<div class="wall-row"><button class="button" data-wall-act="share">Share a box with ${escapeHTML(boxLabel(near.row))}</button></div>`:""}`;
+  }
+  function renderWall() {
+    if(!wallView)return;
+    const now=wallNow(),{room,wall}=now,readonly=home().role==="viewer",{from,name,away,history}=wallView;
+    // Its room or wall may have been deleted somewhere else.
+    if(!wall){el("wallDialog").close();return;}
+    if(wallView.pick&&!wallItem())wallView.pick="";
+    const start=roomPlan(from.name)?.walls.some(w=>w.id===from.wall)?from:{name,wall:wall.id},sides=wallChoices(start.name,start.wall),here={name,wall:wall.id,away};
+    if(!sides.some(s=>sameSide(s,here)))sides.push({...here,label:away?"Outside":name});
+    wallView.sides=sides;
+    el("wallTitle").innerHTML=`${wallName(room,wall)}<small>${escapeHTML(name)} · ${feet(Math.round(wallLength(wall)))}</small>`;
+    el("wallSides").innerHTML=sides.map((s,i)=>`<button data-side="${i}" aria-pressed="${sameSide(s,here)}">${escapeHTML(s.label)}</button>`).join("");
+    el("wallUndo").hidden=readonly;
+    el("wallUndo").disabled=!history.length;
+    drawWhere(now);
+    el("wallPanel").innerHTML=wallSheet();
+    drawWall();
+  }
+  const wallPoint = e => {const r=el("wallCanvas").getBoundingClientRect();return {x:e.clientX-r.left,y:e.clientY-r.top};};
+  // The plate under a finger, with a little extra around it.
+  function wallHit(p) {
+    const near=(wallView?.marks||[]).map(b=>({b,...cellAt({rows:[b.row]},b.mark,p)})).filter(s=>s.missed<=9).sort((a,b)=>a.missed-b.missed||a.d-b.d)[0];
+    return near?{key:near.e.key,box:near.b}:null;
+  }
+  function wallDown(e) {
+    if(!wallView||e.button||!e.isPrimary)return;
+    const p=wallPoint(e),hit=wallHit(p);
+    if(document.activeElement?.closest?.("#wallPanel"))document.activeElement.blur();
+    if(!hit){wallView.tap=p;return;}
+    e.preventDefault();
+    // Leaving a field can draw everything again.
+    const now=wallHit(p)||hit;
+    if(wallView.pick!==now.key){wallView.pick=now.key;renderWall();}
+    if(home().role==="viewer")return;
+    el("wallCanvas").setPointerCapture(e.pointerId);
+    wallView.drag={id:e.pointerId,at:p,u:now.box.u,height:now.box.height,moved:false,before:wallState(),hint:""};
+  }
+  function wallMove(e) {
+    const drag=wallView?.drag;
+    if(!drag||drag.id!==e.pointerId)return;
+    const p=wallPoint(e),stage=el("wallScroll"),seen=e.clientX-stage.getBoundingClientRect().left;
+    if(!drag.moved&&Math.hypot(p.x-drag.at.x,p.y-drag.at.y)<5)return;
+    drag.moved=true;
+    // At the edge of the screen, a long wall moves along.
+    if(seen<34)stage.scrollLeft-=9;else if(seen>stage.clientWidth-34)stage.scrollLeft+=9;
+    restorePlan(drag.before);
+    const now=wallNow(),{room,wall,entries}=now,{k,length,ceiling}=wallScreen(now),{row}=wallItem(),frame=wallFrame(room,wall,wallView.away),rest=now.boxes.filter(b=>!b.row.includes(b.row.find(e=>row.some(o=>o.key===e.key))));
+    let u=drag.u+(p.x-drag.at.x)/k,height=drag.height-(p.y-drag.at.y)/k;
+    const wide=row.length*13.5,onto=rest.filter(b=>canShare(row,b.row)&&Math.abs(b.u-u)*k<b.row.length*13.5+4&&Math.abs(b.height-height)*k<24).sort((a,b)=>Math.abs(a.u-u)-Math.abs(b.u-u))[0];
+    drag.hint="";
+    if(onto){
+      const mine=row.map(e=>e.key);
+      share(entries.filter(e=>mine.includes(e.key)).sort((a,b)=>mine.indexOf(a.key)-mine.indexOf(b.key)),onto.row,Math.max(0,Math.min(onto.row.length,Math.round((u-onto.u)*k/27+onto.row.length/2))));
+      drag.hint="Let go to share a box";
+    }else{
+      const close=(list,value,reach)=>list.find(v=>Math.abs(v-value)*k<reach)??value;
+      u=close([drag.u,...rest.map(b=>b.u)],u,6);
+      height=close([drag.height,...rest.map(b=>b.height),...USUAL_HEIGHTS.map(([,high])=>high)],height,5);
+      const edge=Math.min(length/2,Math.max(2,Math.min(wide/k,6))),spot=frame.place(Math.max(edge,Math.min(length-edge,Math.round(u))));
+      for(const {p} of row)p.spot={...p.spot,x:Math.round(spot.x),y:Math.round(spot.y)};
+      height=Math.round(Math.max(2,Math.min(ceiling-3,height)));
+      // Moved only sideways, a height nobody measured stays that way.
+      if(height!==drag.height)setHeight(row,height);
+    }
+    drawWall();
+  }
+  function wallUp(e) {
+    const {drag,tap}=wallView||{};
+    if(tap){
+      const p=wallPoint(e);
+      wallView.tap=null;
+      if(Math.hypot(p.x-tap.x,p.y-tap.y)<8&&wallView.pick){wallView.pick="";renderWall();}
+      return;
+    }
+    if(!drag||drag.id!==e.pointerId)return;
+    wallView.drag=null;
+    if(drag.moved)keepWall(drag.before);
+    renderWall();
+  }
+  function cancelWallDrag() {
+    const {drag}=wallView||{};
+    if(!wallView)return;
+    wallView.tap=null;
+    if(!drag)return;
+    wallView.drag=null;
+    if(drag.moved)restorePlan(drag.before);
+    renderWall();
+  }
+  // Somewhere free on this wall, as near its middle as possible, and not in a doorway.
+  function freeOnWall(now,kind) {
+    const {room,wall,boxes}=now,frame=wallFrame(room,wall,wallView.away),{k,length}=wallScreen(now),middle=length/2,doors=room.doors.filter(d=>d.wall===wall.id&&doorKind(d)!=="window").map(d=>doorEnds(room,d).map(frame.u).sort((a,b)=>a-b));
+    const height=u=>{const p=frame.place(u);return heightOf(room,[{p:{kind,spot:p}}],{...p,wall,n:frame.n});};
+    const clear=u=>boxes.every(b=>Math.abs(b.u-u)*k>b.row.length*13.5+20||Math.abs(b.height-height(u))*k>46)&&!doors.some(([a,b])=>u>a-3&&u<b+3);
+    const tries=Array.from({length:Math.floor(length/6)+1},(_,i)=>middle+(i%2?1:-1)*Math.ceil(i/2)*3).filter(u=>u>=4&&u<=length-4);
+    const p=frame.place(tries.find(clear)??middle),inward=inwardOf(room,wall),{both}=wallSides(room,wall);
+    return {x:Math.round(p.x),y:Math.round(p.y),...(both||wallView.away?{face:facing(wallView.away?flipped(inward):inward)}:{})};
+  }
+  function addToWall(what) {
+    const now=wallNow(),waiting=now.entries.find(e=>e.key===what);
+    if(home().role==="viewer")return;
+    if(waiting){changeWall(()=>{waiting.p.spot=freeOnWall(now,kindOf(waiting.p));wallView.pick=waiting.key;});return;}
+    const before=wallState(),made=newPoint(what,wallView.name,freeOnWall(now,what));
+    if(!made)return;
+    wallView.history.push({...before,made});
+    if(planView)planView.history=[];
+    wallView.pick=made;
+    renderAll();
+  }
+  function wallAction(action) {
+    const item=wallItem();
+    if(!item)return;
+    const {e,row}=item,i=row.indexOf(e);
+    if(action==="edit"){
+      if(e.panel!==state)choosePanel(e.panel.id);
+      editPoint(e.p);
+    }else if(action==="out")changeWall(({room})=>takeOut(room,e,30/wallScreen(wallNow()).k));
+    else if(action==="share")changeWall(({room,entries})=>{const near=neighborOf(room,row,entries,1/wallScreen(wallNow()).k);if(near)share(row,near.row,near.before?0:near.row.length);});
+    else if(action==="left"||action==="right")changeWall(()=>{
+      const j=i+(action==="left"?-1:1);
+      if(row[j])[e.p.box,row[j].p.box]=[row[j].p.box,e.p.box];
+    });
+  }
+  // Nothing in the field means it hasn't been measured, so the usual height is back.
+  function typeHeight(text) {
+    const height=Math.round(Number(text));
+    if(text&&!(height>=1&&height<=HIGHEST)){notify("Enter a height from 1 to 240 inches, measured from the floor.");renderWall();return;}
+    changeWall(()=>{const item=wallItem();if(item&&!(height===item.height&&!isSet(item.row)&&text))setHeight(item.row,text?height:0);});
+  }
+  function wireWall() {
+    const dialog=el("wallDialog"),canvas=el("wallCanvas");
+    el("wallUndo").onclick=undoWall;
+    el("wallLeft").onclick=()=>turnWall(-1);
+    el("wallRight").onclick=()=>turnWall(1);
+    el("wallSides").onclick=e=>{const side=e.target.closest("[data-side]")?.dataset.side;if(side)lookAt(wallView.sides[side]);};
+    el("wallPanel").onclick=e=>{
+      const {add,wallAct,wallBy,wallTo}=e.target.closest("button")?.dataset||{};
+      if(add)addToWall(add);
+      else if(wallAct)wallAction(wallAct);
+      else if(wallBy||wallTo)changeWall(()=>{const item=wallItem();if(item)setHeight(item.row,wallTo?Number(wallTo):Math.max(1,Math.min(HIGHEST,item.height+Number(wallBy))));});
+    };
+    el("wallPanel").onchange=e=>{if(e.target.id==="wallHeight")typeHeight(e.target.value.trim());};
+    el("wallPanel").onkeydown=e=>{if(e.key==="Enter"&&e.target.matches("input"))e.target.blur();};
+    canvas.onpointerdown=wallDown;
+    canvas.onpointermove=wallMove;
+    canvas.onpointerup=wallUp;
+    canvas.onpointercancel=cancelWallDrag;
+    // A finger on a plate moves the plate. Anywhere else it scrolls a long wall.
+    canvas.addEventListener("touchstart",e=>{if(e.cancelable&&e.touches.length===1&&home().role!=="viewer"&&wallHit(wallPoint(e.touches[0])))e.preventDefault();},{passive:false});
+    dialog.onkeydown=e=>{
+      if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==="z"&&!e.target.matches("input")){e.preventDefault();undoWall();}
+    };
+    dialog.oncancel=e=>{
+      if(e.target!==dialog||!wallView?.drag&&!wallView?.pick)return;
+      e.preventDefault();
+      if(wallView.drag)cancelWallDrag();else{wallView.pick="";renderWall();}
+    };
+    // Back on the map, the wall someone looked at is the one that is lit.
+    dialog.onclose=e=>{
+      if(e.target!==dialog||!wallView)return;
+      const {name,wall,away}=wallView;
+      wallView=null;
+      if(!planView)return;
+      if(roomPlan(name)?.walls.some(w=>w.id===wall)){
+        if(normalizedName(planView.name)!==normalizedName(name))Object.assign(planView,{name,edit:"",tool:"move",history:[],box:null,zoomed:false});
+        if(!planView.edit)planView.pick={kind:"wall",id:wall,away};
+      }
+      renderPlan();
+    };
+    new ResizeObserver(()=>{if(wallView&&!wallView.drag){wallView.scroll=null;drawWall();}}).observe(el("wallScroll"));
   }
   function openRoomForm(name="") {
     if(home().role==="viewer")return;
@@ -3233,7 +3901,8 @@
   const waitingRooms = () => (home().rooms||[]).filter(r=>r.walls.length&&!houseFloors().some(f=>f.rooms.some(p=>p.room===r.id)));
   function houseMarkup(floor,{scale,edit=false,pick=null,thumb=false,tool="",first=null,tying=false,marks=houseMarks(scale),entry=e=>e,names}) {
     const {fits,rooms}=layoutFloor(floor),layers=[[],[],[],[],[]],doors=[],extra=[],n=v=>+v.toFixed(1);
-    const placed=new Map(rooms.map(({id,plan,fit})=>[id,edit?[]:roomEntries(plan.name).filter(e=>e.p.spot).map(e=>({...entry(e),at:houseAnchor(plan,fit,e.p.spot)}))]));
+    const placed=new Map(rooms.map(({id})=>[id,[]])),spots=edit?[]:rooms.flatMap(room=>houseSpots(room,entry));
+    for(const e of thumb?spots:withDots(spots,scale,marks,pick))placed.get(e.id).push(e);
     // An outlet on the outside of one room can be in the way of the name of the next.
     const covered=thumb?[]:[...placed.values()].flat().map(e=>{
       const {x,y,w,h,size}=markOf(e,e.at,scale,marks.small,marks.tag);
@@ -3267,10 +3936,10 @@
     return layers.flat().join("")+extra.join("");
   }
   // Outlets on a wall sit just inside their own room, so a shared wall shows which side each is on.
-  function houseAnchor(plan,fit,spot) {
-    const {x,y,n}=anchorOf(plan,spot);
-    return {...toFloor(fit,{x,y}),...(n?{n:turned(n,fit.turn)}:{})};
-  }
+  const inHouse = (fit,{x,y,n}) => ({...toFloor(fit,{x,y}),...(n?{n:turned(n,fit.turn)}:{})});
+  const houseAnchor = (plan,fit,spot) => inHouse(fit,anchorOf(plan,spot));
+  // A single room drawn on its own has no fit.
+  const houseSpots = ({id,plan,fit},entry) => gather(plan,roomEntries(plan.name).map(entry),at=>fit?inHouse(fit,at):at).map(e=>({...e,id}));
   // Up close, outlets look the way they do in their room. From further away there is only space for the breaker.
   const houseMarks = scale => ({small:scale>.6,tag:Math.max(.72,Math.min(1,.9/scale))});
   // The roomiest place for a room's name. In a narrow room it can run along the walls instead of across.
@@ -3359,6 +4028,7 @@
       return {key:panel.id+":"+p.id,p,panel,c,floor};
     });
   }
+  const housePick = () => houseView.pick&&{kind:"spot",id:houseView.pick.key,mates:houseMates().map(e=>e.key)};
   function drawHouse(refit=true) {
     const {edit,tool,pick,first,zoomed,tying}=houseView,floor=currentFloor(),canvas=el("houseCanvas");
     if(!floor?.rooms.length)return;
@@ -3367,7 +4037,7 @@
     else Object.assign(houseView.box,{w:width*houseView.box.scale,h:height*houseView.box.scale});
     const {x,y,w,h,scale}=houseView.box;
     canvas.setAttribute("viewBox",[x,y,w,h].join(" "));
-    canvas.innerHTML=houseMarkup(floor,{scale,edit,tool,first,tying,pick:edit?pick:pick&&{kind:"spot",id:pick.key,mates:houseMates().map(e=>e.key)}});
+    canvas.innerHTML=houseMarkup(floor,{scale,edit,tool,first,tying,pick:edit?pick:housePick()});
     el("houseFit").hidden=!zoomed;
     pointAway(el("houseAway"),houseView,width,height,rooms,new Set(edit?[]:houseMates().filter(e=>e.floor).map(e=>roomPlan(e.p.room).id)));
   }
@@ -3446,12 +4116,12 @@
     return `<p>${breakers.length?"Tap an outlet or a breaker to light up its circuit, or a room to open it.":"Tap a room to open it. Outlets light up their circuit once they have a breaker."}</p><div class="plan-tray">${breakers.map(e=>
       `<button data-house-breaker="${e.panel.id}:${e.c.id}">${breakerTag(e.c)}${escapeHTML(e.c.name||"Unnamed")}</button>`).join("")}</div>`;
   }
-  // The outlets a tap could mean, nearest first. A single room drawn on its own has no fit.
-  function spotsNear(rooms,p,scale,{small,tag},reach,entry=e=>e) {
-    return rooms.flatMap(({id,plan,fit})=>roomEntries(plan.name).filter(e=>e.p.spot).map(e=>{
-      const mark=markOf(entry(e),fit?houseAnchor(plan,fit,e.p.spot):anchorOf(plan,e.p.spot),scale,small,tag),missed=missedBy(mark,p);
-      return {e,room:id,missed,d:missed*100+Math.hypot(mark.x-p.x,mark.y-p.y)};
-    })).filter(s=>s.missed<=reach*scale).sort((a,b)=>a.d-b.d);
+  // The outlets a tap could mean, nearest first.
+  function spotsNear(rooms,p,scale,marks,pick,reach,entry=e=>e) {
+    return withDots(rooms.flatMap(room=>houseSpots(room,entry)),scale,marks,pick).map(e=>{
+      const mark=markOf(e,e.at,scale,marks.small,marks.tag),{e:one,missed}=cellAt(e,mark,p);
+      return {e:one,room:e.id,dot:e.dot,several:!!e.rows,missed,d:missed*100+Math.hypot(mark.x-p.x,mark.y-p.y)};
+    }).filter(s=>s.missed<=reach*scale).sort((a,b)=>a.d-b.d);
   }
   function roomUnder(rooms,p) {
     return rooms.filter(({room})=>{
@@ -3461,7 +4131,7 @@
   }
   function houseAt(p) {
     const {scale}=houseView.box,{rooms}=layoutFloor(currentFloor());
-    const [spot]=houseView.edit?[]:spotsNear(rooms,p,scale,houseMarks(scale),7);
+    const [spot]=houseView.edit?[]:spotsNear(rooms,p,scale,houseMarks(scale),housePick(),7);
     return spot?{spot:spot.e}:{room:roomUnder(rooms,p)};
   }
   function sideAt(p,corners=false) {
@@ -3673,6 +4343,7 @@
   }
   function wirePlans() {
     wireHouse();
+    wireWall();
     el("addRoomBtn").onclick=()=>openRoomForm();
     el("planDraw").onclick=()=>openRoomForm(planView.name);
     el("roomForm").onsubmit=saveRoomForm;
@@ -3697,7 +4368,7 @@
       restorePlan(last);planView.pick=null;planView.added="";
       const made=roomEntries(planView.name).find(e=>e.key===last.made);
       // Undo removes an outlet it added, unless it has been named or connected since.
-      if(made){if(made.p.name||made.c)delete made.p.spot;else made.panel.points=made.panel.points.filter(p=>p!==made.p);}
+      if(made){if(made.p.name||made.c)takeOff(made.p);else made.panel.points=made.panel.points.filter(p=>p!==made.p);}
       if(last.gone)panelById(last.gone.panel)?.points.push(last.gone.point);
       if(made||last.gone)renderAll();else{save();renderPlan();}
     };
@@ -4097,6 +4768,22 @@
     workbook.selectedHomeId=result.homes[0].id;workbook.selectedPanelId=result.homes[0].panels[0].id;
     await loadWorkspace();selected=1;renderAll();notify(`${count} home${count===1?"":"s"} imported.`,true);
   }
+  // Tells administrators when the server itself is behind. It asks GitHub now and then, and says nothing if it can't.
+  async function checkVersion(fresh=false) {
+    if(!currentUser?.isAdmin||currentUser.isLocal)return;
+    let answer;
+    try{answer=await api("/api/update/notice"+(fresh?"/fresh":""));}catch{return;}
+    const release=answer.release;
+    document.body.classList.toggle("update-ready",!!release);
+    el("updateTag").hidden=el("updateNotice").hidden=!release;
+    el("versionNote").textContent=`Panelbook ${currentVersion}`+(release?"":answer.checked?" · Up to date":"");
+    if(!release)return;
+    el("updateHeading").textContent=`Panelbook ${release.version} is available`;
+    el("updateHow").textContent=`This server is on ${currentVersion}. `+(release.beta||!currentVersion.includes("-")?
+      "Redeploy it to update. Everything you saved stays.":
+      "This is a stable version, so change the image from beta to latest, then redeploy. Everything you saved stays.");
+    el("updateNotes").href=release.notes;
+  }
   function showAccountControls(status) {
     csrfToken=status.csrf;currentUser=status.user;currentVersion=status.version;requireSetupCode=!!status.requireSetupCode;
     el("brandSubtitle").textContent=`Residential panel directory · v${status.version}`;
@@ -4117,6 +4804,7 @@
     if(!appEventsWired){
       wireEvents();wireSaving();appEventsWired=true;
       setInterval(pullChanges,8000);
+      setInterval(checkVersion,6*60*60*1000);
       document.addEventListener("visibilitychange",pullChanges);
     }
     document.body.classList.remove("locked");
@@ -4126,8 +4814,11 @@
     if(taken){saveSoon();notify("Your unsaved changes from earlier were put back.",true);}
     else if(updated)notify("Panelbook was updated.",true);
     if(currentUser.isLocal)startLocalPresence();
+    checkVersion();
   }
   function wireSaving() {
+    document.addEventListener("input",e=>{typingIn=e.target;lastTyped=Date.now();},true);
+    for(const type of ["change","focusout"])document.addEventListener(type,()=>{typingIn=null;},true);
     const retry=()=>{if(saveTrouble?.kind==="offline"&&unsavedEdits()){retryCount=0;saveSoon();}};
     window.addEventListener("online",retry);
     window.addEventListener("offline",showSaveState);
@@ -4396,7 +5087,7 @@ Send it with every request as the header "Authorization: Bearer <token>". Also s
     });
     el("passwordCloseBtn").addEventListener("click",()=>el("passwordDialog").close());
     el("passwordSaveBtn").addEventListener("click",async()=>{try{await api("/api/account/password","POST",{currentPassword:el("currentPassword").value,newPassword:el("newPassword").value});el("passwordDialog").close();notify("Password changed.",true);}catch(error){alert(error.message);}});
-    el("manageUsersBtn").addEventListener("click",async()=>{try{el("newUsername").value="";el("newUserPassword").value="";el("newSetupCode").hidden=true;el("newSetupCodeMessage").hidden=true;const [status]=await Promise.all([api("/api/status"),refreshUsersDialog(),refreshSetupCodes()]);requireSetupCode=!!status.requireSetupCode;el("registrationSettings").hidden=!currentUser.isSuperAdmin;el("requireSetupCode").checked=requireSetupCode;el("usersDialog").showModal();}catch(error){notify(error.message);}});
+    el("manageUsersBtn").addEventListener("click",async()=>{checkVersion(true);try{el("newUsername").value="";el("newUserPassword").value="";el("newSetupCode").hidden=true;el("newSetupCodeMessage").hidden=true;const [status]=await Promise.all([api("/api/status"),refreshUsersDialog(),refreshSetupCodes()]);requireSetupCode=!!status.requireSetupCode;el("registrationSettings").hidden=!currentUser.isSuperAdmin;el("requireSetupCode").checked=requireSetupCode;el("usersDialog").showModal();}catch(error){notify(error.message);}});
     el("requireSetupCode").addEventListener("change",async()=>{const checkbox=el("requireSetupCode");checkbox.disabled=true;try{const result=await api("/api/admin/registration","POST",{requireSetupCode:checkbox.checked});requireSetupCode=result.requireSetupCode;notify(requireSetupCode?"New accounts now require a setup code.":"New accounts can now register without a code.",true);}catch(error){checkbox.checked=requireSetupCode;alert(error.message);}finally{checkbox.disabled=false;}});
     el("usersCloseBtn").addEventListener("click",()=>el("usersDialog").close());
     el("usersSaveBtn").addEventListener("click",async()=>{try{const result=await api("/api/users","POST",{username:el("newUsername").value.trim(),password:el("newUserPassword").value});el("newUsername").value="";el("newUserPassword").value="";await refreshUsersDialog();notify(`User ${result.user.username} created. Share a home to grant access.`,true);}catch(error){alert(error.message);}});
@@ -4529,6 +5220,7 @@ Send it with every request as the header "Authorization: Bearer <token>". Also s
   function commitName(input, id) {
     const key = input.closest("[data-key]").dataset.key;
     const name = input.value.trim(), current = circuitAt(key);
+    typingIn = null;
     closeChoices(input);
     input.value = current?.name || "";
     if (!id && (!name || name===current?.name?.trim())) return;
@@ -4574,85 +5266,114 @@ Send it with every request as the header "Authorization: Bearer <token>". Also s
   }
   function wireDrag(grid) {
     let drag, frame, holdTimer;
+    // The real grid stays underneath and keeps the finger. Only its picture changes, so targets never shift about.
     function updateTarget() {
-      const {x,y} = drag;
+      const {x,y,source,mode} = drag;
       const target = document.elementFromPoint(x,y)?.closest("[data-key]");
-      drag.target?.classList.remove("drop-target");
-      drag.target = target;
-      if (target && target!==drag.source) target.classList.add("drop-target");
+      if (target!==drag.target) {
+        const key = source.dataset.key, to = target?.dataset.key;
+        const same = !target || (mode==="breaker" ? owner(breakerNumber(to))===owner(breakerNumber(key)) : to===key);
+        const why = !circuitAt(key) && mode!=="breaker" ? whyNotMove(key,key,mode) : same ? "" : whyNotMove(key,to,mode);
+        drag.target?.classList.remove("no-drop");
+        drag.target = target;
+        const shown = !same && !why;
+        if (shown) showMovePreview(key,to,mode);
+        else hideMovePreview();
+        // The panel itself says it all then, and the label would only cover it.
+        drag.ghost.hidden = shown;
+        target?.classList.toggle("no-drop",!!why && !same);
+        drag.ghost.textContent = why || drag.label;
+        drag.ghost.className = "drag-ghost"+(why?" refused":"")+(drag.touch?" above":"");
+      }
       const inspector = document.querySelector(".inspector");
       const docked = window.matchMedia("(max-width:860px)").matches && getComputedStyle(inspector).position==="sticky";
       const bottom = docked ? Math.min(window.innerHeight,inspector.getBoundingClientRect().top) : window.innerHeight;
-      // A horizontal swap near an edge should keep both handles under the pointer.
-      const dy = y<40 && y<drag.startY-8 ? -12 : y>bottom-40 && y>drag.startY+8 ? 12 : 0;
-      if (dy) window.scrollBy(0,dy);
+      // Near an edge the page scrolls, faster the closer it gets. A sideways swap there keeps both under the pointer.
+      const depth = y<56 && y<drag.startY-8 ? y-56 : y>bottom-56 && y>drag.startY+8 ? y-bottom+56 : 0;
+      if (depth) window.scrollBy(0,Math.max(-14,Math.min(14,depth/4)));
       frame = requestAnimationFrame(updateTarget);
+    }
+    function place(e) {
+      drag.x=e.clientX; drag.y=e.clientY;
+      // Beside the pointer, or centered above a finger without leaving the screen.
+      const half = drag.touch ? drag.ghost.offsetWidth/2+8 : 0;
+      drag.ghost.style.transform = `translate(${Math.max(half,Math.min(window.innerWidth-half,drag.x))}px,${drag.y}px)`;
+    }
+    function lift(e) {
+      clearTimeout(holdTimer);
+      const {source} = drag, key = source.dataset.key;
+      drag.mode = el("dragMode").value;
+      source.querySelector(".slot-amps:focus")?.blur();
+      window.getSelection?.()?.removeAllRanges();
+      drag.label = drag.mode==="breaker" ? "Breaker "+designation(owner(breakerNumber(key))) : circuitAt(key)?.name || "Unnamed circuit";
+      drag.ghost = document.createElement("div");
+      drag.ghost.className = "drag-ghost"+(drag.touch?" above":"");
+      drag.ghost.textContent = drag.label;
+      document.body.append(drag.ghost);
+      document.body.classList.add("moving");
+      source.classList.add("dragging");
+      place(e);
+      updateTarget();
     }
     function cancel() {
       if (!drag) return;
       clearTimeout(holdTimer);
       cancelAnimationFrame(frame);
-      drag.target?.classList.remove("drop-target");
-      drag.source.classList.remove("dragging", "drag-ready");
-      drag.ghost?.remove();
+      drag.target?.classList.remove("no-drop");
+      drag.source.classList.remove("dragging");
+      if (drag.ghost) {
+        drag.ghost.remove();
+        document.body.classList.remove("moving");
+        hideMovePreview();
+      }
       drag = null;
     }
     grid.addEventListener("pointerdown",e=>{
-      if (e.button || !e.isPrimary || home().role==="viewer" || !e.target.closest(".grip,.num,.hardware")) return;
+      const held = e.target.closest(".grip,.num,.hardware");
+      if (e.button || !e.isPrimary || home().role==="viewer" || !held) return;
       // Once editing, dragging within the number should select text.
       if (e.target.matches(".slot-amps:focus")) return;
       cancel();
-      const source = e.target.closest("[data-key]");
-      drag = {source,x:e.clientX,y:e.clientY,startY:e.clientY,id:e.pointerId};
+      const handle = !!e.target.closest(".grip"), touch = e.pointerType!=="mouse";
+      drag = {source:e.target.closest("[data-key]"),x:e.clientX,y:e.clientY,startY:e.clientY,id:e.pointerId,touch,handle:handle&&!touch};
       e.target.setPointerCapture(e.pointerId);
-      holdTimer = setTimeout(()=>{
-        drag.ready = true;
-        selectKey(source.dataset.key);
-        drag.source.classList.add("drag-ready");
-      },400);
+      // The lines are only for dragging, so they need less of a hold than the breaker does. A mouse needs none there.
+      if (!drag.handle) holdTimer = setTimeout(()=>lift(e),handle?250:400);
     });
     // Keep native scrolling until the hold completes. Changing touch-action
     // mid-gesture cannot claim a swipe, so cancel only held touch moves here.
     grid.addEventListener("touchmove",e=>{
       if (e.touches.length!==1) { cancel(); return; }
-      if (drag?.ready && e.cancelable) e.preventDefault();
+      if (drag?.ghost && e.cancelable) e.preventDefault();
     },{passive:false});
     grid.addEventListener("touchstart",e=>{
       if (e.touches.length!==1) cancel();
     },{passive:true});
-    grid.addEventListener("dragstart",e=>{if(drag)e.preventDefault();});
+    // A long press on a phone would otherwise open a menu or pick a word.
+    for (const type of ["dragstart","contextmenu","selectstart"]) grid.addEventListener(type,e=>{if(drag)e.preventDefault();});
     grid.addEventListener("pointermove",e=>{
       if (!drag || drag.id!==e.pointerId) return;
-      // A swipe before the hold completes cancels this gesture entirely.
-      if (!drag.ready) {
-        if (Math.hypot(e.clientX-drag.x,e.clientY-drag.y)>8) cancel();
+      if (!drag.ghost) {
+        const far = Math.hypot(e.clientX-drag.x,e.clientY-drag.y);
+        if (drag.handle) { if (far>=4) lift(e); }
+        // A swipe before the hold completes cancels this gesture entirely.
+        else if (far>8) cancel();
         return;
       }
-      if (!drag.ghost) {
-        if (Math.hypot(e.clientX-drag.x,e.clientY-drag.y)<5) return;
-        drag.source.querySelector(".slot-amps:focus")?.blur();
-        const key = drag.source.dataset.key;
-        drag.ghost = document.createElement("div");
-        drag.ghost.className = "drag-ghost";
-        drag.ghost.textContent = el("dragMode").value==="breaker" ? "Breaker "+designation(selected) : circuitAt(key)?.name || "No circuit";
-        document.body.append(drag.ghost);
-        drag.source.classList.add("dragging");
-        updateTarget();
-      }
-      drag.x=e.clientX; drag.y=e.clientY;
-      drag.ghost.style.transform = `translate(${drag.x+10}px,${drag.y+8}px)`;
+      place(e);
     });
     grid.addEventListener("pointerup",e=>{
       if (!drag || e.pointerId!==drag.id) return;
-      const {source,ghost} = drag;
+      const {source,ghost,mode} = drag;
       const target = document.elementFromPoint(e.clientX,e.clientY)?.closest("[data-key]");
+      const allowed = ghost && target && target!==source && !whyNotMove(source.dataset.key,target.dataset.key,mode);
       cancel();
-      if (ghost) {
-        grid.addEventListener("click",stopClick,{capture:true,once:true});
-        function stopClick(event) { event.preventDefault();event.stopImmediatePropagation(); }
-        setTimeout(()=>grid.removeEventListener("click",stopClick,true),0);
-        moveTo(source.dataset.key,target?.dataset.key,el("dragMode").value);
-      }
+      if (!ghost) return;
+      // The click that follows letting go isn't meant for whatever is underneath.
+      grid.addEventListener("click",stopClick,{capture:true,once:true});
+      function stopClick(event) { event.preventDefault();event.stopImmediatePropagation(); }
+      setTimeout(()=>grid.removeEventListener("click",stopClick,true),50);
+      if (allowed) moveTo(source.dataset.key,target.dataset.key,mode);
     });
     grid.addEventListener("lostpointercapture",cancel);
     grid.addEventListener("pointercancel",cancel);
@@ -4684,7 +5405,7 @@ Send it with every request as the header "Authorization: Bearer <token>". Also s
         if(document.activeElement?.matches?.(fields))document.activeElement.blur();
         selectKey(key);
       }
-      const field=e.target.matches(fields) ? e.target :
+      const field=e.target.matches(fields) ? e.target : e.target.closest(".handle") ? row.querySelector(".slot-amps") :
         e.target.closest(".slot-icon") && !circuitAt(key) ? row.querySelector(".slot-name") : null;
       if(!field || field.readOnly)return;
       if(!canEdit) {e.preventDefault();return;}
@@ -4714,8 +5435,8 @@ Send it with every request as the header "Authorization: Bearer <token>". Also s
       rowFor(key).querySelector(".num").focus({preventScroll:true});
     };
     const hint = ()=>el("dragHint").textContent = el("dragMode").value==="breaker" ?
-      "Tap to select, then tap the amp number or circuit name to edit. Hold briefly, then drag to move the entire breaker with its circuits." :
-      "Tap to select, then tap the amp number or circuit name to edit. Hold briefly, then drag to swap circuits. The wire goes with each circuit and breaker ratings stay.";
+      "Tap to select, then tap the amp number or circuit name to edit. Hold the lines beside a breaker, then drag to move the entire breaker with its circuits." :
+      "Tap to select, then tap the amp number or circuit name to edit. Hold the lines beside a breaker, then drag to swap circuits. The wire goes with each circuit and breaker ratings stay.";
     hint();
     el("dragMode").addEventListener("change",()=>{hint();renderInspector();});
     el("undoMove").addEventListener("click",undoMove);
@@ -4782,8 +5503,7 @@ Send it with every request as the header "Authorization: Bearer <token>". Also s
         const field=row.querySelector(".slot-name");
         commitName(field,option.dataset.id);
         field.blur();
-      } else if (e.target.closest(".grip")) openMove();
-      else if (e.target===document.activeElement && e.target.matches(".slot-name") && !e.target.value && e.target.getAttribute("aria-expanded")==="false") showChoices(e.target,true);
+      } else if (e.target===document.activeElement && e.target.matches(".slot-name") && !e.target.value && e.target.getAttribute("aria-expanded")==="false") showChoices(e.target,true);
     });
     grid.addEventListener("keydown",e=>{
       const input=e.target;

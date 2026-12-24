@@ -9,6 +9,7 @@ import copy
 import difflib
 import math
 import re
+import secrets
 import struct
 import unicodedata
 import zlib
@@ -439,6 +440,11 @@ class Book:
             if "ratings" not in panel:
                 # Older homes kept amps on their circuits only.
                 panel["ratings"] = {c["assignment"]: c["amps"] for c in panel["circuits"] if c["assignment"] and c["amps"]}
+        for _, point in self.points():
+            # A device that was deleted or moved leaves a gap in its box.
+            for place, mate in enumerate(self.box_of(point)):
+                if mate.get("box"):
+                    mate["box"]["place"] = place
 
     @property
     def panels(self):
@@ -589,11 +595,36 @@ class Book:
             else:
                 ox, oy, _, _ = bounds(corners(plan))
                 view.update(x=spot[0] - ox, y=spot[1] - oy)
+            box = self.box_of(point)
+            if len(box) > 1:
+                view["gang"] = box.index(point) + 1
+        if point.get("height"):
+            view["height"] = point["height"]
         view.update(panel=panel["name"] if circuit else None, breaker=circuit["assignment"] or None if circuit else None, circuit=circuit["name"] if circuit else None)
         if point["location"]:
             view["notes"] = point["location"]
         view.update(self.protection_view(panel, point, point["id"]))
         return view
+
+    def box_of(self, point):
+        """Every device in the same gang box as this one, from left to right."""
+        if not point.get("box") or not point.get("spot"):
+            return [point]
+        mates = [p for _, p in self.points_in(point["room"]) if p.get("spot") and (p.get("box") or {}).get("id") == point["box"]["id"]]
+        return sorted(mates, key=lambda p: p["box"]["place"])
+
+    def above(self, plan, point):
+        """How many boxes are right above this device, or are listed before it at the same height."""
+        def key(p):
+            return -(p.get("height") or (16 if kind_of(p) == "outlet" else 72 if kind_of(p) == "light" else 48)), p["id"]
+
+        def side(p):
+            hit = nearest_wall(plan, (p["spot"]["x"], p["spot"]["y"]), 1.5)
+            return hit and (hit[0]["id"], facing(plan, hit[0], p["spot"].get("face")))
+        box, spot = self.box_of(point), point["spot"]
+        others = [self.box_of(p)[0] for _, p in self.points_in(point["room"]) if p.get("spot") and not any(p is mate for mate in box)
+                  and math.hypot(p["spot"]["x"] - spot["x"], p["spot"]["y"] - spot["y"]) <= 6 and side(p) == side(point)]
+        return len({id(p) for p in others if key(p) < key(box[0])}) if side(point) else 0
 
     def device_id(self, panel, point):
         return "%d-%d" % (panel["id"], point["id"])
@@ -709,6 +740,7 @@ class Update(Book):
         self.can = set(can)
         self.problems, self.warnings, self.changes, self.summary = [], [], [], {}
         self.touched_devices, self.claimed, self.moved_rooms, self.reshaped = [], set(), set(), set()
+        self.in_boxes = []
         self.used_panels, self.original = set(), Book(home)
 
     def run(self, document):
@@ -735,6 +767,7 @@ class Update(Book):
         for panel, spec, where, before, blank in found:
             self.attempt(where, self.finish_panel, panel, spec, where, before, blank)
         self.each(document.get("devices"), "devices", self.set_device)
+        self.check_boxes()
         if self.problems:
             count = len(self.problems)
             raise AgentError(400, "%s Nothing was saved. Fix %s and send the whole request again." % ("1 problem." if count == 1 else "%d problems." % count, "it" if count == 1 else "them"), self.problems[:60])
@@ -1576,7 +1609,7 @@ class Update(Book):
     # Outlets, switches, lights and other devices
 
     def set_device(self, spec, where):
-        check_fields(spec, where, ("id", "room", "kind", "icon", "name", "number", "wall", "at", "faces", "x", "y", "panel", "breaker", "circuit", "notes", "protection", "reset_at"),
+        check_fields(spec, where, ("id", "room", "kind", "icon", "name", "number", "wall", "at", "faces", "x", "y", "height", "gang", "panel", "breaker", "circuit", "notes", "protection", "reset_at"),
                      ("label", "verified"))
         kind = spec.get("kind")
         if kind is not None and (not isinstance(kind, str) or kind not in KINDS):
@@ -1595,6 +1628,18 @@ class Update(Book):
         room = plan["name"] if plan else room
         placed = any(spec.get(key) is not None for key in ("wall", "at", "x", "y"))
         spot = self.read_spot(plan, room, spec, where) if placed else None
+        height, gang = spec.get("height"), spec.get("gang")
+        if height is not None:
+            height = length(height, where + ".height")
+            if not 1 <= height <= 240:
+                raise Problem(where + ".height", "Expected 1 to 240 inches, from the floor to the middle of the device.")
+        if gang is not None:
+            if type(gang) is not int or not 1 <= gang <= 6:
+                raise Problem(where + ".gang", "Expected 1 to 6: its place in the box from the left, for someone who faces the wall.")
+            if kind == "light":
+                raise Problem(where + ".gang", "A light is where the light itself is. Give its switch a place in the box instead.")
+            if not spot and not (known and known[1].get("spot")):
+                raise Problem(where + ".gang", "Say where the box is, with wall and at. Send the same place for every device in it.")
         found = known or self.match_device(spec, room, name, kind, icon, spot)
         link = self.read_link(spec, where, self.device_view(*found) if found else {})
         if found is None:
@@ -1615,6 +1660,7 @@ class Update(Book):
                 point.pop("number", None)
             if norm(room) != norm(point.get("room")):
                 point.pop("spot", None)
+                point.pop("box", None)
                 point.pop("room", None)
                 if room:
                     point["room"] = room
@@ -1628,7 +1674,7 @@ class Update(Book):
         if link and (link[1] is not self.circuit_by_id(panel, point["circuitId"])):
             panel, point = self.link_device(panel, point, *link)
         if spot:
-            old = point.get("spot")
+            old, mates = point.get("spot"), self.box_of(point)
             # A device recognised by its place is already there. Moving one a little takes its id or name.
             slack = 6 if before and not known and not (name and before["name"]) else 1.5
             if not old or math.hypot(old["x"] - spot[0], old["y"] - spot[1]) > slack:
@@ -1637,9 +1683,19 @@ class Update(Book):
                 # Further along the same wall, it stays on the side it was.
                 if all(walls) and walls[0][0] is walls[1][0] and old.get("face"):
                     point["spot"]["face"] = old["face"]
+                if len(mates) > 1 and gang is None:
+                    self.leave_box(point)
+                    self.warn(where, "This was in a gang box with %d other%s. It moved, so it was taken out of the box. Send gang to keep it with devices at the new place." % (len(mates) - 1, "" if len(mates) == 2 else "s"))
             self.set_face(plan, point, spec, where)
         elif any(key in spec for key in ("wall", "at", "x", "y")):
+            self.leave_box(point)
             point.pop("spot", None)
+        if "height" in spec:
+            self.set_height(point, height, where)
+        if gang is not None and kind_of(point) != "light":
+            self.set_gang(plan, point, gang, height, where)
+        elif "gang" in spec and gang is None:
+            self.leave_box(point)
         if "notes" in spec:
             point["location"] = notes or ""
         self.set_protection(panel, point, spec, where, point["id"])
@@ -1678,6 +1734,58 @@ class Update(Book):
             spot["face"] = ways[0]
             self.warn(where, "Wall %d is inside %s, so this could be on either side of it. It was put on the %s side. Send faces with %s if it is on the other." % (hit[0]["id"], plan["name"], ways[0], ways[1]))
 
+    def leave_box(self, point):
+        mates = [p for p in self.box_of(point) if p is not point]
+        point.pop("box", None)
+        if len(mates) == 1:
+            mates[0].pop("box", None)
+
+    def set_gang(self, plan, point, gang, height, where):
+        """Put a device in the box that is at its place. The first one there starts the box."""
+        spot, hit = point["spot"], nearest_wall(plan, (point["spot"]["x"], point["spot"]["y"]), 1.5)
+        self.in_boxes.append((point, where))
+
+        def here(other):
+            # The outlet below a switch is at the same place on the plan too, but it isn't in the box.
+            if other is point or not other.get("box") or not other.get("spot") or height and other.get("height") and abs(other["height"] - height) >= 8:
+                return False
+            if math.hypot(other["spot"]["x"] - spot["x"], other["spot"]["y"] - spot["y"]) > 1.5:
+                return False
+            return not hit or facing(plan, hit[0], other["spot"].get("face")) == facing(plan, hit[0], spot.get("face"))
+        found = next((p for _, p in self.points_in(point["room"]) if here(p)), None)
+        if found is None:
+            if len(self.box_of(point)) < 2:
+                point["box"] = {"id": secrets.randbelow(2 ** 40) + 1, "place": gang - 1}
+            else:
+                point["box"]["place"] = gang - 1
+            return
+        if point.get("box") and point["box"]["id"] != found["box"]["id"]:
+            self.leave_box(point)
+        point["box"] = {"id": found["box"]["id"], "place": gang - 1}
+        point["spot"] = dict(found["spot"])
+        self.set_height(point, height or found.get("height"), where)
+
+    def set_height(self, point, height, where):
+        """Everything in one box is at one height."""
+        box = self.box_of(point)
+        others = [(panel, p) for panel, p in self.points() if p is not point and any(p is mate for mate in box)]
+        if any(p.get("height") not in (None, height) and (panel["id"], p["id"]) not in self.claimed for panel, p in others):
+            self.allow_change(where + ".height", "The box this is in already has another height.")
+        for mate in box:
+            mate.pop("height", None)
+            if height:
+                mate["height"] = height
+
+    def check_boxes(self):
+        # Only once all of them are in, so two can trade places.
+        for point, where in self.in_boxes:
+            other = next((p for p in self.box_of(point) if p is not point and p["box"]["place"] == point["box"]["place"]), None) if point.get("box") else None
+            if other:
+                self.problems.append({"at": where + ".gang", "message": "%s and %s are both number %d in this box. Give every device its own number from the left. If one box is above another, send their heights."
+                                      % (quoted(label_of(point)), quoted(label_of(other)), point["box"]["place"] + 1)})
+            elif point.get("box") and len(self.box_of(point)) < 2:
+                self.warn(where, "Nothing else is in this gang box yet. Send the other devices in it with the same place and their own gang.")
+
     def device_by_id(self, value, where):
         for panel, point in self.points():
             if self.device_id(panel, point) == value:
@@ -1699,10 +1807,20 @@ class Update(Book):
             n, f = facing(plan, hit[0], p["spot"].get("face")), FACES[faces]
             return n[0] * f[0] + n[1] * f[1] > -.01
 
+        def same_place(p):
+            # One can be above another, and the ones in a box are all at one place.
+            if type(spec.get("gang")) is int and p.get("box") and p["box"]["place"] != spec["gang"] - 1:
+                return False
+            try:
+                height = length(spec["height"], "height") if spec.get("height") is not None else None
+            except Problem:
+                height = None
+            return not (height and p.get("height") and abs(p["height"] - height) >= 8)
+
         def close(test):
             # Two devices can sit back to back in a wall.
             options = [(math.hypot(p["spot"]["x"] - spot[0], p["spot"]["y"] - spot[1]), i) for i, (_, p) in enumerate(here)
-                       if p.get("spot") and test(p) and (not kind or kind_of(p) == kind) and same_side(p)] if spot else []
+                       if p.get("spot") and test(p) and (not kind or kind_of(p) == kind) and same_side(p) and same_place(p)] if spot else []
             return here[min(options)[1]] if options and min(options)[0] <= 6 else None
         unnamed = lambda p: not p["name"].strip()
         if name:
@@ -1864,6 +1982,7 @@ class Update(Book):
         here = self.points_in(room["name"])
         for _, point in here:
             point.pop("spot", None)
+            point.pop("box", None)
         self.rooms.remove(room)
         self.log("rooms", "rooms", "deleted", "Deleted the plan of %s%s" % (room["name"], "; its %d devices are kept" % len(here) if here else ""))
 
@@ -2082,9 +2201,18 @@ def draw_device(canvas, book, panel, point, plan, p, named, size):
     n = turned(facing(plan, hit[0], point["spot"].get("face")), item["turn"] if item and not named else 0) if hit else (0, 0)
     text = {"outlet": "O", "switch": "S", "light": "L", "other": "D"}[kind_of(point)] + (circuit["assignment"] or "?" if circuit else "?")
     x, y = p[0] + n[0] * (4 + size * (len(text) * 3 + 2)), p[1] + n[1] * (5 + size * 6)
+    # Devices in one box go side by side along the wall, in the order someone sees who faces it.
+    box, aside = book.box_of(point), abs(n[0]) > abs(n[1])
+    i = box.index(point)
+    if len(box) > 1:
+        off = (i - (len(box) - 1) / 2) * size
+        x, y = (x, y - off * n[0] * (21 if named else 10)) if aside else (x + off * (n[1] or 1) * 24, y)
+    # One above another: the lowest is the furthest from the wall.
+    tier = book.above(plan, point)
+    x, y = x + n[0] * tier * size * (62 if named else 34), y + n[1] * tier * size * (24 if named else 11)
     canvas.text(x, y, text, PAPER, size, LINKED if circuit else LOOSE)
     if named:
-        canvas.text(x, y + (-1 if n[1] < 0 else 1) * size * 11, (point["name"].strip() or label_of({**point, "room": ""}))[:26], INK, size)
+        canvas.text(x, y + (-1 if n[1] < 0 else 1) * size * (11 if aside else 11 + 9 * i), (point["name"].strip() or label_of({**point, "room": ""}))[:26], INK, size)
 
 
 GUIDE = """# Panelbook API for AI agents
@@ -2208,6 +2336,11 @@ wall plate is one device. A wall inside a room (from `extra_walls`) has the room
 device on the outside of the house or room, such as a porch outlet: on the outside of a south wall it faces `south`. Names are optional when you give a place: Panelbook numbers them, as in "Kitchen outlet 3". If you do
 name them, use a different name for each one in a room, because a name that is already there updates that device. Link one with
 `breaker` (plus `panel` if there are several panels) or with `circuit`. To change one later, use its `id` from the GET.
+
+Devices that share one gang box, such as three switches behind one plate, all get the same `wall` and `at`, and each a `gang`: `1` for the
+leftmost as you face the wall, then `2`, `3` and so on. One plate with a switch and an outlet side by side is a box of two devices. `height` is
+the number of inches from the floor to the middle of a device. It is optional, so send it only when it was measured or can be seen well: without
+one, Panelbook shows the usual height for its kind. A switch right above an outlet has the same `wall` and `at` but its own box, so neither gets a `gang`.
 
 A device of kind `other` can also have an `icon`: `ev-charger`, `water-heater`, `dishwasher`, `disposal`, `range`,
 `oven`, `range-hood`, `microwave`, `refrigerator`, `washer`, `dryer`, `air-conditioner`, `furnace`, `heater`, `fan`,

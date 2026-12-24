@@ -58,6 +58,7 @@ services:
       - /tmp:rw,nosuid,noexec,size=64m
     environment:
       - PANELBOOK_PUBLIC_SCHEME
+      - PANELBOOK_UPDATE_CHECK
     volumes:
       - panelbook-data:/data
     ports:
@@ -147,6 +148,12 @@ docker compose start panelbook
 ```
 
 Sign in with the login created on Windows. The home and sharing data are preserved. Remove `old-data` from the VM after verifying the migration and keeping a separate backup.
+
+## Know when to update
+
+When a newer version is out, administrators see a mark on the menu and a notice at the top of **Admin settings**, with a link to what changed. A server on a stable version only hears about stable versions; one on a beta hears about both. Redeploy to update, as described below.
+
+To find out, the server asks GitHub for the list of releases, at most a few times a day and only while an administrator uses Panelbook. Nothing about you or your homes is sent. Set `PANELBOOK_UPDATE_CHECK=off` in the Compose environment to turn this off.
 
 ## Back up and update
 

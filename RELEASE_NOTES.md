@@ -1,3 +1,38 @@
+# Panelbook 0.6.0-beta.13
+
+**Gang boxes and walls**
+
+- Switches and outlets can share a gang box, up to six, in their real order. Drag one
+  onto another and let go when it says **Let go to share a box**.
+- An outlet can be right below or above a switch. They show as one shape with the upper
+  one on top.
+- **See this wall** shows a wall from the front, with its doors, windows and counters. Tap
+  a wall in a room to get there. You can move things, enter their real height, turn to the
+  next wall, or see the other side. Heights are optional: until you enter one, the usual
+  one is used.
+- On small maps, outlets that would cover each other become dots.
+- AI agents can read and set heights and places in a gang box.
+
+**Moving breakers**
+
+- Drag by the three lines beside a breaker. While you drag, the panel shows how it will
+  look once you let go, with any wire warning. Text no longer gets selected on the way.
+
+**Updates**
+
+- Admins of a server see when a new version is out, in **Admin settings**. Set
+  `PANELBOOK_UPDATE_CHECK=off` to turn that off.
+
+**Fixed**
+
+- If a page was reloaded right after a change was saved, later changes could show as
+  **Saved** without being saved. They were gone after the next reload.
+- A name you are typing no longer disappears when someone else’s changes arrive.
+
+Hosted beta image: `ghcr.io/chasemsutton/panelbook:beta`. Redeploy to update.
+
+---
+
 # Panelbook 0.6.0-beta.12
 
 **Saving**
