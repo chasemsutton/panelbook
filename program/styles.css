@@ -1291,8 +1291,20 @@ dialog:focus { outline:none }
 #housePanel .wall-unlike { margin:4px 0 10px }
 #housePanel>.join-row:first-child { border-top:0; padding-top:0 }
 .two-sides .plan-tray { flex:1 1 260px; margin:0 }
-.two-sides .plan-tray button { flex:1; padding:6px 13px; background:white }
+.two-sides .plan-tray button { flex:1 1 130px; padding:6px 10px 8px; border:2px solid var(--side); background:white; color:var(--side) }
+.two-sides .plan-tray button>span { flex:1; min-width:0 }
+.two-sides .plan-tray b { display:block; color:inherit; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
 .two-sides .plan-tray small { margin-top:1px }
+.two-sides .plan-tray svg { display:block; width:100%; max-width:220px; height:auto; margin-top:5px }
+.two-sides .wall { fill:currentColor; opacity:.2 }
+.two-sides .leaf { fill:currentColor }
+.two-sides .gap { fill:white }
+.two-sides .pane { fill:white; stroke:currentColor; stroke-width:1.6 }
+.two-sides svg path { stroke:currentColor; stroke-width:1.2 }
+.two-sides>.button { flex:1 1 100% }
+.side-1 { --side:#c2500a }
+.side-2 { --side:#1767c4 }
+.side-mark { fill:none; stroke:var(--side) }
 .wall-row { display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin-top:11px }
 .wall-row>span { min-width:86px; color:var(--muted); font-size:13px; font-weight:600 }
 .wall-row small { color:var(--muted); font-size:12.5px }

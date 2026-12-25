@@ -1,3 +1,22 @@
+# Panelbook 0.6.0-alpha.24
+
+**Rooms and maps**
+
+- When the two sides of a matched wall are different, you can now see which is which before you
+  choose. Each room has its own color on the map and a small picture of its side of the wall.
+- If a room only slid along the wall, there is a button to slide it back by the right distance.
+- In **Arrange**, only a room you selected first moves with your finger. Before, a finger on any
+  room moved it, so panning the map could move the house by accident.
+- If you do drag a room out of line with one it is matched to, Panelbook says so, and **Undo**
+  puts it back.
+- Making one side of a wall like the other deleted a door that was only a little further along,
+  instead of moving it. This is fixed, also under **See this wall**.
+
+Hosted alpha image: `ghcr.io/chasemsutton/panelbook:alpha`. A server that updates itself gets this
+version on the Alpha channel.
+
+---
+
 # Panelbook 0.6.0-alpha.23
 
 **Rooms and maps**

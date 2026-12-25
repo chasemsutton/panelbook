@@ -47,7 +47,7 @@ function app(runtime = {}) {
       sampleBook, touring, api, stores:()=>[localStorage,sessionStorage], signedIn:()=>{currentUser={username:"tester"};},
       connect, disconnect, linkPoint, linkHalf, entryOf, allEntries, entryAt, setups, setupsOf, setupPick, matesOf, pointsOn, nameOn, freshLinks, joinUp, wiresMarkup, spanOf, ceilingOf, counterTop, seenWith, toggleShown, wiresOf, readShown, onBreaker, thingsOn, bestFloor, countKinds, showOnly, checkOnly,
       hide(...kinds) { mapShows.off=new Set(kinds); }, lines(on) { mapShows.lines=on; }, noRedraw() { renderHouse=renderPlan=()=>{}; },
-      whyNotMove, withDots, fillSlots, gather, share, takeOut, joinNear, neighborOf, boxesOf, heightOf, boxmates, shapeOf, cellAt, onSide, wallFrame, wallName, wallOrder, wallChoices, wallRun, wallTop, setWallTop, cutWall, mergeWalls, doorLeaves, planSnapshot, restorePlan, follow, sharedWalls, wallPairs, pairSides, matchTouching, sideWords, layoutFloor, unlike, prune:()=>pruneFloors(), homeFloors:()=>workbook.homes[0].floors, carryOver, strainOf, wallsOf:name=>roomPlan(name).walls, setUnused, unusedAt, makeBlank, printedLabel, joinPins, panel:()=>state, planSnapshot, restorePlan, roomEntries, typeIn:field=>{typingIn=field;},
+      whyNotMove, withDots, fillSlots, gather, share, takeOut, joinNear, neighborOf, boxesOf, heightOf, boxmates, shapeOf, cellAt, onSide, wallFrame, wallName, wallOrder, wallChoices, wallRun, wallTop, setWallTop, cutWall, mergeWalls, doorLeaves, planSnapshot, restorePlan, follow, sharedWalls, oddities, wallPairs, pairSides, matchTouching, sideWords, layoutFloor, unlike, prune:()=>pruneFloors(), homeFloors:()=>workbook.homes[0].floors, carryOver, strainOf, wallsOf:name=>roomPlan(name).walls, setUnused, unusedAt, makeBlank, printedLabel, joinPins, panel:()=>state, planSnapshot, restorePlan, roomEntries, typeIn:field=>{typingIn=field;},
       testDrag(grid,onMove,onSelect=()=>{},onPreview=()=>{}) {
         selectKey=onSelect; moveTo=onMove; showMovePreview=onPreview; hideMovePreview=()=>onPreview(); wireDrag(grid);
       },
@@ -1447,7 +1447,7 @@ test("a wall in parts is shared over its whole length", () => {
   assert.equal(rest.length,0);
   assert.deepEqual([pair.matched,Math.round(pair.long),pair.a.ids.length,pair.joins.length],[true,168,2,1]);
   assert.deepEqual(plain(a.unlike(one,[low]).map(r=>r.name)),[two.name]);
-  assert.equal(a.sideWords([{top:42},{top:0}],one.doors),"42″ half wall, opening");
+  assert.equal(a.sideWords([{top:42},{top:0}],one.doors),"42″ half wall, 36″ opening");
   assert.equal(a.sideWords([{top:0}],[]),"full wall");
   // Once the other side has the same parts, the ones that belong together are matched.
   a.carryOver(one,null,[]);
@@ -1455,6 +1455,23 @@ test("a wall in parts is shared over its whole length", () => {
   const {rooms} = a.layoutFloor(floor), sides = a.pairSides(rooms,a.wallPairs(floor,rooms)[0]), ends = sides.map(s=>{const w=rooms.find(r=>r.id===s.room).room.walls.find(w=>w.id===s.wall);return [w.y1,w.y2].map(Math.round).sort((p,q)=>p-q).join();});
   assert.equal(ends[0],ends[1]);
   assert.ok(part);
+});
+
+test("one side of a wall can become like the other, also with a door that is a little further along", () => {
+  for(const from of [0,1]){
+    const a = app(), floor = house(a,[[165,168],[238,238]]), rooms = a.homeRooms(), me = rooms[from], it = rooms[1-from];
+    // The second room is above the first and starts 50 inches further left.
+    Object.assign(floor.rooms[0],{x:83,y:84});Object.assign(floor.rooms[1],{x:69,y:-119});
+    floor.joins.push({id:1,kind:"line",a:1,aw:1,ae:0,b:2,bw:3,be:0});
+    rooms[0].doors.push({id:1,wall:1,at:21,width:36,flip:0});
+    rooms[1].doors.push({id:3,wall:3,at:144,width:36,flip:0});
+    const [s] = a.sharedWalls(me.id), odd = a.oddities(me,s);
+    assert.deepEqual([odd.mine.length,odd.theirs.length,odd.spans.length],[1,1,0]);
+    assert.equal(a.carryOver(me,null,[]).size,0);
+    assert.equal(it.doors.length,1,"the door moved");
+    assert.equal(it.doors[0].width,36);
+    assert.equal(a.oddities(me,a.sharedWalls(me.id)[0]),null,"both sides are the same");
+  }
 });
 
 test("linked rooms move and turn together, and only slide along a shared line", () => {

@@ -5404,6 +5404,11 @@
       }
     }
     const now=read(),before=was||now.map(s=>({...s,pairs:pairDoors(s)}));
+    // What the other side has too many goes first, so it isn't in the way of what comes there.
+    if(!was)for(const s of before){
+      const kept=new Set(s.pairs.values()),extra=otherSide(s).doors.filter(o=>within(s,o)&&!kept.has(o.item.id)).map(o=>o.item);
+      s.plan.doors=s.plan.doors.filter(o=>!extra.includes(o));
+    }
     for(const id of new Set([...old,...now.flatMap(s=>s.doors)].map(d=>d.id))){
       const d=plan.doors.find(o=>o.id===id),o=old.find(o=>o.id===id),on=all=>all.flatMap(s=>s.doors.filter(p=>p.id===id&&within(s,p)).map(p=>({s,p})));
       // A door that went along with its wall says nothing about the wall on the other side.
@@ -5423,10 +5428,6 @@
         if(!item)s.plan.doors.push(door);
       }
     }
-    if(!was)for(const s of now){
-      const kept=new Set(pairDoors(s).values()),extra=otherSide(s).doors.filter(o=>within(s,o)&&!kept.has(o.item.id)).map(o=>o.item);
-      s.plan.doors=s.plan.doors.filter(o=>!extra.includes(o));
-    }
     for(const s of read()){
       const before=was?.find(w=>sameWall(w,s)),all=!was||joined.has(keyOf(s)),topAt=v=>before?.parts.find(p=>v>=p.a&&v<=p.b)?.top;
       if(was&&!before)continue;
@@ -5440,20 +5441,26 @@
     }
     return failed;
   }
-  // Whether the two sides of a shared stretch are different.
-  function twoFaced(plan,s) {
+  // What is different between the two sides of a shared stretch: the doors of each side, and the parts where the wall has another height. Nothing if they are the same.
+  function oddities(plan,s) {
     const high=(d,own)=>d.open&&!(d.top<ceilingOf(own))?"":JSON.stringify(spanOf(d)),other=otherSide(s),pairs=pairDoors(s,other),used=new Set(pairs.values()),deep=o=>o.v>s.from&&o.v<s.to;
-    if(s.doors.some(o=>deep(o)&&!pairs.has(o.id))||other.doors.some(o=>deep(o)&&!used.has(o.item.id)))return true;
-    if(s.doors.some(o=>{const {item}=other.doors.find(x=>x.item.id===pairs.get(o.id))||{};return item&&deep(o)&&(Math.abs(item.width-o.width)>6||high(item,s.plan)!==high(o,plan));}))return true;
+    const mine=[],theirs=other.doors.filter(o=>deep(o)&&!used.has(o.item.id));
+    for(const o of s.doors.filter(deep)){
+      const mate=other.doors.find(x=>x.item.id===pairs.get(o.id));
+      if(mate&&Math.abs(mate.item.width-o.width)<=6&&high(mate.item,s.plan)===high(o,plan))continue;
+      mine.push(o);
+      if(mate)theirs.push(mate);
+    }
     const steps=[s.from,...[...s.parts,...other.parts].flatMap(p=>[p.a,p.b]).filter(v=>v>s.from&&v<s.to).sort(inOrder),s.to],topAt=(parts,v)=>parts.find(p=>v>=p.a&&v<=p.b)?.top;
-    return steps.slice(1).some((v,i)=>v-steps[i]>6&&topAt(s.parts,(v+steps[i])/2)!==topAt(other.parts,(v+steps[i])/2));
+    const spans=steps.slice(1).map((v,i)=>[steps[i],v]).filter(([a,b])=>b-a>6&&topAt(s.parts,(a+b)/2)!==topAt(other.parts,(a+b)/2));
+    return mine.length||theirs.length||spans.length?{other,mine,theirs,spans}:null;
   }
   // The other rooms whose side of this wall is not the same as this one.
-  const unlike = (plan,run) => [...new Set(sharedWalls(plan.id).filter(s=>s.run.includes(run[0].id)&&twoFaced(plan,s)).map(s=>s.plan))];
+  const unlike = (plan,run) => [...new Set(sharedWalls(plan.id).filter(s=>s.run.includes(run[0].id)&&oddities(plan,s)).map(s=>s.plan))];
   // What is on one side of a shared stretch, in a few words.
   function sideWords(parts,doors) {
     const low=[...new Set(parts.map(p=>p.top).filter(Boolean))].map(top=>`${top}″ half wall`),count=new Map();
-    for(const d of doors){const name=partName({kind:"door",item:d}).toLowerCase();count.set(name,(count.get(name)||0)+1);}
+    for(const d of doors){const name=`${d.width}″ ${partName({kind:"door",item:d}).toLowerCase()}`;count.set(name,(count.get(name)||0)+1);}
     return [...low,...[...count].map(([name,n])=>n>1?`${n} ${name}s`:name)].join(", ")||"full wall";
   }
   // A room is kept on its floor by its middle. When its size changes, everything that didn't move stays where it was.
@@ -5685,27 +5692,72 @@
   let pairsSeen={key:""};
   function pairsNow() {
     const floor=currentFloor(),key=JSON.stringify([floor,floor.rooms.map(r=>planById(r.room))]);
-    if(pairsSeen.key!==key)pairsSeen={key,all:wallPairs(floor,layoutFloor(floor).rooms),faces:null};
+    if(pairsSeen.key!==key)pairsSeen={key,all:wallPairs(floor,layoutFloor(floor).rooms),shared:new Map(),faces:new Map(),slides:new Map()};
     return pairsSeen.all;
   }
+  const sharedBy = ({a,b},all) => all.find(s=>s.plan.id===b.room&&s.run.includes(a.ids[0]));
+  // Both sides of a matched wall, if they are different.
   function facesOf(pair) {
-    pairsNow();
-    if(!pairsSeen.faces){
-      const shared=new Map();
-      pairsSeen.faces=new Map();
-      for(const p of pairsSeen.all.filter(p=>p.matched)){
-        const id=p.a.room,plan=planById(id);
-        if(!shared.has(id))shared.set(id,sharedWalls(id));
-        const s=shared.get(id).find(s=>s.plan.id===p.b.room&&s.run.includes(p.a.ids[0]));
-        if(!s||!twoFaced(plan,s))continue;
-        const on=all=>all.filter(o=>o.b>s.from+6&&o.a<s.to-6),other=otherSide(s);
-        pairsSeen.faces.set(p,[sideWords(on(s.parts),on(s.doors)),sideWords(on(other.parts),on(other.doors).map(o=>o.item))]);
-      }
+    const {shared,faces}=pairsSeen,id=pair.a.room,plan=planById(id);
+    if(!pair.matched)return null;
+    if(!faces.has(pair)){
+      if(!shared.has(id))shared.set(id,sharedWalls(id));
+      const s=sharedBy(pair,shared.get(id)),odd=s&&oddities(plan,s),on=all=>all.filter(o=>o.b>s.from+6&&o.a<s.to-6),flat=({item,...at})=>({...item,...at});
+      if(odd){
+        // A door that goes past the corner of the other room is different too, once anything is.
+        const {other,mine,theirs,spans}=odd,mates=pairDoors(s,other),used=[...mates.values()],doors=on(s.doors),others=on(other.doors);
+        faces.set(pair,{s,spans,a:{plan,parts:on(s.parts),doors,all:s.doors,odd:doors.filter(d=>mine.includes(d)||!mates.has(d.id))},
+          b:{plan:s.plan,parts:on(other.parts),doors:others.map(flat),all:other.doors.map(flat),odd:others.filter(d=>theirs.includes(d)||!used.includes(d.item.id)).map(flat)}});
+      }else faces.set(pair,null);
     }
-    return pairsSeen.faces.get(pair);
+    return faces.get(pair);
+  }
+  // How far a room has to slide along the wall for both sides to be the same again. It only can if nothing else holds it there.
+  function slideFor(floor,pair) {
+    const {slides}=pairsSeen,faces=facesOf(pair),[p,q]=pair.ends,axis=Math.abs(p.y-q.y)<1?"x":Math.abs(p.x-q.x)<1?"y":"";
+    if(!slides.has(pair)){
+      const [ids,others]=[pair.a,pair.b].map(side=>axis?linkedRooms(floor,side.room,axis):new Set([pair.b.room]));
+      let found=null;
+      if(!ids.has(pair.b.room)){
+        const {rooms}=layoutFloor(floor),first=ids.size<=others.size,moving=first?ids:others;
+        const at=(side,d)=>{const {room}=rooms.find(r=>r.id===pair[side].room),door=room.doors.find(o=>o.id===d.id);return alongWall(room.walls.find(w=>w.id===door.wall),door.at)[axis];};
+        const slide=by=>{for(const r of floor.rooms)if(moving.has(r.room))r[axis]+=by;};
+        const tries=faces.a.all.flatMap(d=>faces.b.all.filter(o=>glassy(o)===glassy(d)&&Math.abs(o.width-d.width)<=6).map(o=>Math.round((at("b",o)-at("a",d))*(first?1:-1))));
+        const by=tries.filter(by=>by&&Math.abs(by)<=72).sort((s,t)=>Math.abs(s)-Math.abs(t)).slice(0,4).find(by=>{
+          slide(by);
+          try{const s=sharedBy(pair,sharedWalls(pair.a.room));return s&&!oddities(faces.a.plan,s);}finally{slide(-by);}
+        });
+        if(by)found={room:(first?pair.a:pair.b).room,ids:moving,axis,by};
+      }
+      slides.set(pair,found);
+    }
+    return slides.get(pair);
+  }
+  // The walls the panel is about, which are also the ones that show both of their sides on the map.
+  function pairsShown() {
+    const {tool,first,last}=houseView;
+    return !houseView.edit||tool!=="match"?[]:pairsNow().filter(p=>first?first.end===undefined&&(lies(p.a,first)||lies(p.b,first)):last&&p.joins.some(j=>j.id===last));
+  }
+  // The room someone tapped comes first.
+  const sidesOf = pair => houseView.first?.room===pair.b.room?["b","a"]:["a","b"];
+  // Both versions of such a wall, each in the color of its room and on its own side of the wall.
+  function sidesMarkup(rooms,pair,{s,spans,...faces},scale) {
+    const n=v=>+v.toFixed(1),at=p=>n(p.x)+" "+n(p.y),there=rooms.find(r=>r.id===pair.b.room);
+    return sidesOf(pair).map((side,i)=>{
+      const it=rooms.find(r=>r.id===pair[side].room),room=placeRoom(it.plan,it.fit),{n:into}=pair[side],off=wallWidth(scale)/2+2.5*scale,beside=p=>at({x:p.x+into.x*off,y:p.y+into.y*off});
+      const line=(wide,d)=>`<path stroke-width="${n(wide*scale)}" d="${d}"/>`,bar=([p,q])=>line(5,`M${beside(p)}L${beside(q)}`);
+      const doors=faces[side].odd.map(({id})=>room.doors.find(d=>d.id===id)).map(d=>bar(doorEnds(room,d))+(swings(d)?doorLeaves(room,d).map(l=>line(1.8,`M${at(l.tip)}A${n(l.size)} ${n(l.size)} 0 0 ${l.sweep} ${at(l.latch)}`)+line(3.4,`M${at(l.hinge)}L${at(l.tip)}`)).join(""):""));
+      return `<g class="side-mark side-${i+1}">${spans.map(span=>bar(span.map(v=>toFloor(there.fit,s.point(v))))).join("")}${doors.join("")}</g>`;
+    }).join("");
+  }
+  // One side of a shared wall from the front. Both are the same way around: left to right like on the map, or from the top down.
+  function sidePicture({s:{from,to},a,b},{plan,parts,doors},back) {
+    const high=Math.max(ceilingOf(a.plan),ceilingOf(b.plan)),x=v=>{const k=Math.max(0,Math.min(1,(v-from)/(to-from)));return (back?1-k:k)*160;},y=h=>38-h/high*36;
+    const rect=(name,a,b,low,top)=>{const [p,q]=[x(a),x(b)].sort(inOrder);return `<rect class="${name}" x="${p.toFixed(1)}" y="${y(top).toFixed(1)}" width="${(q-p).toFixed(1)}" height="${(y(low)-y(top)).toFixed(1)}"/>`;};
+    return `<svg viewBox="0 0 160 39" aria-hidden="true">${parts.map(p=>rect("wall",p.a,p.b,0,p.top||ceilingOf(plan))).join("")}${doors.map(d=>{const {top,bottom}=spanOf(d,ceilingOf(plan));return rect(d.open?"gap":doorKind(d)==="window"?"pane":"leaf",d.a,d.b,bottom,top);}).join("")}<path d="M0 38.4H160"/></svg>`;
   }
   const waitingRooms = () => (home().rooms||[]).filter(r=>r.walls.length&&!houseFloors().some(f=>f.rooms.some(p=>p.room===r.id)));
-  function houseMarkup(floor,{scale,edit=false,pick=null,thumb=false,tool="",first=null,tying=false,marks=houseMarks(scale),entry=e=>e,shows=()=>true,names,wires,pairs}) {
+  function houseMarkup(floor,{scale,edit=false,pick=null,thumb=false,tool="",first=null,tying=false,marks=houseMarks(scale),entry=e=>e,shows=()=>true,names,wires,pairs,sides=[]}) {
     const {fits,rooms}=layoutFloor(floor),layers=[[],[],[],[],[],[]],doors=[],extra=[],n=v=>+v.toFixed(1);
     const placed=new Map(rooms.map(({id})=>[id,[]])),spots=edit?[]:rooms.flatMap(room=>houseSpots(room,entry,shows));
     for(const e of thumb?spots:withDots(spots,scale,marks,pick))placed.get(e.id).push(e);
@@ -5737,6 +5789,7 @@
       for(const p of all)layers[2].push(stretch(p.ends,"plan-join"+(!p.matched?" loose":p.gap>2?" off":"")));
       for(const j of floor.joins)if(!all.some(p=>p.joins.includes(j)))layers[2].push(line({room:j.a,wall:j.aw,end:j.kind==="corner"?j.ae:undefined},"plan-join"+(joinGap(floor,fits,j)>2?" off":"")));
       if(first)extra.push(line(first,"plan-first"));
+      for(const p of sides)extra.push(sidesMarkup(rooms,p,facesOf(p),scale));
       const tie=pick?.kind==="room"&&tieFor(floor,rooms,pick.id);
       if(tie)extra.push(tieMarkup(tie,scale));
     }
@@ -5870,7 +5923,7 @@
     const {x,y,w,h,scale}=houseView.box;
     canvas.setAttribute("viewBox",[x,y,w,h].join(" "));
     const lit=edit?pick:housePick();
-    canvas.innerHTML=houseMarkup(floor,{scale,edit,tool,first,tying,pick:lit,...(edit?{pairs:pairsNow()}:{entry:halfOnly(houseView),shows:into==="room"?()=>false:seenWith(lit,houseView.wiring),wires:wiresOf(houseView,lit?.id)})});
+    canvas.innerHTML=houseMarkup(floor,{scale,edit,tool,first,tying,pick:lit,...(edit?{pairs:pairsNow(),sides:pairsShown().filter(facesOf)}:{entry:halfOnly(houseView),shows:into==="room"?()=>false:seenWith(lit,houseView.wiring),wires:wiresOf(houseView,lit?.id)})});
     el("houseFit").hidden=!zoomed;
     pointAway(el("houseAway"),houseView,width,height,rooms,new Set(edit?[]:houseLit().filter(e=>e.floor).map(e=>roomPlan(e.p.room).id)));
   }
@@ -5928,8 +5981,12 @@
     const at=pairsNow().indexOf(pair),faces=pair.matched&&facesOf(pair),name=from?escapeHTML(planById(from===pair.a.room?pair.b.room:pair.a.room).name):pairNames(pair);
     const rows=!pair.matched?`<div class="join-row"><span><strong>${name}</strong><small>Touching, not matched</small></span><button class="button primary" data-match-pair="${at}">Match</button></div>`:
       pair.joins.map(j=>joinRow(floor,fits,j,from)).join("")||`<div class="join-row"><span><strong>${name}</strong><small>Lined up by the other matches</small></span></div>`;
-    const side=(s,words)=>`<button data-take-side="${at}:${s}"><span>${escapeHTML(planById(pair[s].room).name)}<small>${words}</small></span></button>`;
-    return rows+(faces?`<div class="wall-unlike two-sides"><p><b>The two sides are different.</b> Which one is right?</p><div class="plan-tray">${side("a",faces[0])}${side("b",faces[1])}</div></div>`:"");
+    if(!faces)return rows;
+    const {fit}=layoutFloor(floor).rooms.find(r=>r.id===pair.b.room),[p,q]=[faces.s.from,faces.s.to].map(v=>toFloor(fit,faces.s.point(v))),back=p.x-q.x>1||Math.abs(p.x-q.x)<=1&&p.y>q.y;
+    const words=["a","b"].map(s=>sideWords(faces[s].parts,faces[s].doors)),slide=slideFor(floor,pair);
+    const card=(s,i)=>{const name=escapeHTML(planById(pair[s].room).name),what=words[s==="a"?0:1];return `<button class="side-${i+1}" data-take-side="${at}:${s}" aria-label="Use the side of ${name}: ${what}"><span><b>${name}</b>${words[0]===words[1]?"":`<small>${what}</small>`}${sidePicture(faces,faces[s],back)}</span></button>`;};
+    const way=slide&&(slide.axis==="x"?slide.by<0?"left":"right":slide.by<0?"up":"down"),more=slide?slide.ids.size-1:0;
+    return `<div class="wall-unlike two-sides"><p><b>The two sides are different.</b> Which one is right?</p><div class="plan-tray">${sidesOf(pair).map(card).join("")}</div>${slide?`<button class="button" data-slide="${at}">Neither: slide ${escapeHTML(planById(slide.room).name)}${more?` and ${more} more`:""} ${feet(Math.abs(slide.by))} ${way}</button>`:""}</div>${rows}`;
   }
   const looseLine = pairs => {const n=pairs.filter(p=>!p.matched).length;return n?`<div class="join-row touching"><span><strong>${n===1?"1 wall touches":`${n} walls touch`}, but ${n===1?"isn’t":"aren’t"} matched</strong></span><button class="button" data-house-act="matchall">${n===1?"Match it":"Match them all"}</button></div>`:"";};
   // The way into every room, for those who would rather use a list than the map. Rooms on no floor are only here.
@@ -5968,7 +6025,7 @@
     if(tool==="match"){
       const join=floor.joins.find(j=>j.id===last),pairs=pairsNow(),made=join&&pairs.find(p=>p.joins.includes(join)),key=pairs.length?`<p class="join-key"><span><i></i>Matched</span>${pairs.some(p=>!p.matched)?'<span><i class="loose"></i>Touching, not matched</span>':""}</p>`:"";
       if(floor.rooms.length<2)return `<p>Add a second room to this floor, then match a wall or corner the two rooms share.</p>${tray}`;
-      const here=first&&first.end===undefined?pairs.filter(p=>lies(p.a,first)||lies(p.b,first)):[];
+      const here=first?pairsShown():[];
       if(here.length){
         const done=here.some(p=>p.matched),far=floor.rooms.some(r=>!linkedRooms(floor,first.room).has(r.room));
         return `${here.map(p=>pairRows(floor,fits,p)).join("")}<p>${!done?"Match makes this one wall. For a different room, tap its wall instead.":`One wall for both rooms: what you change on one side changes on the other.${far?" To match it with another room too, tap the wall there.":""}`}</p>`;
@@ -5992,7 +6049,7 @@
     const off=floor.joins.filter(j=>joinGap(floor,fits,j)>2);
     const stretched=floor.rooms.map(r=>({id:r.room,by:Math.max(...["x","y"].map(axis=>Math.abs(fits.get(r.room)[axis].scale-1)))})).filter(r=>r.by>.08);
     const undrawn=roomNames().filter(name=>!roomPlan(name)?.walls.length).length;
-    return `${tray?`<h3>Rooms to add</h3>${tray}`:""}${floor.rooms.length?`<p>${off.length?`<b>${off.length} match${off.length===1?" doesn’t":"es don’t"} quite meet.</b> Tap a room to see which.`:floor.rooms.length>1?"Drag a room to move it, or use Match walls to line rooms up.":"Tap the room to turn it, or add another room."}</p>`:""}${floor.rooms.length>1?looseLine(pairsNow()):""}
+    return `${tray?`<h3>Rooms to add</h3>${tray}`:""}${floor.rooms.length?`<p>${off.length?`<b>${off.length} match${off.length===1?" doesn’t":"es don’t"} quite meet.</b> Tap a room to see which.`:floor.rooms.length>1?"Tap a room to select it, then drag it to move it. Match walls lines rooms up.":"Tap the room to turn it, or add another room."}</p>`:""}${floor.rooms.length>1?looseLine(pairsNow()):""}
       ${stretched.length?`<p><b>Stretched to fit:</b></p><div class="plan-tray">${stretched.map(r=>`<button data-house-room="${r.id}">${escapeHTML(planById(r.id).name)} · ${Math.round(r.by*100)}%</button>`).join("")}</div>`:""}
       ${undrawn?`<p>${undrawn} room${undrawn===1?" has":"s have"} no plan yet. Draw ${undrawn===1?"it":"them"} under Outlets first.</p>`:""}
       <div class="plan-fields"><label class="plan-select">Floor name<input id="floorName" maxlength="40" value="${escapeHTML(floor.name)}" autocomplete="off"></label></div><button class="quiet-danger" data-house-act="erase">Delete floor</button>`;
@@ -6111,7 +6168,8 @@
     el("houseCanvas").setPointerCapture(e.pointerId);
     if(view.touches.size>1){cancelHouseDrag();startPinch(el("houseCanvas"),view);}
     else{
-      const place=placeInHouse(at),room=view.edit&&view.tool==="move"&&!view.tying?houseAt(place).room:0;
+      // Only a room that is selected moves with the finger. Anywhere else the map does.
+      const place=placeInHouse(at),picked=view.edit&&view.tool==="move"&&!view.tying&&view.pick?.kind==="room"?view.pick.id:0,room=picked&&houseAt(place).room===picked?picked:0;
       view.drag={at,place,room,before:copy(houseFloors()),moved:false};
     }
   }
@@ -6148,9 +6206,11 @@
     if(!drag)return;
     if(!drag.moved)tapHouse(drag.place);
     else if(drag.room){
-      const after=houseFloors();
+      const after=houseFloors(),moved=["x","y"].map(axis=>linkedRooms(currentFloor(),drag.room,axis)),nameOf=p=>[p.a,p.b].map(s=>s.room+":"+s.ids[0]).join("+");
+      const odd=()=>pairsNow().filter(p=>p.matched&&moved.some(ids=>ids.has(p.a.room)!==ids.has(p.b.room))&&facesOf(p)),apart=odd();
       home().floors=drag.before;
-      changeHouse(()=>{home().floors=after;});
+      const old=odd().map(nameOf),fresh=apart.find(p=>!old.includes(nameOf(p)));
+      if(changeHouse(()=>{home().floors=after;})&&fresh)notify(`${planById(fresh.a.room).name} and ${planById(fresh.b.room).name} don’t line up here anymore. Undo puts them back.`);
     }
   }
   function cancelHouseDrag() {
@@ -6220,12 +6280,22 @@
     el("housePanel").onclick=e=>{
       const button=e.target.closest("button");
       if(!button)return;
-      const {place,houseAct,unjoin,houseBreaker,houseOutlet,houseRoom,houseInto,tieFlip,matchPair,takeSide:copied,pair}=button.dataset;
+      const {place,houseAct,unjoin,houseBreaker,houseOutlet,houseRoom,houseInto,tieFlip,matchPair,takeSide:copied,pair,slide}=button.dataset;
       if(isWiring(button.dataset))wireAct(houseView,button.dataset);
       else if(tieFlip)setTie(tieFlip,-currentTie().sign[tieFlip]);
       else if(matchPair)makeMatch(...pairSides(layoutFloor(currentFloor()).rooms,pairsNow()[matchPair]));
       else if(copied){const [at,side]=copied.split(":");takeSide(pairsNow()[at],side);}
-      else if(pair){const {a}=pairsNow()[pair];Object.assign(houseView,{first:{room:a.room,wall:a.ids[0]},last:0});renderHouse(false);}
+      else if(slide){
+        const {room,ids,axis,by}=slideFor(currentFloor(),pairsNow()[slide]);
+        if(changeHouse(floor=>{for(const r of floor.rooms)if(ids.has(r.room))r[axis]+=by;}))notify(`${planById(room).name} lines up again.`,true);
+      }
+      else if(pair){
+        // Up close, so it shows what is different.
+        const {a,ends:[p,q]}=pairsNow()[pair],c={x:(p.x+q.x)/2,y:(p.y+q.y)/2};
+        Object.assign(houseView,{first:{room:a.room,wall:a.ids[0]},last:0});
+        renderHouse(false);
+        glide(houseView,boxAround([p,q,{x:c.x-50,y:c.y-50},{x:c.x+50,y:c.y+50}],canvas.clientWidth||360,canvas.clientHeight||360,64),()=>{if(houseView)drawHouse(false);});
+      }
       else if(place)placeOnFloor(Number(place));
       else if(houseInto)enterRoom(Number(houseInto));
       else if(houseRoom){houseView.pick={kind:"room",id:Number(houseRoom)};renderHouse(false);}
