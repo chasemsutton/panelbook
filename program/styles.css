@@ -1287,7 +1287,12 @@ dialog:focus { outline:none }
 #wallWhere .here { fill:none; stroke:var(--focus) }
 #wallWhere .you { fill:var(--focus); stroke:none }
 .wall-unlike { display:flex; flex-wrap:wrap; align-items:center; gap:9px 12px; margin-bottom:12px; padding:11px 13px; border-radius:13px; background:#fff5e2 }
-#wallPanel .wall-unlike p { flex:1 1 190px; margin:0; color:#6b4a12 }
+:is(#wallPanel,#housePanel) .wall-unlike p { flex:1 1 190px; margin:0; color:#6b4a12 }
+#housePanel .wall-unlike { margin:4px 0 10px }
+#housePanel>.join-row:first-child { border-top:0; padding-top:0 }
+.two-sides .plan-tray { flex:1 1 260px; margin:0 }
+.two-sides .plan-tray button { flex:1; padding:6px 13px; background:white }
+.two-sides .plan-tray small { margin-top:1px }
 .wall-row { display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin-top:11px }
 .wall-row>span { min-width:86px; color:var(--muted); font-size:13px; font-weight:600 }
 .wall-row small { color:var(--muted); font-size:12.5px }
@@ -1310,6 +1315,11 @@ dialog:focus { outline:none }
 circle.plan-join { fill:#2f9e78; stroke:white }
 .plan-join.off { stroke:#cf8a1f }
 circle.plan-join.off { fill:#cf8a1f }
+.plan-join.loose { stroke:#ffb648; stroke-linecap:butt }
+.join-key { display:flex; flex-wrap:wrap; gap:4px 18px; margin-top:10px }
+.join-key span { display:flex; align-items:center; gap:7px }
+.join-key i { width:24px; height:5px; border-radius:3px; background:#2f9e78 }
+.join-key i.loose { border-radius:0; background:repeating-linear-gradient(90deg,#ffb648 0 5px,#3d3553 5px 9.5px) }
 .plan-first { stroke:var(--focus); fill:var(--focus); stroke-linecap:round }
 #houseFloors { flex:1; min-width:0; display:flex; gap:4px; overflow:auto; scrollbar-width:none }
 #houseFloors span { font-size:20px; font-weight:700; letter-spacing:-.03em; padding:4px 8px }
@@ -1338,6 +1348,7 @@ circle.plan-join.off { fill:#cf8a1f }
 .one-breaker :is(.directory-search,#addPointBtn,#organizeBtn) { display:none }
 #planWide { position:absolute; right:12px; top:12px; display:flex; align-items:center; gap:7px }
 #planWide[hidden] { display:none }
+.plan-stage:has(#planWide:not([hidden])) #planOnly { max-width:min(300px,calc(100% - 172px)) }
 #planWide svg { width:18px; height:18px }
 .plan-dialog .wire-rest { margin:16px 0 0 }
 #housePanel input { min-height:39px; width:150px; font-size:16px; border:1px solid #dddad8; border-radius:9px; padding:5px 10px; color:var(--ink) }

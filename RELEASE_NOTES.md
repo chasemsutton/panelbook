@@ -1,3 +1,24 @@
+# Panelbook 0.6.0-alpha.22
+
+**Rooms and maps**
+
+- **Whole house** is now in the corner of every room, whether you are editing or not. An outlet you
+  selected stays selected, so you can see the rest of its circuit in the other rooms.
+- **Match walls** shows a matched wall in green over its whole length. Before, only the part where
+  the match was made was green, so the rest of a split wall looked unmatched.
+- Walls that touch but aren't matched have a dashed line. Tap one and choose **Match**, or use
+  **Match them all**. The rooms stay where they are, and only a small gap between them closes.
+- **Match walls** lists the walls that are different on their two sides. It shows what each room
+  has there, so you can choose the one that is right. **Undo** takes it back.
+- Tapping a wall that is already matched shows its match, and no longer starts a new one by
+  accident.
+- **See this wall** also says that the other side is different while a part of the wall is selected.
+
+Hosted alpha image: `ghcr.io/chasemsutton/panelbook:alpha`. A server that updates itself gets this
+version on the Alpha channel.
+
+---
+
 # Panelbook 0.6.0-beta.21
 
 **Updating**

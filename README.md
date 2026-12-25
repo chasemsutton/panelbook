@@ -112,12 +112,14 @@ The app has account passwords, session cookies, roles, and CSRF protection. HTTP
 
 - **Whole house**, at the top of the room cards under **Outlets**, puts drawn rooms together by floor. Choose **Put rooms together**, or later **Edit** and **Arrange**, then tap a room to add it.
 - **Edit** has two more ways to change the house. With **Outlets**, choose what to add and tap its place, or tap an outlet or a room to go in. With **Rooms**, tap a room to change its walls, doors, windows and counters. The room opens in edit mode, and **Whole house** in the corner takes you back to pick the next one. **Done** ends editing.
+- **Whole house** is in the corner of every room, whether you are editing or not. An outlet you selected stays selected, so you can see the rest of its circuit in the other rooms.
 - With **Match walls**, tap a wall or corner in one room, then the same one in another. An unattached room turns if needed, moves into place, and both rooms scale so the wall lines up. Every later match re-fits all the connected rooms on that floor.
+- Matched walls are green. A dashed line means two walls touch but aren’t matched yet: tap the wall and choose **Match**, or **Match them all**. The rooms stay where they are, and only a small gap between them closes.
 - Walls of similar length match as a **Whole wall**. Walls of very different length only share a line, so the room can still slide along it until you match a corner. You can switch a match between the two.
 - You can change a room at any time. Rooms joined to it stay joined and re-fit around the change. If they have to change size to keep every match, they do, and it says which ones changed. One **Undo** takes all of it back.
 - A wall that matched rooms share is one wall. Doors, windows, openings, half walls and splits you change on one side change on the other side too, also where a long wall runs past several rooms.
 - If a change can’t work with a match, Panelbook asks before anything happens: cancel, stretch the rooms to fit, or remove that match. It also asks before you delete a wall that another room shares.
-- If two sides were already different, **See this wall** says so. **Make … match this side** copies the side you are looking at to the other room.
+- If two sides were already different, **See this wall** says so. **Make … match this side** copies the side you are looking at to the other room. **Match walls** lists these walls too, with what each side has, so you can choose the one that is right.
 - Room plans keep the sizes you entered. If a room has to stretch more than 8% to fit, or a match can’t meet, the room says so and you can check its measurements.
 - A shed or another separate building is a room too. Add it to the floor, choose **… is a separate building**, and drag it to where it stands. The distance to the nearest room shows while you do.
 - To place it exactly, tap it under **Edit** and **Arrange** and type its **Horizontal** and **Vertical** distance from the house. Tap the arrow beside either one to go the other way. The distances run between the two marked corners, and **Change corners** picks others.

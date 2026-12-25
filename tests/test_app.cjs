@@ -47,7 +47,7 @@ function app(runtime = {}) {
       sampleBook, touring, api, stores:()=>[localStorage,sessionStorage], signedIn:()=>{currentUser={username:"tester"};},
       connect, disconnect, linkPoint, linkHalf, entryOf, allEntries, entryAt, setups, setupsOf, setupPick, matesOf, pointsOn, nameOn, freshLinks, joinUp, wiresMarkup, spanOf, ceilingOf, counterTop, seenWith, toggleShown, wiresOf, readShown, onBreaker, thingsOn, bestFloor, countKinds, showOnly, checkOnly,
       hide(...kinds) { mapShows.off=new Set(kinds); }, lines(on) { mapShows.lines=on; }, noRedraw() { renderHouse=renderPlan=()=>{}; },
-      whyNotMove, withDots, fillSlots, gather, share, takeOut, joinNear, neighborOf, boxesOf, heightOf, boxmates, shapeOf, cellAt, onSide, wallFrame, wallName, wallOrder, wallChoices, wallRun, wallTop, setWallTop, cutWall, mergeWalls, doorLeaves, planSnapshot, restorePlan, follow, sharedWalls, unlike, prune:()=>pruneFloors(), homeFloors:()=>workbook.homes[0].floors, carryOver, strainOf, wallsOf:name=>roomPlan(name).walls, setUnused, unusedAt, makeBlank, printedLabel, joinPins, panel:()=>state, planSnapshot, restorePlan, roomEntries, typeIn:field=>{typingIn=field;},
+      whyNotMove, withDots, fillSlots, gather, share, takeOut, joinNear, neighborOf, boxesOf, heightOf, boxmates, shapeOf, cellAt, onSide, wallFrame, wallName, wallOrder, wallChoices, wallRun, wallTop, setWallTop, cutWall, mergeWalls, doorLeaves, planSnapshot, restorePlan, follow, sharedWalls, wallPairs, pairSides, matchTouching, sideWords, layoutFloor, unlike, prune:()=>pruneFloors(), homeFloors:()=>workbook.homes[0].floors, carryOver, strainOf, wallsOf:name=>roomPlan(name).walls, setUnused, unusedAt, makeBlank, printedLabel, joinPins, panel:()=>state, planSnapshot, restorePlan, roomEntries, typeIn:field=>{typingIn=field;},
       testDrag(grid,onMove,onSelect=()=>{},onPreview=()=>{}) {
         selectKey=onSelect; moveTo=onMove; showMovePreview=onPreview; hideMovePreview=()=>onPreview(); wireDrag(grid);
       },
@@ -1412,6 +1412,49 @@ test("adding rooms keeps every earlier match and re-fits the whole floor", () =>
   const settled = plain(floor.rooms);
   a.settleFloor(floor);
   assert.deepEqual(plain(floor.rooms),settled,"settling again changes nothing");
+});
+
+test("walls that lie on each other are matched right where they are", () => {
+  const a = app(), floor = house(a,[[160,168],[200,168],[150,120],[100,100]]), pairs = () => a.wallPairs(floor,a.layoutFloor(floor).rooms), sum = p => [p.a.room,p.b.room,p.matched,Math.round(p.long)];
+  // The second room is left of the first, the third above it with a gap of 3 and the fourth nowhere near.
+  const put = () => {floor.joins=[];[[80,84],[-100,84],[85,-63],[900,900]].forEach(([x,y],i)=>Object.assign(floor.rooms[i],{x,y}));};
+  put();
+  assert.deepEqual(plain(pairs().map(sum)),[[1,3,false,150],[1,2,false,168]]);
+  floor.rooms[2].y=-69;
+  assert.equal(pairs().length,1,"nine inches apart is not touching");
+  put();
+  assert.equal(a.addMatch(floor,{room:3,wall:3},{room:1,wall:1}),"");
+  assert.equal(floor.joins[0].kind,"line","ten inches shorter at one end");
+  a.settleFloor(floor);
+  assert.deepEqual(plain(floor.rooms.map(r=>[r.x,r.y])),[[80,84],[-100,84],[85,-60],[900,900]],"only the gap closed");
+  assert.deepEqual(plain(pairs().map(sum)),[[1,3,true,150],[1,2,false,168]]);
+  put();
+  assert.equal(a.matchTouching(floor),2);
+  assert.deepEqual(plain(floor.joins.map(j=>j.kind)),["wall","line"]);
+  assert.ok(pairs().every(p=>p.matched));
+  assert.equal(a.matchTouching(floor),0);
+});
+
+test("a wall in parts is shared over its whole length", () => {
+  const a = app(), floor = house(a,[[160,168],[200,168]]), [one,two] = a.homeRooms();
+  Object.assign(floor.rooms[0],{x:80,y:84});Object.assign(floor.rooms[1],{x:-100,y:84});
+  a.cutWall(one,one.walls[3],128);
+  const part = one.walls.find(w=>w.id===4), low = one.walls.find(w=>w.id===5);
+  low.top=42;
+  one.doors.push({id:1,wall:4,at:20,width:36,flip:0,open:true});
+  floor.joins.push({id:1,kind:"line",a:1,aw:4,ae:0,b:2,bw:2,be:0});
+  const [pair,...rest] = a.wallPairs(floor,a.layoutFloor(floor).rooms);
+  assert.equal(rest.length,0);
+  assert.deepEqual([pair.matched,Math.round(pair.long),pair.a.ids.length,pair.joins.length],[true,168,2,1]);
+  assert.deepEqual(plain(a.unlike(one,[low]).map(r=>r.name)),[two.name]);
+  assert.equal(a.sideWords([{top:42},{top:0}],one.doors),"42″ half wall, opening");
+  assert.equal(a.sideWords([{top:0}],[]),"full wall");
+  // Once the other side has the same parts, the ones that belong together are matched.
+  a.carryOver(one,null,[]);
+  assert.deepEqual(plain(a.unlike(one,[low])),[]);
+  const {rooms} = a.layoutFloor(floor), sides = a.pairSides(rooms,a.wallPairs(floor,rooms)[0]), ends = sides.map(s=>{const w=rooms.find(r=>r.id===s.room).room.walls.find(w=>w.id===s.wall);return [w.y1,w.y2].map(Math.round).sort((p,q)=>p-q).join();});
+  assert.equal(ends[0],ends[1]);
+  assert.ok(part);
 });
 
 test("linked rooms move and turn together, and only slide along a shared line", () => {
