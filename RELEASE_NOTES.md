@@ -1,3 +1,39 @@
+# Panelbook 0.6.0-beta.21
+
+**Updating**
+
+- A server in a container now updates itself. New versions install once nobody has used Panelbook
+  for 10 minutes, or right away with **Update now** in **Admin settings**. It takes a few seconds,
+  and open pages come back by themselves.
+- **Admin settings** has an **Update channel**: Stable for finished versions, or Beta to get new
+  things sooner. Changing it never installs an older version.
+- **Install updates automatically** is on. The super admin can switch it off there.
+- Before a new version first runs, the database is copied. If the version doesn't start, that copy
+  is put back and the version from before runs again.
+- To stay on a fixed version, set `PANELBOOK_SELF_UPDATE=off` in the Compose environment. How it
+  all works is under [Update channels](https://github.com/chasemsutton/panelbook/blob/beta/README-HOSTING.md#update-channels).
+- The `beta` image only changes when there is a beta. It also changed with every small edit before.
+
+**What's new and a tour**
+
+- People who used Panelbook before 1.0.0 get a **What's new** window the first time they open 1.0.0
+  or later. It shows where the old tabs went and what the big new things are.
+- It ends with a tour of the rooms and the house map, on a sample house. Both are also under
+  **Files & account → What's new**.
+
+**Rooms and maps**
+
+- **Assign outlets** has **+ Add outlets** on its map. It opens the room to add them, then brings
+  you back with the new ones selected.
+- **Edit** on the whole house now has **Outlets**, **Rooms** and **Arrange**. Tap a room to go in
+  and change it, and use **Whole house** to go back and pick the next one, all without leaving
+  edit mode.
+
+Hosted beta image: `ghcr.io/chasemsutton/panelbook:beta`. Redeploy once to get this version. After
+that, Panelbook updates itself.
+
+---
+
 # Panelbook 0.6.0-beta.20
 
 **Rooms and maps**

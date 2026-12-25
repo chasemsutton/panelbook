@@ -5,7 +5,7 @@ Panelbook is a directory for home electrical panels. Map each breaker to its cir
 - **Windows:** a portable app for one computer. No installation or login needed. See [Windows portable app](#windows-portable-app).
 - **Home server:** a Docker image with accounts and sharing. See [Home server](#home-server).
 
-The current stable version is on the [latest release](https://github.com/chasemsutton/panelbook/releases/latest) page, with what changed. Versions marked **Pre-release** on the [releases](https://github.com/chasemsutton/panelbook/releases) page are betas; to run one on a server, see [Beta channel](README-HOSTING.md#beta-channel).
+The current stable version is on the [latest release](https://github.com/chasemsutton/panelbook/releases/latest) page, with what changed. Versions marked **Pre-release** on the [releases](https://github.com/chasemsutton/panelbook/releases) page are betas; to run one on a server, see [Update channels](README-HOSTING.md#update-channels).
 
 Panelbook is a record of your wiring, not a safety check. Its wire warnings use cautious reference values. Check the actual panel labeling and applicable electrical rules with a qualified electrician before making installation decisions.
 
@@ -56,11 +56,17 @@ Imported homes are added to the workspace; existing homes stay. A panel export c
 - **Files & account → Earlier versions** has copies of the home: one for each day you changed it (the last 14), and one from before a panel was deleted or an AI agent started. **Restore** goes back to a copy and keeps the current version there too.
 - After the server is updated, open tabs reload themselves once your changes are saved.
 
+## What's new and the tour
+
+The first time you open version 1.0.0 or later with an account from before it, a few pages show where everything went and what is new. The last one offers a tour of the room and house maps on a sample house. Nothing you do on the tour is saved, and your own home stays as it is. **Files & account → What's new** opens the pages again.
+
 ## Accounts and sharing
 
 The first login is the super admin. In **Admin settings**, they can assign or remove ordinary admins. Admins can create and delete standard users, reset their passwords, and make setup codes: a one-time code works for one account, and an unlimited-use code works until it is revoked.
 
 Creating an account needs a setup code by default. During setup, or later in **Admin settings**, the super admin can let anyone who can open the page create one. Existing servers keep the setting they had when they are updated.
+
+A server in a container can update itself: **Admin settings** shows when a new version is out, and installs it by itself once nobody is using Panelbook, or right away with **Update now**. The super admin chooses there between stable and beta versions, and can switch the automatic part off. See [Update channels](README-HOSTING.md#update-channels).
 
 A sign-in lasts until 30 days after you last used Panelbook. Users can change their own password with **Password**. If the administrator forgets theirs, open a Command Prompt in the `program` folder and run `PanelbookServer.exe --reset-password USERNAME`, then enter a new password. For the hosted server, see [Reset a forgotten password](README-HOSTING.md#reset-a-forgotten-password).
 
@@ -97,14 +103,15 @@ The app has account passwords, session cookies, roles, and CSRF protection. HTTP
 - On a finished plan, tap an outlet to highlight the others on its breaker, or tap a wall to list what is on it.
 - Under **Table**, **Add outlets** takes several names at once, one per line. **Set rooms** organizes older records under **No room yet**.
 - Tap a breaker and choose **Show on map** to see everything on it, on the plan of the whole house. **Table** lists the same things in the outlet table. While none of them are on the plan of the house, the button is **Show in table**.
-- Tap a breaker and choose **Add outlets**, or **Add or remove outlets** under **More**. With more than one room drawn, it opens on the map: the whole house, or a card for each room if they are not put together yet. Tap an outlet to link or unlink it, and tap a room to get closer. **List** has every outlet, including those that are not on the map. There you can tap individual outlets or select all visible matches in a room. Search and filters keep your selections. You can add outlets here too. For an empty breaker, choose **Choose what it powers** under **More** and enter a name for the new circuit.
+- Tap a breaker and choose **Add outlets**, or **Add or remove outlets** under **More**. With more than one room drawn, it opens on the map: the whole house, or a card for each room if they are not put together yet. Tap an outlet to link or unlink it, and tap a room to get closer. **+ Add outlets** opens the same map in edit mode, to put new ones on it. **Done** brings you back, with the new ones selected. **List** has every outlet, including those that are not on the map. There you can tap individual outlets or select all visible matches in a room. Search and filters keep your selections. You can add outlets here too. For an empty breaker, choose **Choose what it powers** under **More** and enter a name for the new circuit.
 - **Apply** saves the selection together. If outlets are moving from other circuits, **Review** shows their current assignments first. Deselecting an existing link keeps the outlet in the directory. Cancel discards the entire selection, including new entries. Undo remains available until another change or panel switch.
 - **Find in home** (Ctrl+K or Command+K) jumps from a room, circuit or outlet to its breaker. Results are listed by kind: a circuit shows its breaker’s number, and an outlet, switch or light shows its symbol. The review count opens a list of missing information, wire warnings and mappings to confirm again. Every word has to match, in any order, so “kitchen outlet” finds all the outlets in the kitchen. Use **Table** under **Breakers** or **Outlets** for detailed editing and search across panels.
 - Outlets belong to a room by its name, and plans belong to the home. The assignment picker shows the current panel because outlet numbers and circuits belong to one panel.
 
 ### Whole house
 
-- **Whole house**, at the top of the room cards under **Outlets**, puts drawn rooms together by floor. Choose **Arrange**, then tap a room to add it.
+- **Whole house**, at the top of the room cards under **Outlets**, puts drawn rooms together by floor. Choose **Put rooms together**, or later **Edit** and **Arrange**, then tap a room to add it.
+- **Edit** has two more ways to change the house. With **Outlets**, choose what to add and tap its place, or tap an outlet or a room to go in. With **Rooms**, tap a room to change its walls, doors, windows and counters. The room opens in edit mode, and **Whole house** in the corner takes you back to pick the next one. **Done** ends editing.
 - With **Match walls**, tap a wall or corner in one room, then the same one in another. An unattached room turns if needed, moves into place, and both rooms scale so the wall lines up. Every later match re-fits all the connected rooms on that floor.
 - Walls of similar length match as a **Whole wall**. Walls of very different length only share a line, so the room can still slide along it until you match a corner. You can switch a match between the two.
 - You can change a room at any time. Rooms joined to it stay joined and re-fit around the change. If they have to change size to keep every match, they do, and it says which ones changed. One **Undo** takes all of it back.
@@ -113,9 +120,9 @@ The app has account passwords, session cookies, roles, and CSRF protection. HTTP
 - If two sides were already different, **See this wall** says so. **Make … match this side** copies the side you are looking at to the other room.
 - Room plans keep the sizes you entered. If a room has to stretch more than 8% to fit, or a match can’t meet, the room says so and you can check its measurements.
 - A shed or another separate building is a room too. Add it to the floor, choose **… is a separate building**, and drag it to where it stands. The distance to the nearest room shows while you do.
-- To place it exactly, tap it in **Arrange** and type its **Horizontal** and **Vertical** distance from the house. Tap the arrow beside either one to go the other way. The distances run between the two marked corners, and **Change corners** picks others.
+- To place it exactly, tap it under **Edit** and **Arrange** and type its **Horizontal** and **Vertical** distance from the house. Tap the arrow beside either one to go the other way. The distances run between the two marked corners, and **Change corners** picks others.
 - The view starts close to the house. An arrow at the edge points to a building that is out of view, and tapping it goes there. **Arrange** shows everything.
-- Outside Arrange, tap an outlet to light up everything on its circuit, or choose a breaker to see only what is on it. That stays on when you open a room from there. A dot marks other floors it reaches. Pinch or scroll to zoom, drag to pan, and tap a room to open it.
+- When you are not editing, tap an outlet to light up everything on its circuit, or choose a breaker to see only what is on it. That stays on when you open a room from there. A dot marks other floors it reaches. Pinch or scroll to zoom, drag to pan, and tap a room to open it.
 
 ## Setting up with an AI agent
 

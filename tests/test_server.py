@@ -16,7 +16,7 @@ from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
 
-from program.server import PanelbookServer, available_release, initialize_database, reset_password, version_tuple
+from program.server import PanelbookServer, available_release, has_news, initialize_database, reset_password, version_tuple
 
 
 class Client:
@@ -110,6 +110,68 @@ class ServerTests(unittest.TestCase):
                 self.assertEqual(found and found["version"], expected)
 
     @unittest.skipUnless(os.name == "nt", "Windows process flags are required")
+    def test_channels_and_updating_by_itself(self):
+        import program.server as module
+        owner = self.setup_owner()
+        _, friend = self.add_user(owner, "friend")
+        users = {user["username"]: user["id"] for user in owner.request("/api/users")[1]["users"]}
+        releases = [{"tag_name": tag, "prerelease": "-" in tag, "assets": [{"name": "Panelbook-Server-%s.zip" % tag, "digest": "sha256:" + "a" * 64,
+                     "browser_download_url": module.RELEASE_FILES + tag}]} for tag in ("v0.6.0-alpha.24", "v0.6.0-beta.23", "v0.5.1")]
+        with patch.object(module, "VERSION", "0.6.0-beta.21"), patch.object(module, "fetch_releases", return_value=releases) as fetch, \
+             patch.dict(module.os.environ, {"PANELBOOK_ALPHA_CHANNEL": ""}), patch.object(module, "download_release") as download, \
+             patch.object(self.server, "restart") as restart:
+            self.server.local_mode = False
+            # Without the launcher of the container there is nothing to choose.
+            self.assertIsNone(owner.request("/api/update/notice")[1]["self"])
+            self.assertEqual(owner.request("/api/admin/updates", "POST", {"channel": "stable"})[0], 409)
+            self.server.launcher = 1
+            answer = owner.request("/api/update/notice")[1]
+            self.assertEqual(answer["self"], {"channel": "beta", "automatic": True, "channels": ["stable", "beta"], "failed": None, "ahead": False})
+            self.assertEqual(answer["release"]["version"], "0.6.0-beta.23")
+            code, answer = owner.request("/api/admin/updates", "POST", {"channel": "stable"})
+            self.assertEqual((code, answer["release"], answer["self"]["channel"], answer["self"]["ahead"]), (200, None, "stable", True))
+            for wrong in ({"channel": "alpha"}, {"channel": "nightly"}, {"channel": ["beta"]}, {"automatic": "yes"}):
+                self.assertEqual(owner.request("/api/admin/updates", "POST", wrong)[0], 400, wrong)
+            with patch.dict(module.os.environ, {"PANELBOOK_ALPHA_CHANNEL": "on"}):
+                answer = owner.request("/api/admin/updates", "POST", {"channel": "alpha"})[1]
+                self.assertEqual((answer["release"]["version"], answer["self"]["automatic"], answer["self"]["channels"]), ("0.6.0-alpha.24", True, ["stable", "beta", "alpha"]))
+            # When alphas are no longer offered here, the server is back on the channel of its version.
+            self.assertEqual(owner.request("/api/update/notice")[1]["release"]["version"], "0.6.0-beta.23")
+            self.assertEqual(fetch.call_count, 1)
+            # Any administrator can install an update, but only the super admin chooses the channel.
+            self.assertEqual(friend.request("/api/update/install", "POST", {"version": "0.6.0-beta.23"})[0], 403)
+            self.assertEqual(owner.request("/api/users/%d/admin" % users["friend"], "POST", {"isAdmin": True})[0], 200)
+            self.assertEqual(friend.request("/api/admin/updates", "POST", {"channel": "beta"})[0], 403)
+            self.assertEqual(friend.request("/api/update/install", "POST", {"version": "0.6.0-alpha.24"})[0], 409)
+            self.assertEqual(download.call_count, 0)
+            # By itself only when nobody used it for a while. An open page that asks for news is not use.
+            self.assertIsNone(self.server.update_when_quiet())
+            self.server.last_used -= module.UPDATE_QUIET + 1
+            owner.request("/api/revisions")
+            owner.request("/api/update/notice")
+            store = self.server.update_store
+            store.mkdir()
+            (store / "state.json").write_text(json.dumps({"failed": {"version": "0.6.0-beta.23", "at": 5, "reason": "it ended"}}))
+            self.assertIsNone(self.server.update_when_quiet())  # It was tried and did not start.
+            self.assertEqual(owner.request("/api/update/notice")[1]["self"]["failed"], {"version": "0.6.0-beta.23", "at": 5})
+            (store / "state.json").unlink()
+            download.side_effect = OSError("offline")
+            self.assertIsNone(self.server.update_when_quiet())
+            download.side_effect = None
+            self.assertIsNone(self.server.update_when_quiet())  # Not again right away.
+            self.assertEqual((download.call_count, restart.call_count), (1, 0))
+            self.server.update_retry = 0
+            for automatic, expected in ((False, None), (True, "0.6.0-beta.23")):
+                used = self.server.last_used
+                owner.request("/api/admin/updates", "POST", {"automatic": automatic})
+                self.server.last_used = used
+                self.assertEqual(self.server.update_when_quiet(), expected)
+            self.assertEqual((download.call_count, restart.call_count, json.loads((store / "next.json").read_text())), (2, 1, {"version": "0.6.0-beta.23"}))
+            self.assertEqual(friend.request("/api/update/install", "POST", {"version": "0.6.0-beta.23"})[0], 409)
+            self.server.install_lock.release()
+            self.assertEqual(friend.request("/api/update/install", "POST", {"version": "0.6.0-beta.23"})[0], 200)
+            self.assertLess(time.monotonic() - self.server.last_used, 60)
+
     def test_update_endpoint_starts_hidden_helper(self):
         local = Client(self.base)
         local.status()
@@ -389,6 +451,32 @@ class ServerTests(unittest.TestCase):
         with closing(sqlite3.connect(old_db)) as db:
             self.assertEqual(db.execute("SELECT is_local FROM users WHERE username='existing'").fetchone()[0], 0)
             self.assertEqual(db.execute("SELECT auto_close FROM users WHERE username='existing'").fetchone()[0], 0)
+
+    def test_whats_new_shows_once_to_accounts_from_before_it(self):
+        def seen(version, before):
+            with patch("program.server.VERSION", version):
+                return has_news(before)
+        self.assertEqual([seen("0.6.0", old) for old in ("", "0.5.0.11", "0.6.0-beta.3")], [False] * 3)
+        self.assertEqual([seen("1.0.0", old) for old in ("", "0.5.0.11", "0.6.0-beta.3", "1.0.0")], [True, True, True, False])
+        self.assertEqual([seen("1.4.0-beta.2", old) for old in ("", "0.6.0", "1.0.0-beta.1", "1.3.0")], [True, True, False, False])
+
+        owner = Client(self.base)
+        owner.status()
+        self.assertEqual(owner.request("/api/account/news", "POST")[0], 401)
+        with patch("program.server.VERSION", "1.0.0"):
+            self.assertEqual(owner.request("/api/setup/local", "POST", {})[0], 201)
+            self.assertFalse(owner.status()[1]["news"], "a new account has nothing to catch up on")
+            # The same account, but made by an older version, which didn't keep this.
+            with closing(sqlite3.connect(self.db)) as db:
+                db.execute("ALTER TABLE users DROP COLUMN seen_version")
+                db.commit()
+            initialize_database(self.db)
+            again = Client(self.base)
+            self.assertTrue(again.status()[1]["news"])
+            self.assertTrue(again.status()[1]["news"], "looking doesn't count as seen")
+            self.assertEqual(again.request("/api/account/news", "POST")[0], 200)
+            self.assertFalse(again.status()[1]["news"])
+            self.assertFalse(owner.status()[1]["news"], "on every device")
 
     def test_auto_close_waits_for_all_local_tabs_and_reload(self):
         local = Client(self.base)

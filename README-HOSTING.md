@@ -4,18 +4,18 @@ Panelbook runs in Docker Compose inside a Linux VM. The default `compose.yaml` p
 
 ## Arcane: deploy from one Compose file
 
-### Beta channel
+### Beta image
 
-Versions being tried out before release are published as `ghcr.io/chasemsutton/panelbook:beta`. Use
+An existing server can move to betas in **Admin settings**, without changing its image; see [Update channels](#update-channels).
+To start on a beta, or if your server doesn't update itself, use the image `ghcr.io/chasemsutton/panelbook:beta`: use
 `compose.beta.yaml`, or change only the image tag from `latest` to `beta` in
 your existing Arcane project, then redeploy. Keep the existing environment,
 ports, and `panelbook-data` volume. Beta and stable are alternative images for
 the same installation; do not run both against the same volume at once.
 
-GitHub builds and smoke-tests the beta image when the `beta` branch changes or
-a prerelease version tag is pushed. Stable version tags publish `latest`.
-Beta builds cannot publish `latest`. Containers pick up a new beta only when
-you redeploy. Versioned prereleases and commit image tags can pin a build.
+The `beta` image only changes when a beta comes out, or a stable version that is
+newer than the last beta. `latest` only changes with a stable version. To pin a
+build, use the tag of a version or a commit and set `PANELBOOK_SELF_UPDATE=off`.
 
 Before switching, back up the database with SQLite's backup API and save the
 Compose configuration and previous image ID. Older stable versions do not
@@ -23,9 +23,9 @@ preserve all new room and breaker fields when saving. To roll back completely,
 restore both the saved image/configuration and the pre-beta database; this
 discards edits made after that backup.
 
-### Stable channel
+### Stable image
 
-In Arcane, create a project named `panelbook` and paste the contents of [`compose.yaml`](compose.yaml) as its Compose configuration. Set `PANELBOOK_BIND_IP` in Arcane's environment editor if you want to bind TCP 8765 to a particular VM interface; without it, Docker listens on all IPv4 interfaces. Leave `PANELBOOK_PUBLIC_SCHEME` unset for direct HTTP access on your LAN, or set it to `https` when using an HTTPS reverse proxy. Choose **Deploy**. Arcane pulls `ghcr.io/chasemsutton/panelbook:latest`; no Dockerfile, source files, or separate image host are needed. Panelbook runs as a non-root user (UID 10001) and never starts as root. Arcane shows only one running service. The database is stored in the Docker named volume `panelbook-data`, which Docker creates on the first deploy and keeps across redeploys and image updates; `/data` is its path inside the container. If you deployed an earlier build that stored data in `/var/panelbook/data`, follow [Move data from /var/panelbook/data](#move-data-from-varpanelbookdata) before redeploying. To update later, redeploy the project. Compose pulls the current `latest` image each time; running containers do not update themselves. For a fixed version, replace `latest` with a published image tag and remove `pull_policy: always`.
+In Arcane, create a project named `panelbook` and paste the contents of [`compose.yaml`](compose.yaml) as its Compose configuration. Set `PANELBOOK_BIND_IP` in Arcane's environment editor if you want to bind TCP 8765 to a particular VM interface; without it, Docker listens on all IPv4 interfaces. Leave `PANELBOOK_PUBLIC_SCHEME` unset for direct HTTP access on your LAN, or set it to `https` when using an HTTPS reverse proxy. Choose **Deploy**. Arcane pulls `ghcr.io/chasemsutton/panelbook:latest`; no Dockerfile, source files, or separate image host are needed. Panelbook runs as a non-root user (UID 10001) and never starts as root. Arcane shows only one running service. The database is stored in the Docker named volume `panelbook-data`, which Docker creates on the first deploy and keeps across redeploys and image updates; `/data` is its path inside the container. If you deployed an earlier build that stored data in `/var/panelbook/data`, follow [Move data from /var/panelbook/data](#move-data-from-varpanelbookdata) before redeploying. New versions install by themselves, or right away with **Update now** in **Admin settings**; see [Update channels](#update-channels). Redeploying the project also updates it: Compose pulls the current `latest` image each time. For a fixed version, replace `latest` with a published image tag, remove `pull_policy: always` and set `PANELBOOK_SELF_UPDATE=off`.
 
 For direct LAN access, open `http://VM-IP:8765/` and allow TCP 8765 only from the intended LAN clients in the VM or Proxmox firewall. HTTP sends passwords and session cookies without encryption, so use this only on a network you trust. If you need access over the internet or an untrusted network, use the HTTPS reverse proxy described below and set `PANELBOOK_PUBLIC_SCHEME=https` in Arcane.
 
@@ -149,11 +149,34 @@ docker compose start panelbook
 
 Sign in with the login created on Windows. The home and sharing data are preserved. Remove `old-data` from the VM after verifying the migration and keeping a separate backup.
 
-## Know when to update
+## Update channels
 
-When a newer version is out, administrators see a mark on the menu and a notice at the top of **Admin settings**, with a link to what changed. A server on a stable version only hears about stable versions; one on a beta hears about both. Redeploy to update, as described below.
+When a newer version is out, administrators see a mark on the menu and a notice at the top of **Admin settings**, with a link to what changed. **Update now** installs it. That takes a few seconds, and open pages come back by themselves.
 
-To find out, the server asks GitHub for the list of releases, at most a few times a day and only while an administrator uses Panelbook. Nothing about you or your homes is sent. Set `PANELBOOK_UPDATE_CHECK=off` in the Compose environment to turn this off.
+The super admin chooses there which versions the server gets:
+
+| Channel | Versions |
+|---|---|
+| Stable | Finished versions only |
+| Beta | Betas, and every finished version |
+| Alpha | Every version as soon as it is built. Only offered with `PANELBOOK_ALPHA_CHANNEL=on` in the Compose environment |
+
+A server starts on the channel of the version it runs. Changing to a slower channel never installs an older version, because that could lose what newer versions saved. The server stays on its version until the channel has a newer one.
+
+With **Install updates automatically**, a new version is installed once nobody has used Panelbook for 10 minutes. It is on unless the super admin switches it off.
+
+### How a container updates itself
+
+The image holds one version of Panelbook. **Update now** downloads the server ZIP of the newer version from this repository's GitHub releases, compares it with the SHA-256 digest that GitHub lists, and saves it in the data volume under `/data/app`. Panelbook then restarts inside the same container, so it needs no access to Docker.
+
+- Before a version runs for the first time, the database is copied to `/data/backups`. The last three copies are kept. They are on the same disk, so they do not replace a backup.
+- If the new version doesn't start within 90 seconds, that copy is put back and the version from before starts again. **Admin settings** says so.
+- The newer of the two versions runs: the one in the image or the one that was downloaded. Arcane and Docker only show the image. **Admin settings** shows the version that runs.
+- Python and the rest of the system come with the image, so redeploy now and then to update those. A version that needs a newer image says so instead of installing.
+
+Set `PANELBOOK_SELF_UPDATE=off` in the Compose environment to only run the version in the image, and redeploy to update. Compose files from before this was added also need the lines `- PANELBOOK_SELF_UPDATE` and `- PANELBOOK_ALPHA_CHANNEL` under `environment:` before those settings have an effect.
+
+To find out about new versions, the server asks GitHub for the list of releases, at most a few times a day. With automatic updates off, it only does so while an administrator uses Panelbook. Nothing about you or your homes is sent. Set `PANELBOOK_UPDATE_CHECK=off` to turn this off, which also turns off updating from Panelbook.
 
 ## Back up and update
 
@@ -173,7 +196,7 @@ To restore that backup, stop the server and run:
 docker run --rm -v panelbook-data:/data -v "$PWD:/backup:ro" alpine sh -c 'rm -f /data/panelbook.sqlite3* && tar -xzf /backup/panelbook-data-backup.tgz -C /data && chown -R 10001:10001 /data'
 ```
 
-Keep a backup outside the VM as well. To update a source build, save a backup, extract the new server ZIP over the existing app files (keep `.env`), and run `docker compose -f compose.build.yaml up -d --build`. The volume and accounts stay in place. For an Arcane deployment, redeploy the project to pull the latest image. Check the container status and logs after updating.
+Keep a backup outside the VM as well. To update a source build, save a backup, extract the new server ZIP over the existing app files (keep `.env`), and run `docker compose -f compose.build.yaml up -d --build`. The volume and accounts stay in place. For an Arcane deployment, press **Update now** in **Admin settings**, or redeploy the project to pull the latest image. Check the container status and logs after updating.
 
 ## Move data from /var/panelbook/data
 

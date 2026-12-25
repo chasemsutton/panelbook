@@ -92,6 +92,8 @@ jobs:
           docker compose -f compose.test-pull.yaml up -d --force-recreate --wait --wait-timeout 120
           curl -fsS http://127.0.0.1:8765/api/status > /tmp/panelbook-recreated-status.json
           python -c 'import json; assert not json.load(open("/tmp/panelbook-recreated-status.json"))["needsSetup"], "Data did not persist in the named volume"'
+      - name: Let the container update itself
+        run: python -m tests.smoke_container_update panelbook:test
       - name: Validate NGINX example
         run: |
           mkdir -p "$RUNNER_TEMP/panelbook-nginx/certs"

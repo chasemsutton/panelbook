@@ -1,5 +1,12 @@
 (() => {
   "use strict";
+  // The tour has a page of its own with a sample house. What happens there is kept nowhere, not even in this browser.
+  const touring = globalThis.location?.search==="?tour";
+  function browserStore(name) {
+    if(touring){const kept=new Map();return {getItem:key=>kept.get(key)??null,setItem:(key,value)=>{kept.set(key,value);},removeItem:key=>{kept.delete(key);}};}
+    try{return globalThis[name];}catch{return null;}
+  }
+  const localStorage = browserStore("localStorage"), sessionStorage = browserStore("sessionStorage");
   const STORAGE_KEY = "panelbook-workspace-v4";
   const SORT_KEY = "panelbook-sort-preference-v1";
   const MOBILE_VIEW_KEY = "panelbook-mobile-view-v1";
@@ -50,6 +57,7 @@
   // Phones show compact rows; one row per table can be opened for editing.
 
   async function api(path,method="GET",data) {
+    if(touring && currentUser && !["/api/status","/api/login","/api/local/presence"].includes(path))throw Error("This is a sample house. Go to your own home for that.");
     const options={method,credentials:"same-origin",headers:{}};
     if(data!==undefined){options.headers["Content-Type"]="application/json";options.body=JSON.stringify(data);}
     if(method!=="GET" && csrfToken)options.headers["X-Panelbook-CSRF"]=csrfToken;
@@ -92,7 +100,7 @@
   }
 
   // An AI agent, another person or another tab may be working on the same home.
-  const isUnsaved = h => h.role!=="viewer" && savedHomes.has(h.id) && homeSnapshot(h)!==savedHomes.get(h.id);
+  const isUnsaved = h => !touring && h.role!=="viewer" && savedHomes.has(h.id) && homeSnapshot(h)!==savedHomes.get(h.id);
   const unsavedEdits = () => workbook.homes.some(isUnsaved);
   function midEdit(typing=true) {
     const live=["planDialog","houseDialog","wallDialog","apiDialog"],field=document.activeElement;
@@ -117,7 +125,7 @@
   const layoutOf = panel => JSON.stringify([panel.id,panel.spaces,panel.types]);
   let pulling=false;
   async function pullChanges() {
-    if(pulling || !currentUser || document.hidden || document.body.classList.contains("locked") || el("signInDialog").open || midEdit())return;
+    if(touring || pulling || !currentUser || document.hidden || document.body.classList.contains("locked") || el("signInDialog").open || midEdit())return;
     if(unsavedEdits()){if(!saveTrouble)saveSoon();return;}
     pulling=true;
     try {
@@ -703,7 +711,7 @@
     const h=home();
     if(!h)return;
     const unsaved=unsavedEdits(),refused=unsaved&&workbook.homes.find(item=>isUnsaved(item)&&refusedHomes.has(item.id));
-    const text=refused?"Not saved":unsaved?(saveTrouble?"Waiting to save":"Saving…"):h.role==="viewer"?"View only":"Saved";
+    const text=refused?"Not saved":unsaved?(saveTrouble?"Waiting to save":"Saving…"):touring?"Sample house":h.role==="viewer"?"View only":"Saved";
     const box=el("saveStatus").parentElement;
     el("saveStatus").textContent=text;
     box?.classList.toggle("failed",!!refused||unsaved&&!!saveTrouble);
@@ -2134,8 +2142,9 @@
     away:()=>state.points.filter(offMap).length,
     list:()=>showPick("list","unplaced"),
     toggle:togglePick,
+    place:placeFromPicker,
     hint(page,here) {
-      return page==="cards"?"Choose a room, then tap its outlets.":!here?"No outlets here yet. Add them to the plan under Outlets.":
+      return page==="cards"?"Choose a room, then tap its outlets.":!here?"No outlets here yet.":
         page==="room"?"Tap the outlets on this breaker.":"Tap the outlets on this breaker, or a room to get closer.";
     }
   };
@@ -2189,8 +2198,45 @@
   function renderPickNote(){
     const {room,floor,note}=pickMap,away=pickWay.away(),here=pickRooms().some(r=>roomEntries(r.plan.name).some(e=>e.p.spot));
     el("pickNote").textContent=note||pickWay.hint(room?"room":floor?"floor":"cards",here);
+    el("pickPlace").hidden=!pickWay.place||!floor&&!room;
     el("pickOff").hidden=!away;
     el("pickOff").textContent=`${away} not on the map`;
+  }
+  // From here to the map where outlets are added, and back. The choice for the breaker waits meanwhile, and what is new is
+  // selected afterwards. Everything else there works as if nobody was choosing anything.
+  let placing=null;
+  const placingNote = () => placing?`<p class="placing">What you add here gets selected for breaker ${escapeHTML(placing.draft.key)}. Choose <b>Done</b> to go back to it.</p>`:"";
+  function placeFromPicker() {
+    const {room,near,floor}=pickMap,plan=room?roomPlan(room):near&&planById(near);
+    placing={draft,panel:state.id,next:state.nextPointId,on:new Set(state.points.filter(p=>!offMap(p)).map(p=>p.id))};
+    draft=null;
+    if(plan){openRoom(plan.name,"","outlets");return;}
+    openHouse();
+    houseView.floor=floor;
+    editHouse("outlets");
+  }
+  function backToPicker() {
+    if(!placing||el("planDialog").open||el("houseDialog").open)return;
+    const {draft:was,panel,next,on}=placing;
+    placing=null;
+    if(!el("picker").open||!panelById(panel))return;
+    if(state.id!==panel)choosePanel(panel);
+    if(selectedKey!==was.key)pointAt(was.key);
+    draft=was;
+    if(was.circuit)was.circuit=circuitFor(was.circuit.id)||null;
+    // Outlets that were only named so far have the numbers after the last one. That is further on now.
+    const by=state.nextPointId-next,real=new Set(state.points.map(p=>p.id)),chosen=[...was.chosen].map(id=>id>=next?id+by:id);
+    for(const p of was.added)p.id+=by;
+    const fresh=state.points.filter(p=>!on.has(p.id)&&!offMap(p)&&p.circuitId===null);
+    was.chosen=new Set([...chosen.filter(id=>real.has(id)||was.added.some(p=>p.id===id)),...fresh.map(p=>p.id)]);
+    const drawn=drawnRooms().length,{floor,room}=pickMap;
+    el("pickView").hidden=!drawn;
+    if(!drawn)was.view="list";
+    // Stay where it was, unless what is new is somewhere else or that place is gone.
+    const there=room?roomPlan(room):houseFloors().some(f=>f.id===floor&&f.rooms.length),shown=there?new Set(pickRooms().map(r=>r.id)):null;
+    if(!shown||fresh.some(p=>!shown.has(roomPlan(p.room).id)))openPickMap(assignWay,el("pickGroups"));
+    Object.assign(pickMap,{near:0,box:null,zoomed:false,note:fresh.length?`${countKinds(fresh)} added and selected.`:""});
+    renderPicker();
   }
   const pickLit = () => ({kind:"spot",open:true,mates:pickWay.lit().map(id=>state.id+":"+id)});
   function drawPickMap(refit=true){
@@ -2281,6 +2327,7 @@
     el("pickTabs").onclick=e=>{const id=e.target.closest("[data-pick-floor]")?.dataset.pickFloor;if(id)showPickPage(Number(id));};
     el("pickCards").onclick=e=>{const name=e.target.closest("[data-pick-room]")?.dataset.pickRoom;if(name)showPickPage(0,name);};
     el("pickOff").onclick=()=>pickWay.list();
+    el("pickPlace").onclick=()=>pickWay.place();
     el("pickView").onclick=e=>{const view=e.target.closest("button")?.dataset.view;if(view&&view!==draft.view)showPick(view);};
     for(const id of ["picker","confirmDialog"])el(id).oncancel=e=>{if(e.target===el(id)&&pickMap?.room&&pickWay.shows()){e.preventDefault();showPickPage(0);}};
     new ResizeObserver(()=>{if(pickMap&&!pickMap.drag&&!pickMap.pinch)drawPickMap();}).observe(canvas);
@@ -3534,12 +3581,27 @@
     const away=o=>!!o.p.room&&normalizedName(o.p.room)!==normalizedName(name)&&!!onFloor(o).floor;
     return wiring.choose?allEntries().some(o=>kindOf(o.p)!=="switch"&&away(o)):[...loadsOf(wiring.key),...switchesOf(wiring.key)].some(away);
   }
+  const houseJoined = () => houseFloors().reduce((n,f)=>n+f.rooms.length,0)>1;
+  // From one room to the whole house and into the next, without leaving editing.
+  function editInHouse() {
+    const {name,edit}=planView,plan=roomPlan(name),floor=houseFloors().find(f=>f.rooms.some(r=>r.room===plan.id))||houseFloors().find(f=>f.rooms.length);
+    el("planDialog").close();
+    if(!houseView)openHouse();
+    Object.assign(houseView,{floor:floor.id,box:null,zoomed:false,back:null});
+    editHouse(edit);
+  }
+  // Someone who came here from choosing outlets for a breaker goes back to that.
+  function stopEditing() {
+    if(placing){el("planDialog").close();el("houseDialog").close();}
+    else if(planView)editPlan("");
+    else editHouse("");
+  }
   // A switch can control something in another room. The whole house comes up for that, and afterwards it goes on in the room.
   function wholeHouse() {
     const view=planView,{wiring}=view,e=onFloor(entryAt(wiring.key)),only=!houseView;
     el("planDialog").close();
     if(only)openHouse();
-    Object.assign(houseView,{back:{view,only},wiring:{...wiring,ask:""},pick:{panel:e.panel.id,circuit:e.c?.id,key:e.key},floor:e.floor.id,edit:false,box:null,zoomed:false});
+    Object.assign(houseView,{back:{view,only},wiring:{...wiring,ask:""},pick:{panel:e.panel.id,circuit:e.c?.id,key:e.key},floor:e.floor.id,edit:false,into:"",arm:"",box:null,zoomed:false});
     renderHouse();
   }
   function backToRoom() {
@@ -3640,9 +3702,10 @@
     step(start);
   }
   const wheelZoom = (e,scale) => scale*Math.exp(e.deltaY*(e.ctrlKey?.01:.0015));
-  function openRoom(name,key="") {
+  function openRoom(name,key="",edit="") {
+    if(edit)mapOnly=null;
     // Editing is either of the room itself or of the outlets in it, never both at once.
-    planView={name,edit:"",tool:"move",pick:null,wiring:null,history:[],drag:null,box:null,zoomed:false,touches:new Map(),pinch:null};
+    planView={name,edit,tool:"move",pick:null,wiring:null,history:[],drag:null,box:null,zoomed:false,touches:new Map(),pinch:null};
     el("planDialog").showModal();
     if(key)pickSpot(key);
     renderPlan();
@@ -3708,6 +3771,8 @@
     if(edit)mapOnly=null;
     const keep=edit==="outlets"&&planView.pick?.kind==="spot"&&planView.pick.id;
     Object.assign(planView,{edit,added:"",pick:null,wiring:null,tool:"move"});
+    // The whole house this room was opened from goes along, so going back there never ends the editing.
+    if(houseView&&!houseView.edit)houseView.into=edit;
     if(keep)pickSpot(keep);
     renderPlan();
   }
@@ -3757,7 +3822,11 @@
     if(!room)return;
     const entries=roomEntries(name),width=canvas.clientWidth||360,height=canvas.clientHeight||360;
     // One above the other on the outside of a wall sticks out further.
-    if(!planView.box||refit&&!planView.zoomed)planView.box=planBox(room,entries.map(e=>e.p),width,height,gather(room,entries).some(e=>e.rows&&e.at.outside)?68:46);
+    if(!planView.box||refit&&!planView.zoomed){
+      // The button to the whole house gets some room above the plan.
+      const over=el("planWide").hidden?0:16,box=planView.box=planBox(room,entries.map(e=>e.p),width,height-over,gather(room,entries).some(e=>e.rows&&e.at.outside)?68:46);
+      box.y-=over*box.scale;box.h+=over*box.scale;
+    }
     else Object.assign(planView.box,{w:width*planView.box.scale,h:height*planView.box.scale});
     const {x,y,w,h,scale}=planView.box,square=scale>1.7?120:12;
     canvas.setAttribute("viewBox",[x,y,w,h].join(" "));
@@ -3786,7 +3855,7 @@
       const across=(at.wall?`<button class="button" data-plan-act="across">${at.both?"Other side":at.outside?"Put inside":"Put outside"}</button><button class="button" data-plan-act="wall">See this wall</button>`:"")+
         (row.length>1?'<button class="button" data-plan-act="out">Take out of box</button>':"")+(item&&planView.again?.key===pick.id?'<button class="button" data-plan-act="again">Add another</button>':"")+(near?`<button class="button" data-plan-act="share">Share a box with ${escapeHTML(boxLabel(near.row))}</button>`:"");
       return `${item?`<div class="plan-chosen">${plateIcon(item)}<div><h3>${escapeHTML(pointName(item.p,true))}</h3><p>${just?(item.c?escapeHTML(planCircuit(item))+". ":"")+"Drag it into place."+(symbolOf(item.p)==="other"?" To choose an icon, tap Edit device.":""):(at.outside?"Outside wall · ":"")+(row.length>1?row.length+"-gang box · ":"")+escapeHTML(planCircuit(item))}</p></div></div><div class="plan-fields"><button class="button" data-plan-act="edit">${editLabel(item.p)}</button>${across}${disposable(item)?remove():remove("Take off plan")}</div>`:
-        `<p>${entries.some(e=>e.p.spot)?"Add another, or tap one to select it. Then drag it into place. Drop it on another one to put them in one box, or one above the other.":"Tap a button to add one, then drag it into place."}</p>`}
+        `<p>${entries.some(e=>e.p.spot)?"Add another, or tap one to select it. Then drag it into place. Drop it on another one to put them in one box, or one above the other.":"Tap a button to add one, then drag it into place."}</p>${placingNote()}`}
         ${waiting.length?`<h3>Not on the plan yet</h3><div class="plan-tray">${waiting.map(e=>
         `<button data-add="${e.key}" aria-label="Put ${escapeHTML(pointName(e.p,true))} on the plan"><b class="plus"></b>${plateIcon(e)}${escapeHTML(pointName(e.p,true))}${e.c?.assignment?breakerTag(e.c):""}</button>`).join("")}</div>`:""}`;
     }
@@ -3854,7 +3923,7 @@
     // Editing needs less room under the plan, unless something still waits for a place. That stays so until editing ends, so the plan doesn't jump.
     planView.roomy=!!edit&&(planView.roomy||roomEntries(name).some(e=>!e.p.spot));
     dialog.classList.toggle("snug",!!edit&&!planView.roomy);
-    el("planWide").hidden=!canWiden(planView);
+    el("planWide").hidden=edit?!plan||!houseJoined():!canWiden(planView);
     renderOnly(el("planOnly"),roomEntries(name),!!edit||!!planView.wiring);
     el("planName").value=name;
     el("planMode").hidden=!edit;
@@ -4113,7 +4182,7 @@
   }
   // The buttons put one outlet on the plan, new or waiting for its place, and leave it selected to be dragged.
   function addSpot(what) {
-    if(what==="existing"){openExisting();return;}
+    if(what==="existing"){planView.aim=null;openExisting();return;}
     const {name,box}=planView,entries=roomEntries(name),waiting=entries.find(e=>e.key===what);
     if(!box||home().role==="viewer")return;
     const spot=freeSpot(roomPlan(name),entries,waiting||{p:{kind:what}},box);
@@ -4124,7 +4193,7 @@
     if(showSpot())drawPlan(false);
   }
   // An outlet, switch or light straight onto the plan. It is a new one, or like something that is already there.
-  function newPoint(like,room,spot,panel=state) {
+  function newPoint(like,room,spot,panel=placing?panelById(placing.panel):state) {
     if(panel.points.length>=1000){notify("A panel can have up to 1,000 outlets and switches.");return "";}
     const p={id:panel.nextPointId++,name:"",location:"",circuitId:null,...copy(like),room,verification:emptyVerification(),protection:null,spot};
     panel.points.push(p);
@@ -4165,7 +4234,8 @@
     el("existing").close();
     const {e,panel}=item,waits=!item.on,before=wall?wallState():planSnapshot(),step={};
     const like=waits?e.p:Object.fromEntries(["name","kind","icon","circuitId","switches","bottom"].filter(field=>e.p[field]!==undefined).map(field=>[field,e.p[field]]));
-    const spot=wall?freeOnWall(wallNow(),kindOf(like)):freeSpot(roomPlan(name),roomEntries(name),{p:like},planView.box);
+    const spot=wall?freeOnWall(wallNow(),kindOf(like)):planView.aim||freeSpot(roomPlan(name),roomEntries(name),{p:like},planView.box);
+    if(planView)planView.aim=null;
     let {key}=e;
     if(waits){
       const {p}=e,from=p.room||"",title=pointName(p,true);
@@ -5628,7 +5698,7 @@
   // Closing the last map ends showing one breaker.
   const closeOnly = () => {if(!el("planDialog").open&&!el("houseDialog").open)mapOnly=null;};
   function openHouse(only=null) {
-    houseView={floor:(only&&bestFloor(only)||houseFloors()[0])?.id||0,edit:false,tool:"move",pick:null,wiring:null,first:null,last:0,history:[],box:null,zoomed:false,touches:new Map(),drag:null,pinch:null};
+    houseView={floor:(only&&bestFloor(only)||houseFloors()[0])?.id||0,edit:false,into:"",arm:"",tool:"move",pick:null,wiring:null,first:null,last:0,history:[],box:null,zoomed:false,touches:new Map(),drag:null,pinch:null};
     el("houseDialog").showModal();
     if(only)showOnly(houseView,only);else renderHouse();
   }
@@ -5656,9 +5726,14 @@
     return id;
   }
   function showFloor(id) { Object.assign(houseView,{floor:id,first:null,last:0,zoomed:false,tying:false});if(houseView.edit)houseView.pick=null;renderHouse(); }
-  function editHouse(edit) {
-    if(edit)mapOnly=null;
-    Object.assign(houseView,{edit,tool:"move",pick:null,wiring:null,first:null,last:0,tying:false});
+  // The house can be edited in three ways. Arranging moves the rooms. For the other two, a tap goes into a room that then
+  // is in edit mode already: for its outlets, or for the room itself.
+  let houseHabit="outlets";
+  const houseMode = () => houseView.edit?"arrange":houseView.into;
+  function editHouse(mode) {
+    const edit=mode==="arrange";
+    if(mode){mapOnly=null;houseHabit=mode;}
+    Object.assign(houseView,{edit,into:edit?"":mode,arm:"",tool:"move",pick:null,wiring:null,first:null,last:0,tying:false});
     if(edit&&!currentFloor()){houseView.floor=addFloor();save();}
     renderHouse();
   }
@@ -5673,7 +5748,7 @@
     renderHouse();
   }
   // The breaker of what is picked, or else the only one that shows.
-  const housePicked = () => houseView.pick||(mapOnly&&!houseView.edit?{...mapOnly,key:""}:null);
+  const housePicked = () => houseView.pick||(mapOnly&&!houseMode()?{...mapOnly,key:""}:null);
   function houseMates() {
     const pick=housePicked(),panel=home().panels.find(p=>p.id===pick?.panel);
     if(!panel)return [];
@@ -5695,51 +5770,57 @@
     return {kind:"spot",id:houseView.pick.key,mates:mates.map(e=>e.key),part:Object.fromEntries(mates.filter(e=>e.only).map(e=>[e.key,e.only]))};
   }
   function drawHouse(refit=true) {
-    const {edit,tool,pick,first,zoomed,tying}=houseView,floor=currentFloor(),canvas=el("houseCanvas");
+    const {edit,into,tool,pick,first,zoomed,tying}=houseView,floor=currentFloor(),canvas=el("houseCanvas");
     if(!floor?.rooms.length)return;
     const width=canvas.clientWidth||360,height=canvas.clientHeight||360,{rooms}=layoutFloor(floor);
     if(!houseView.box||refit&&!zoomed){
       houseView.box=frameHouse(rooms,width,height,width>700?52:34,edit&&tool==="move");
-      // On a phone, the menu of breakers needs a little room at the top.
-      if(width<=700&&!el("houseOnly").hidden)houseView.box.y-=12*houseView.box.scale;
+      // The choice of what to change needs a little room at the top, and on a phone the menu of breakers does too.
+      if(!el("houseMode").hidden||width<=700&&!el("houseOnly").hidden)houseView.box.y-=12*houseView.box.scale;
     }
     else Object.assign(houseView.box,{w:width*houseView.box.scale,h:height*houseView.box.scale});
     const {x,y,w,h,scale}=houseView.box;
     canvas.setAttribute("viewBox",[x,y,w,h].join(" "));
     const lit=edit?pick:housePick();
-    canvas.innerHTML=houseMarkup(floor,{scale,edit,tool,first,tying,pick:lit,...(edit?{}:{entry:halfOnly(houseView),shows:seenWith(lit,houseView.wiring),wires:wiresOf(houseView,lit?.id)})});
+    canvas.innerHTML=houseMarkup(floor,{scale,edit,tool,first,tying,pick:lit,...(edit?{}:{entry:halfOnly(houseView),shows:into==="room"?()=>false:seenWith(lit,houseView.wiring),wires:wiresOf(houseView,lit?.id)})});
     el("houseFit").hidden=!zoomed;
     pointAway(el("houseAway"),houseView,width,height,rooms,new Set(edit?[]:houseLit().filter(e=>e.floor).map(e=>roomPlan(e.p.room).id)));
   }
   function renderHouse(refit=true,typing=false) {
     if(!houseView)return;
-    const readonly=home().role==="viewer",{edit,tool,history}=houseView,dialog=el("houseDialog");
+    if(home().role==="viewer")Object.assign(houseView,{edit:false,into:"",arm:""});
+    const readonly=home().role==="viewer",{edit,into,arm,tool,history}=houseView,mode=houseMode(),dialog=el("houseDialog");
     if(!currentFloor())houseView.floor=houseFloors()[0]?.id||0;
-    if(houseView.wiring&&(edit||!entryAt(houseView.wiring.key)))houseView.wiring=null;
+    if(houseView.wiring&&(mode||!entryAt(houseView.wiring.key)))houseView.wiring=null;
     checkOnly(houseView);
     const floor=currentFloor(),empty=!floor?.rooms.length;
     dialog.classList.toggle("editing",edit);
     dialog.classList.toggle("no-plan",empty);
-    const lit=new Set(edit?[]:houseLit().map(e=>e.floor?.id)),shows=!edit&&!empty&&renderShown(el("houseTools"),floor.rooms.flatMap(r=>roomEntries(planById(r.room).name)));
-    dialog.classList.toggle("tooled",edit||shows);
+    dialog.classList.toggle("arming",!!arm);
+    const lit=new Set(edit?[]:houseLit().map(e=>e.floor?.id)),shows=!mode&&!empty&&renderShown(el("houseTools"),floor.rooms.flatMap(r=>roomEntries(planById(r.room).name)));
+    dialog.classList.toggle("tooled",edit||shows||into==="outlets");
+    dialog.classList.toggle("changing",!!mode);
     el("houseFloors").innerHTML=(houseFloors().map(f=>`<button data-floor="${f.id}" aria-pressed="${f===floor}">${escapeHTML(f.name)}${f!==floor&&lit.has(f.id)?'<i aria-label="also here"></i>':""}</button>`).join("")||'<span>Whole house</span>')+(edit?`<button data-floor="new" aria-label="Add a floor">+${houseFloors().length>1?"":" Floor"}</button>`:"");
     el("houseUndo").hidden=!edit;
     el("houseUndo").disabled=!history.length;
     el("houseEdit").hidden=readonly||!!houseView.back||!!houseView.wiring?.choose||!!mapOnly;
     el("houseTable").hidden=!mapOnly||edit||!!houseView.back||!!houseView.wiring;
-    renderOnly(el("houseOnly"),edit||houseView.wiring||empty?[]:placedEntries(),edit||!!houseView.wiring||empty&&!mapOnly);
-    el("houseEdit").textContent=edit?"Done":"Arrange";
-    el("houseEdit").classList.toggle("primary",edit);
-    el("houseTools").hidden=!edit&&!shows;
+    renderOnly(el("houseOnly"),mode||houseView.wiring||empty?[]:placedEntries(),!!mode||!!houseView.wiring||empty&&!mapOnly);
+    el("houseMode").hidden=!mode;
+    for(const button of el("houseMode").children)button.setAttribute("aria-pressed",button.dataset.mode===mode);
+    el("houseEdit").textContent=mode?"Done":"Edit";
+    el("houseEdit").classList.toggle("primary",!!mode);
+    el("houseTools").hidden=!edit&&!shows&&into!=="outlets";
     for(const button of el("houseTools").querySelectorAll("button")){
-      const {tool:own}=button.dataset;
+      const {tool:own,add}=button.dataset;
       if(own)button.setAttribute("aria-pressed",own===tool);
-      if(own||edit)button.hidden=!own||!edit;
+      else if(add)button.setAttribute("aria-pressed",add===arm);
+      if(own)button.hidden=!edit;else if(add)button.hidden=into!=="outlets";else if(mode)button.hidden=true;
     }
     el("houseEmptyText").textContent=edit?(waitingRooms().length?"Choose a room to put on this floor.":"Every room you have drawn is already on a floor."):
-      "No rooms on this floor yet.";
-    el("houseStart").hidden=edit||readonly;
-    if(typing)showTie();else el("housePanel").innerHTML=edit?houseEditor(floor):houseView.wiring?wiringSheet(houseView):houseList(floor);
+      into?"No rooms on this floor yet. Choose Arrange to put some here.":"No rooms on this floor yet.";
+    el("houseStart").hidden=!!mode||readonly;
+    if(typing)showTie();else el("housePanel").innerHTML=edit?houseEditor(floor):into?houseDoors(floor):houseView.wiring?wiringSheet(houseView):houseList(floor);
     el("houseFit").hidden=true;
     el("houseAway").innerHTML="";
     drawHouse(refit);
@@ -5751,6 +5832,36 @@
     return `<div class="join-row"><span><strong>${names}</strong>${gap>2?`<small><b>Off by ${feet(Math.round(gap))}</b></small>`:""}</span>
       ${join.kind==="corner"?"<small>Same corner</small>":straight?`<select data-join-kind="${join.id}" aria-label="How these walls match"><option value="wall"${join.kind==="wall"?" selected":""}>Whole wall</option><option value="line"${join.kind==="line"?" selected":""}>Same line only</option></select>`:"<small>Whole wall</small>"}
       <button class="icon-btn" data-unjoin="${join.id}" aria-label="Remove this match">×</button></div>`;
+  }
+  // The way into every room, for those who would rather use a list than the map. Rooms on no floor are only here.
+  const ARMED={outlet:"Add an outlet",switch:"Add a switch",light:"Add a light",other:"Add a device",existing:"Put one you already have on the map"};
+  function houseDoors(floor) {
+    const {into,arm}=houseView,outlets=into==="outlets";
+    const tray=plans=>`<div class="plan-tray">${plans.map(plan=>`<button data-house-into="${plan.id}">${escapeHTML(plan.name)}</button>`).join("")}</div>`;
+    const here=(floor?.rooms||[]).map(r=>planById(r.room)),loose=waitingRooms();
+    return `${arm?`<div class="tie-head"><h3>${ARMED[arm]}</h3><button class="detail-link" data-house-act="disarm">Cancel</button></div><p>Tap the place where it goes. That opens the room up close, and you can drag it from there.</p>`:
+      `<p>${outlets?"Tap an outlet to change it, or a room to add to it. To add one from here, choose it above and then tap its place.":"Tap a room to change its walls, doors, windows and counters."}</p>`}
+      ${arm?"":placingNote()}${here.length?tray(here):""}${loose.length?`<h3>Not on a floor</h3>${tray(loose)}`:""}`;
+  }
+  // Into a room that is in edit mode from the start. Something new goes right where the finger was.
+  function enterRoom(id,key="",at=null) {
+    const {into,arm}=houseView,plan=planById(id);
+    if(!plan)return;
+    houseView.arm="";
+    openRoom(plan.name,key,into);
+    if(!arm||into!=="outlets")return;
+    const fit=at&&layoutFloor(currentFloor()).rooms.find(r=>r.id===id)?.fit,spot=fit?snapSpot(plan,fromFloor(fit,at),spotReach(houseView.box.scale)):null;
+    if(arm==="existing"){planView.aim=spot;openExisting();}
+    else if(spot)dropPoint(arm,spot);
+    else addSpot(arm);
+  }
+  function tapInto(p) {
+    const {arm,box:{scale}}=houseView,{rooms}=layoutFloor(currentFloor()),hit=arm?{}:houseAt(p);
+    if(hit.spot){enterRoom(roomPlan(hit.spot.p.room).id,hit.spot.key);return;}
+    // The wall of a room counts as that room.
+    const id=hit.room||roomUnder(rooms,p)||rooms.map(r=>({id:r.id,hit:nearestWall(r.room,p,(arm?22:10)*scale)})).filter(r=>r.hit).sort((a,b)=>a.hit.distance-b.hit.distance)[0]?.id;
+    if(id)enterRoom(id,"",p);
+    else if(arm)notify("Tap inside a room, or on one of its walls.");
   }
   function houseEditor(floor) {
     const {tool,pick,first,last}=houseView,fits=fitFloor(floor),waiting=waitingRooms();
@@ -5813,7 +5924,7 @@
   }
   function houseAt(p) {
     const {scale}=houseView.box,{rooms}=layoutFloor(currentFloor());
-    const pick=houseView.edit?null:housePick(),[spot]=houseView.edit?[]:spotsNear(rooms,p,scale,houseMarks(scale),pick,7,undefined,seenWith(pick,houseView.wiring));
+    const pick=houseView.edit?null:housePick(),[spot]=houseView.edit||houseView.into==="room"?[]:spotsNear(rooms,p,scale,houseMarks(scale),pick,7,undefined,seenWith(pick,houseView.wiring));
     return spot?{spot:spot.e,half:spot.half}:{room:roomUnder(rooms,p)};
   }
   function sideAt(p,corners=false) {
@@ -5834,7 +5945,8 @@
     return (found.find(f=>first&&f.side.room!==first.room)||found[0])?.side;
   }
   function tapHouse(p) {
-    const {edit,tool,first}=houseView;
+    const {edit,into,tool,first}=houseView;
+    if(into){tapInto(p);return;}
     if(!edit){
       const hit=houseAt(p);
       if(houseView.wiring?.choose){if(hit.spot)wireTap(houseView,hit.spot.key);return;}
@@ -5929,6 +6041,7 @@
   function houseAction(action) {
     const {pick}=houseView;
     if(action==="cancel"){houseView.first=null;renderHouse(false);}
+    else if(action==="disarm"){houseView.arm="";renderHouse(false);}
     else if(action==="tie"||action==="tied"){houseView.tying=action==="tie";renderHouse(false);}
     else if(action==="apart"){Object.assign(houseView,{tool:"move",pick:{kind:"room",id:houseView.placed},last:0});renderHouse();}
     else if(action==="open")openRoom(planById(pick.id).name);
@@ -5940,7 +6053,7 @@
       const floor=currentFloor();
       if(floor.rooms.length&&!confirm(`Delete ${floor.name}? Its rooms keep their own plans.`))return;
       changeHouse(()=>{home().floors=houseFloors().filter(f=>f.id!==floor.id);});
-      if(!houseFloors().length)editHouse(false);
+      if(!houseFloors().length)editHouse("");
     }else if(action==="breaker"){
       const c=circuitOf(housePicked()),panel=panelById(housePicked().panel);
       el("houseDialog").close();
@@ -5950,8 +6063,11 @@
   }
   function wireHouse() {
     const dialog=el("houseDialog"),canvas=el("houseCanvas");
-    el("houseEdit").onclick=()=>editHouse(!houseView.edit);
-    el("houseStart").onclick=()=>editHouse(true);
+    // The same buttons to add something as in a room.
+    el("houseTools").insertAdjacentHTML("beforeend",[...el("planTools").querySelectorAll("[data-add]")].map(b=>b.outerHTML).join(""));
+    el("houseEdit").onclick=()=>{if(houseMode())stopEditing();else editHouse(currentFloor()?.rooms.length?houseHabit:"arrange");};
+    el("houseStart").onclick=()=>editHouse("arrange");
+    el("houseMode").onclick=e=>{const mode=e.target.closest("button")?.dataset.mode;if(mode&&mode!==houseMode())editHouse(mode);};
     el("houseTable").onclick=()=>{const only=mapOnly;dialog.close();showTable(only);};
     wireOnly(el("houseOnly"),()=>houseView);
     el("houseFit").onclick=()=>{houseView.zoomed=false;drawHouse();};
@@ -5964,7 +6080,7 @@
       Object.assign(houseView,{pick:stays?pick:null,first:null,last:0,tying:false});
       save();renderHouse();
     };
-    el("houseTools").onclick=e=>{const {tool,show}=e.target.closest("button")?.dataset||{};if(show)toggleShown(show,houseView);else if(tool){Object.assign(houseView,{tool,pick:null,first:null,last:0,tying:false});renderHouse();}};
+    el("houseTools").onclick=e=>{const {tool,show,add}=e.target.closest("button")?.dataset||{};if(show)toggleShown(show,houseView);else if(add){houseView.arm=houseView.arm===add?"":add;renderHouse(false);}else if(tool){Object.assign(houseView,{tool,pick:null,first:null,last:0,tying:false});renderHouse();}};
     el("houseAway").onclick=e=>{
       const id=Number(e.target.closest("[data-away]")?.dataset.away),{rooms}=id?layoutFloor(currentFloor()):{};
       if(id)glide(houseView,frameBuilding(rooms,id,canvas.clientWidth||360,canvas.clientHeight||360),()=>{if(houseView)drawHouse(false);});
@@ -5977,10 +6093,11 @@
     el("housePanel").onclick=e=>{
       const button=e.target.closest("button");
       if(!button)return;
-      const {place,houseAct,unjoin,houseBreaker,houseOutlet,houseRoom,tieFlip}=button.dataset;
+      const {place,houseAct,unjoin,houseBreaker,houseOutlet,houseRoom,houseInto,tieFlip}=button.dataset;
       if(isWiring(button.dataset))wireAct(houseView,button.dataset);
       else if(tieFlip)setTie(tieFlip,-currentTie().sign[tieFlip]);
       else if(place)placeOnFloor(Number(place));
+      else if(houseInto)enterRoom(Number(houseInto));
       else if(houseRoom){houseView.pick={kind:"room",id:Number(houseRoom)};renderHouse(false);}
       else if(houseAct)houseAction(houseAct);
       else if(unjoin)changeHouse(floor=>{floor.joins=floor.joins.filter(j=>j.id!==Number(unjoin));});
@@ -6020,16 +6137,17 @@
     dialog.addEventListener("click",e=>{if(houseView?.back&&e.target.closest("[data-close]")){e.stopPropagation();backToRoom();}});
     dialog.oncancel=e=>{
       const view=houseView;
-      if(e.target!==dialog||!view||!(view.edit||view.pick||view.back))return;
+      if(e.target!==dialog||!view||!(view.edit||view.into||view.pick||view.back))return;
       e.preventDefault();
       if(view.back&&!view.drag&&!view.wiring?.ask)backToRoom();
       else if(view.drag){cancelHouseDrag();view.touches.clear();}
       else if(view.tying){view.tying=false;renderHouse(false);}
       else if(view.wiring){if(view.wiring.ask)view.wiring.ask="";else stopWiring(view);renderHouse(false);}
       else if(view.first||view.pick){view.first=view.pick=null;renderHouse(false);}
-      else editHouse(false);
+      else if(view.arm){view.arm="";renderHouse(false);}
+      else stopEditing();
     };
-    dialog.onclose=e=>{if(e.target===dialog){houseView=null;closeOnly();renderBoard();}};
+    dialog.onclose=e=>{if(e.target===dialog&&!dialog.open){houseView=null;closeOnly();renderBoard();backToPicker();}};
     new ResizeObserver(()=>{if(houseView&&!houseView.drag&&!houseView.pinch)drawHouse();}).observe(canvas);
   }
   function wirePlans() {
@@ -6051,7 +6169,7 @@
       }else openRoom(card.dataset.room);
     };
     const dialog=el("planDialog"),canvas=el("planCanvas");
-    el("planEdit").onclick=()=>editPlan(planView.edit?"":"room");
+    el("planEdit").onclick=()=>{if(planView.edit)stopEditing();else editPlan("room");};
     el("placeGo").onclick=placeOutlets;
     el("existingText").oninput=()=>{renderExisting();el("existingList").scrollTop=0;};
     el("existing").onkeydown=listKeys("existingText","existingList");
@@ -6094,7 +6212,7 @@
       e.preventDefault();
       if(!planView.drag)zoomPlan(placeOnPlan(e),{x:e.clientX,y:e.clientY},wheelZoom(e,planView.box.scale));
     },{passive:false});
-    el("planWide").onclick=wholeHouse;
+    el("planWide").onclick=()=>{if(planView.edit)editInHouse();else wholeHouse();};
     el("planFit").onclick=()=>{planView.zoomed=false;drawPlan();};
     dialog.onkeydown=e=>{
       if(!planView?.edit||e.target.matches("input,select"))return;
@@ -6111,7 +6229,7 @@
       else el("planEdit").click();
     };
     wireOnly(el("planOnly"),()=>planView);
-    dialog.onclose=e=>{if(e.target===dialog){planView=null;closeOnly();renderBoard();if(houseView)renderHouse(false);}};
+    dialog.onclose=e=>{if(e.target===dialog&&!dialog.open){planView=null;closeOnly();renderBoard();if(houseView)renderHouse(false);backToPicker();}};
     new ResizeObserver(()=>{if(planView&&!planView.drag&&!planView.pinch)drawPlan();}).observe(canvas);
   }
   function wireWorkspace(){
@@ -6209,7 +6327,7 @@
       else if(to===""){tableOnly=null;applyTableSearch("points");}
     };
     el("organizeBtn").onclick=()=>openPicker(true);
-    el("picker").onclose=()=>{if(!el("picker").open){draft=pickMap=null;delete el("picker").dataset.typing;}};
+    el("picker").onclose=()=>{if(!el("picker").open){draft=pickMap=placing=null;delete el("picker").dataset.typing;}};
     wirePickMap();
     // Which field the keyboard is for. This stays until the keyboard is gone: when a tap on an outlet takes the focus away,
     // nothing may move under the finger.
@@ -6492,25 +6610,86 @@
     await loadWorkspace();selected=1;renderAll();notify(`${count} home${count===1?"":"s"} imported.`,true);
   }
   // Tells administrators when the server itself is behind. It asks GitHub now and then, and says nothing if it can't.
-  async function checkVersion(fresh=false) {
-    if(!currentUser?.isAdmin||currentUser.isLocal)return;
-    let answer;
-    try{answer=await api("/api/update/notice"+(fresh?"/fresh":""));}catch{return;}
-    const release=answer.release;
+  let serverUpdate=null, updating=false;
+  const CHANNELS={stable:["Stable","Finished versions only."],beta:["Beta","New things sooner, with a rough edge now and then. Also gets every finished version."],
+    alpha:["Alpha","Every version as soon as it is built, before anyone has tried it."]};
+  async function checkVersion(how="") {
+    if(!currentUser?.isAdmin||currentUser.isLocal||updating)return;
+    try{showUpdate(await api("/api/update/notice"+(how&&"/"+how)));}
+    catch{if(serverUpdate)showUpdate({...serverUpdate,checked:false});}
+  }
+  // A server that can update itself has a "self" part. Any other one is updated by whoever runs it.
+  function showUpdate(answer) {
+    if(updating)return;
+    serverUpdate=answer;
+    const release=answer.release,own=answer.self,off=!("self" in answer);
+    const failed=own?.failed&&own.failed.version===release?.version;
     document.body.classList.toggle("update-ready",!!release);
-    el("updateTag").hidden=el("updateNotice").hidden=!release;
-    el("versionNote").textContent=`Panelbook ${currentVersion}`+(release?"":answer.checked?" · Up to date":"");
-    if(!release)return;
-    el("updateHeading").textContent=`Panelbook ${release.version} is available`;
-    el("updateHow").textContent=`This server is on ${currentVersion}. `+(release.beta||!currentVersion.includes("-")?
-      "Redeploy it to update. Everything you saved stays.":
-      "This is a stable version, so change the image from beta to latest, then redeploy. Everything you saved stays.");
-    el("updateNotes").href=release.notes;
+    el("updateTag").hidden=!release;
+    el("updateNotice").classList.toggle("ready",!!release);
+    el("updateHeading").textContent=release?`Panelbook ${release.version} is available`:`Panelbook ${currentVersion}`;
+    el("updateHow").textContent=release?`This server is on ${currentVersion}. `+(own?.automatic&&!failed?"The update installs by itself once Panelbook isn’t in use. Everything you saved stays.":
+        own?"Updating takes a few seconds, and everything you saved stays.":
+        release.beta||!currentVersion.includes("-")?"Redeploy it to update. Everything you saved stays.":
+        "This is a stable version, so change the image from beta to latest, then redeploy. Everything you saved stays."):
+      off?"This server doesn’t look for new versions.":
+      !answer.checked?"GitHub can’t be reached right now, so there may be a newer version.":
+      own?.ahead?`Newer than the newest ${CHANNELS[own.channel][0]} version. You stay on it until ${CHANNELS[own.channel][0]} has something newer.`:"Up to date.";
+    el("updateNotes").hidden=!release;
+    if(release)el("updateNotes").href=release.notes;
+    el("updateCheckBtn").hidden=off||!!release;
+    el("updateNowBtn").hidden=!release||!own;
+    el("updateNowBtn").textContent=failed?"Try again":"Update now";
+    showUpdateProblem(failed?`Panelbook ${release.version} didn’t start, so this server went back to ${currentVersion}. Everything you saved is still here.`:"");
+    el("updateOptions").hidden=!own||!currentUser.isSuperAdmin;
+    if(!own)return;
+    for(const button of el("updateChannels").children){
+      button.hidden=!own.channels.includes(button.dataset.channel);
+      button.setAttribute("aria-pressed",String(button.dataset.channel===own.channel));
+    }
+    el("channelNote").textContent=CHANNELS[own.channel][1];
+    el("updateAuto").checked=own.automatic;
+  }
+  function showUpdateProblem(text) {el("updateProblem").textContent=text;el("updateProblem").hidden=!text;}
+  async function setUpdates(change) {
+    try{showUpdate(await api("/api/admin/updates","POST",change));}
+    catch(error){if(serverUpdate)showUpdate(serverUpdate);showUpdateProblem(error.message);}
+  }
+  async function updateServer() {
+    const release=serverUpdate?.release,button=el("updateNowBtn"),say=text=>{el("updateHow").textContent=text;};
+    if(!release||updating)return;
+    const failedBefore=serverUpdate.self.failed?.at;
+    let problem="";
+    updating=button.disabled=true;
+    button.textContent="Updating…";
+    showUpdateProblem("");
+    try {
+      say("Saving your changes…");
+      await finishSaving();
+      say(`Downloading ${release.version}…`);
+      await api("/api/update/install","POST",{version:release.version});
+      say("Restarting. This page comes back by itself…");
+      const end=Date.now()+300000;
+      while(Date.now()<end){
+        await new Promise(resolve=>setTimeout(resolve,1000));
+        try {
+          const status=await(await fetch("/api/status",{cache:"no-store"})).json();
+          if(status.version===release.version){updating=false;reloadPage();return;}
+          const answer=await api("/api/update/notice"),failed=answer.self?.failed;
+          if(failed?.version===release.version&&failed.at!==failedBefore){updating=false;button.disabled=false;showUpdate(answer);return;}
+        }catch{ /* It is still restarting. */ }
+      }
+      problem="Panelbook didn’t come back in five minutes. Look at the log of its container.";
+    }catch(error){problem=error.message;}
+    updating=button.disabled=false;
+    showUpdate(serverUpdate);
+    showUpdateProblem(problem);
   }
   function showAccountControls(status) {
     csrfToken=status.csrf;currentUser=status.user;currentVersion=status.version;requireSetupCode=!!status.requireSetupCode;
     el("brandSubtitle").textContent=`Residential panel directory · v${status.version}`;
     el("signedInAs").textContent=currentUser.isLocal?"Local only":currentUser.username;
+    if(!serverUpdate)el("updateHeading").textContent=`Panelbook ${status.version}`;
     el("autoCloseControl").hidden=!currentUser.isLocal;
     el("autoCloseCheckbox").checked=!!status.autoClose;
     if(!currentUser.isLocal && localPresenceTimer){clearInterval(localPresenceTimer);localPresenceTimer=null;localTabId=null;}
@@ -6522,7 +6701,9 @@
   }
   async function enterApp(status) {
     showAccountControls(status);
-    load();await loadWorkspace();
+    load();
+    if(touring){workbook=sampleBook();state=home().panels[0];}
+    else await loadWorkspace();
     const taken=takeDrafts();
     if(!appEventsWired){
       wireEvents();wireSaving();appEventsWired=true;
@@ -6537,7 +6718,10 @@
     if(taken){saveSoon();notify("Your unsaved changes from earlier were put back.",true);}
     else if(updated)notify("Panelbook was updated.",true);
     if(currentUser.isLocal)startLocalPresence();
+    if(touring){startTour();return;}
     checkVersion();
+    newsDue=!!status.news;
+    if(newsDue)openNews();
   }
   function wireSaving() {
     document.addEventListener("input",e=>{typingIn=e.target;lastTyped=Date.now();},true);
@@ -6814,8 +6998,12 @@ Send it with every request as the header "Authorization: Bearer <token>". Also s
     });
     el("passwordCloseBtn").addEventListener("click",()=>el("passwordDialog").close());
     el("passwordSaveBtn").addEventListener("click",async()=>{try{await api("/api/account/password","POST",{currentPassword:el("currentPassword").value,newPassword:el("newPassword").value});el("passwordDialog").close();notify("Password changed.",true);}catch(error){alert(error.message);}});
-    el("manageUsersBtn").addEventListener("click",async()=>{checkVersion(true);try{el("newUsername").value="";el("newUserPassword").value="";el("newSetupCode").hidden=true;el("newSetupCodeMessage").hidden=true;const [status]=await Promise.all([api("/api/status"),refreshUsersDialog(),refreshSetupCodes()]);requireSetupCode=!!status.requireSetupCode;el("registrationSettings").hidden=!currentUser.isSuperAdmin;el("requireSetupCode").checked=requireSetupCode;el("usersDialog").showModal();}catch(error){notify(error.message);}});
+    el("manageUsersBtn").addEventListener("click",async()=>{checkVersion("fresh");try{el("newUsername").value="";el("newUserPassword").value="";el("newSetupCode").hidden=true;el("newSetupCodeMessage").hidden=true;const [status]=await Promise.all([api("/api/status"),refreshUsersDialog(),refreshSetupCodes()]);requireSetupCode=!!status.requireSetupCode;el("registrationSettings").hidden=!currentUser.isSuperAdmin;el("requireSetupCode").checked=requireSetupCode;el("usersDialog").showModal();}catch(error){notify(error.message);}});
     el("requireSetupCode").addEventListener("change",async()=>{const checkbox=el("requireSetupCode");checkbox.disabled=true;try{const result=await api("/api/admin/registration","POST",{requireSetupCode:checkbox.checked});requireSetupCode=result.requireSetupCode;notify(requireSetupCode?"New accounts now require a setup code.":"New accounts can now register without a code.",true);}catch(error){checkbox.checked=requireSetupCode;alert(error.message);}finally{checkbox.disabled=false;}});
+    el("updateCheckBtn").addEventListener("click",async event=>{const button=event.currentTarget;button.disabled=true;el("updateHow").textContent="Checking…";await checkVersion("now");button.disabled=false;});
+    el("updateNowBtn").addEventListener("click",updateServer);
+    el("updateChannels").addEventListener("click",event=>{const button=event.target.closest("[data-channel]");if(button&&!updating&&button.getAttribute("aria-pressed")!=="true")setUpdates({channel:button.dataset.channel});});
+    el("updateAuto").addEventListener("change",event=>setUpdates({automatic:event.currentTarget.checked}));
     el("usersCloseBtn").addEventListener("click",()=>el("usersDialog").close());
     el("usersSaveBtn").addEventListener("click",async()=>{try{const result=await api("/api/users","POST",{username:el("newUsername").value.trim(),password:el("newUserPassword").value});el("newUsername").value="";el("newUserPassword").value="";await refreshUsersDialog();notify(`User ${result.user.username} created. Share a home to grant access.`,true);}catch(error){alert(error.message);}});
     el("createSetupCodeBtn").addEventListener("click",async()=>{try{const result=await api("/api/setup-codes","POST",{unlimited:el("setupCodeType").value==="unlimited"});el("newSetupCode").value=result.code;el("newSetupCode").hidden=false;el("newSetupCodeMessage").hidden=false;el("newSetupCode").select();await refreshSetupCodes();}catch(error){alert(error.message);}});
@@ -6871,6 +7059,261 @@ Send it with every request as the header "Authorization: Bearer <token>". Also s
       catch(error){el("shareError").textContent=error.message;refreshShareDialog().catch(()=>{});}
     });
     el("shareMembers").addEventListener("click",async event=>{const button=event.target.closest("[data-remove-user]");if(!button)return;try{await api(`/api/homes/${home().id}/members/${button.dataset.removeUser}`,"DELETE",{});await refreshShareDialog();notify("Home access removed.",true);}catch(error){alert(error.message);}});
+  }
+
+  // What's new, once for everyone who had an account before version 1, and a tour of the maps on a sample house.
+  // The tour is a page of its own that only has the sample house, so nothing in it can reach a real home.
+  function sampleHome() {
+    const main=makePanel(1,"Main panel"),kinds={o:"outlet",s:"switch",l:"light",x:"other"};
+    const box=(w,h)=>wallsFrom([[0,0],[w,0],[w,h],[0,h]]);
+    main.types={7:"double",8:"double",17:"double"};
+    main.unused={16:"spare"};
+    main.ratings={16:20};
+    main.circuits=[["1",20,"Kitchen counter","12","gfci"],["2",20,"Dishwasher","12"],["3",20,"Fridge","12"],["4",15,"Kitchen lights","14"],["5",15,"Living room","14"],["6",15,"Downstairs lights","14"],
+      ["7/9",50,"Range","6"],["8/10",30,"Dryer","10"],["11",20,"Washer","12"],["12",15,"Bedrooms","14","afci"],["13",20,"Bathrooms","12","gfci"],["14",15,"Upstairs lights","14"],["15",20,"Garage","12"],["17/19",50,"EV charger","6"]
+    ].map(([assignment,amps,name,gauge,type],i)=>{
+      main.ratings[assignment]=amps;
+      return {id:i+1,name,assignment,voltage:assignment.includes("/")?240:120,amps,gauge,labelMode:"circuits",verification:emptyVerification(),protection:{...emptyProtection(),...(type?{type,deviceKind:"breaker"}:{})}};
+    });
+    main.nextCircuitId=main.circuits.length+1;
+    // Name, width, depth, doors as [wall, middle, width, more], counters as [x, y, width, depth].
+    const open={open:true},glass={kind:"window"};
+    const rooms=[["Garage",216,264,[[3,108,168,{...open,top:84}],[2,60,32,{flip:2}]]],
+      ["Kitchen",168,144,[[4,84,32,{flip:1}],[3,84,84,open],[1,112,36,glass]],[[0,0,168,25],[46,74,76,36]]],
+      ["Laundry",96,144,[[3,48,30,{flip:1}]]],
+      ["Living room",264,192,[[1,84,84,open],[1,216,30,{flip:1}],[2,60,36],[3,194,36,glass],[3,74,36,glass]]],
+      ["Main bedroom",168,156,[[3,38,30],[1,84,36,glass]]],["Bathroom",96,156,[[3,66,28,{flip:1}]]],["Hall",264,42,[]],["Kids’ room",264,138,[[1,60,30],[3,132,36,glass]]]
+    ].map(([name,w,h,doors,counters=[]],i)=>({id:i+1,name,walls:box(w,h),doors:doors.map(([wall,at,width,more],n)=>({id:n+1,wall,at,width,flip:0,...more})),counters:counters.map(([x,y,w,h],n)=>({id:n+1,x,y,w,h}))}));
+    // Rooms by where their middle is, and matches as [kind, room, wall, room, wall].
+    const floors=[["1st floor",[[1,108,132],[2,300,72],[3,432,72],[4,348,240]],[["line",1,2,2,4],["line",1,2,4,4],["wall",2,2,3,4],["line",2,3,4,1],["line",3,3,4,1]]],
+      ["2nd floor",[[5,300,78],[6,432,78],[7,348,177],[8,348,267]],[["wall",5,2,6,4],["line",5,3,7,1],["line",6,3,7,1],["wall",7,3,8,1]]]
+    ].map(([name,placed,joins],i)=>({id:i+1,name,rooms:placed.map(([room,x,y])=>({room,x,y,turn:0})),joins:joins.map(([kind,a,aw,b,bw],n)=>({id:n+1,kind,a,aw,ae:0,b,bw,be:0}))}));
+    // Room, kind, place, circuit, name, and for a light the switches it belongs to.
+    main.points=[[2,"o",24,0,1,"Counter left",{height:44}],[2,"o",70,0,1,"Counter middle",{height:44}],[2,"o",150,0,1,"Counter right",{height:44}],[2,"x",92,0,2,"Dishwasher",{height:18,icon:"dishwasher"}],
+      [2,"o",168,60,3,"Fridge"],[2,"o",0,100,7,"Range"],[2,"s",22,144,4,"Kitchen switch",{height:48,box:{id:1,place:0}}],[2,"s",22,144,4,"Island switch",{height:48,box:{id:1,place:1}}],
+      [2,"l",50,52,4,"Ceiling light left","Kitchen switch","Second kitchen switch"],[2,"l",118,52,4,"Ceiling light right","Kitchen switch","Second kitchen switch"],[2,"l",84,92,4,"Island light","Island switch"],
+      [3,"o",28,0,9,"Washer"],[3,"o",68,0,8,"Dryer"],[3,"s",16,144,6,"Laundry switch"],[3,"l",48,72,6,"Laundry light","Laundry switch"],
+      [4,"o",0,50,5,"Sofa outlet"],[4,"o",0,140,5,"TV outlet"],[4,"o",130,192,5,"Window outlet"],[4,"o",264,150,5,"Lamp outlet"],[4,"s",264,96,6,"Living room switch"],[4,"s",140,0,4,"Second kitchen switch"],[4,"l",132,100,6,"Living room light","Living room switch"],
+      [1,"o",0,70,13,"Workbench"],[1,"o",60,0,13,"Freezer"],[1,"x",216,190,14,"EV charger",{icon:"ev-charger"}],[1,"s",216,92,6,"Garage switch"],[1,"l",108,130,6,"Garage light","Garage switch"],
+      [5,"o",0,30,10,"Bed left"],[5,"o",0,120,10,"Bed right"],[5,"o",168,60,null,"Dresser"],[5,"s",100,156,12,"Bedroom switch"],[5,"l",84,78,12,"Bedroom light","Bedroom switch"],
+      [6,"o",96,40,11,"Vanity"],[6,"s",62,156,12,"Bathroom switch"],[6,"l",48,78,12,"Bathroom light","Bathroom switch"],[7,"o",20,0,5,"Hall outlet"],[7,"s",236,0,12,"Hall switch"],[7,"l",132,21,12,"Hall light","Hall switch"],
+      [8,"o",50,138,10,"Desk"],[8,"o",264,70,10,"Bunk bed"],[8,"s",90,0,12,"Kids’ switch"],[8,"l",132,69,12,"Kids’ light","Kids’ switch"]
+    ].map(([room,kind,x,y,circuitId,name,...more],i,all)=>{
+      const link=name=>all.findIndex(p=>p[5]===name)+1;
+      return {id:i+1,circuitId,name,room:rooms[room-1].name,location:"",kind:kinds[kind],spot:{x,y},verification:emptyVerification(),protection:null,...(kind==="s"?{link:i+1}:{}),...(kind==="l"?{switches:more.map(link)}:more[0])};
+    });
+    main.nextPointId=main.points.length+1;
+    return {id:1,name:"Sample house",autoColors:true,panels:[main],rooms,floors,revision:1,role:"owner"};
+  }
+  const sampleBook = () => {const h=sampleHome();return {version:4,homes:[h],nextHomeId:2,nextPanelId:2,selectedHomeId:1,selectedPanelId:1};};
+  // Draws something of the sample house while a real home is open. Nothing may wait in between.
+  function withSample(draw) {
+    const real=[workbook,state];
+    workbook=sampleBook();state=workbook.homes[0].panels[0];
+    try{return draw();}finally{[workbook,state]=real;}
+  }
+
+  // The sections of before 1.0.0, with the icons they had.
+  const OLD_TABS=[["Panels","M12 4v5M12 9H6v4M12 9h6v4M4 13h4v6H4zM16 13h4v6h-4zM9 2h6v5H9z"],["Layout","M5 3h14v18H5zM12 3v18M5 8h14M5 13h14M5 18h14"],
+    ["Circuits","M13 2 5 14h6l-1 8 8-12h-6z"],["Outlets","M6 3h12v18H6zM10 9v2M14 9v2M10 15h4"]];
+  let newsDue=false,newsRead=Promise.resolve();
+  function newsPages() {
+    const glyph=path=>`<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${path}"/></svg>`;
+    const arrows=(wide,path)=>`<svg viewBox="0 0 ${wide} 28" aria-hidden="true"><path d="${path}"/></svg>`;
+    const found=(mark,name,where)=>`<li>${mark}<span><strong>${name}</strong><small>${where}</small></span></li>`,tag=(key,amps)=>`<span class="breaker-tag">${key}<i>${amps} A</i></span>`;
+    const sent=(kind,name)=>`<li>${icon(kind)}${name}</li>`;
+    return [
+      // The old sections, and where each one is now: the first three are all in Breakers, and two of them became one.
+      {title:"Welcome to the new Panelbook",text:`Everything you had is still here. <b>Layout</b> and <b>Circuits</b> are now together in <b>Breakers</b>. To change panels, tap the name at its top left. ${phone.matches?"Print, import and export are in the menu at the top right.":"Import and export are under <b>Files &amp; account</b>."}`,
+        show:`<div class="news-tabs"><em>Before</em><div class="was">${OLD_TABS.map(([name,path])=>`<span>${glyph(path)}${name}</span>`).join("")}</div><div class="down"><em>Now</em>${arrows(80,"M40 2v24M34 20l6 6 6-6")}${arrows(160,"M40 2 69 24M62 25.5l7-1.5-1.5-7M120 2 91 24M98 25.5l-7-1.5 1.5-7")}${arrows(80,"M40 2v24M34 20l6 6 6-6")}</div>
+          <div class="now"><div><strong>Main panel${glyph("M6 9l6 6 6-6")}</strong><span>${icon("panel")}Breakers</span><small>Top left</small><p><b>Panel</b><i>Table</i></p></div><div><span>${icon("outlet")}Outlets</span><small>By room</small></div></div></div>`},
+      {title:"It looks like your panel",text:"Tap a breaker to see what is on it. Tap it again to change its name or amps. To move a circuit, hold its name and drag it to another breaker.",
+        show:'<div class="news-panel"><div id="newsGrid" class="panel-grid"></div></div>'},
+      {title:"Find it, then check it",text:"<b>Find anything</b> goes from a room or an outlet to its breaker. <b>Confirm</b> on a breaker helps you check it for real: switch it off, then tick what went dark.",
+        show:`<div class="news-find"><p>${glyph("M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0zM15.2 15.2 21 21")}kitchen</p><ul>${found(tag("1",20),"Kitchen counter","3 outlets")}${found(tag("4",15),"Kitchen lights","3 switches, 3 lights")}${found('<span class="news-tick">'+icon("check")+"</span>","Island light","Went dark with breaker 4")}</ul></div>`},
+      {title:"Let your AI agent fill it in",text:"Under <b>AI access</b>, make a token for the AI agent you already use. Give it photos of your panel, a floor plan or a video, and it enters everything for you. <b>Earlier versions</b> brings back what you had before.",
+        show:`<div class="news-ai"><ul>${sent("panel","Photo of the panel")}${sent("plan","Floor plan")}${sent("table","Your old list")}</ul><i></i><span class="ai-mark">${icon("ai")}</span><i></i><ul>${sent("bolt","Breakers")}${sent("room","Rooms")}${sent("outlet","Outlets")}</ul></div>`},
+      {title:"Your whole house on a map",text:"Draw your rooms, put them together floor by floor, and place every outlet, switch and light. Tap one and everything on its breaker lights up. The tour shows how, on a sample house.",
+        show:'<svg id="newsHouse" class="plan" preserveAspectRatio="xMidYMid meet"></svg>'}];
+  }
+  function openNews() {
+    const pages=newsPages(),track=el("newsPages");
+    track.innerHTML=pages.map(p=>`<section><div class="news-show" aria-hidden="true" inert>${p.show}</div><h2>${p.title}</h2><p>${p.text}</p></section>`).join("");
+    el("newsDots").innerHTML=pages.map((p,i)=>`<button type="button" data-news="${i}" aria-label="Page ${i+1} of ${pages.length}"></button>`).join("");
+    withSample(()=>{
+      const grid=el("newsGrid"),floor=home().floors[0],c=state.circuits[4],mates=pointsOn(c.id).map(p=>state.id+":"+p.id),{rooms}=layoutFloor(floor),box=frameHouse(rooms,400,264,14);
+      buildGrid(grid,buildSlot);fillSlots(grid);
+      for(const row of grid.querySelectorAll("[data-key]"))row.classList.toggle("selected",row.dataset.key==="3");
+      el("newsHouse").setAttribute("viewBox",[box.x,box.y,box.w,box.h].join(" "));
+      el("newsHouse").innerHTML=houseMarkup(floor,{scale:box.scale,pick:{kind:"spot",id:mates[0],mates}});
+    });
+    el("newsDialog").showModal();
+    el("newsDialog").focus({preventScroll:true});
+    track.scrollLeft=0;
+    showNewsPage(0);
+  }
+  const newsAt = () => {const track=el("newsPages");return Math.round(track.scrollLeft/(track.clientWidth||1));};
+  function showNewsPage(at) {
+    const pages=[...el("newsPages").children],last=at===pages.length-1;
+    pages.forEach((page,i)=>{page.inert=i!==at;});
+    for(const dot of el("newsDots").children)dot.setAttribute("aria-current",Number(dot.dataset.news)===at?"page":"false");
+    el("newsBack").disabled=!at;
+    el("newsFoot").classList.toggle("last",last);
+    el("newsNext").hidden=last;
+    el("newsTour").hidden=el("newsDone").hidden=!last;
+  }
+  function turnNews(to) {
+    const track=el("newsPages"),at=Math.max(0,Math.min(track.children.length-1,to));
+    track.scrollTo({left:at*track.clientWidth,behavior:calm.matches?"auto":"smooth"});
+    showNewsPage(at);
+  }
+  // It counts as seen once it is closed, on every device of this account.
+  function readNews() {
+    if(!newsDue)return;
+    newsDue=false;
+    newsRead=api("/api/account/news","POST",{}).catch(()=>{ /* It shows again next time. */ });
+  }
+  function wireNews() {
+    const dialog=el("newsDialog"),track=el("newsPages");
+    el("newsBtn").addEventListener("click",openNews);
+    dialog.addEventListener("close",()=>{track.replaceChildren();readNews();});
+    el("newsBack").addEventListener("click",()=>turnNews(newsAt()-1));
+    el("newsNext").addEventListener("click",()=>turnNews(newsAt()+1));
+    el("newsDots").addEventListener("click",event=>{const dot=event.target.closest("[data-news]");if(dot)turnNews(Number(dot.dataset.news));});
+    // A finger can turn the pages too.
+    let settled=0;
+    track.addEventListener("scroll",()=>{clearTimeout(settled);settled=setTimeout(()=>{if(dialog.open)showNewsPage(newsAt());},90);},{passive:true});
+    dialog.addEventListener("keydown",event=>{const by={ArrowRight:1,ArrowLeft:-1}[event.key];if(by){event.preventDefault();turnNews(newsAt()+by);}});
+    window.addEventListener("resize",()=>{if(dialog.open&&track.children.length)track.scrollLeft=[...track.children].findIndex(page=>!page.inert)*track.clientWidth;});
+    el("newsTour").addEventListener("click",async()=>{
+      el("newsTour").disabled=true;
+      try{
+        await finishSaving();
+        readNews();await newsRead;
+        leaving=true;location.assign("/?tour");
+      }catch(error){dialog.close();notify(error.message);}
+      finally{el("newsTour").disabled=false;}
+    });
+  }
+
+  // Each step puts the page in the state it is about, so going back and forth always works, whatever was tapped in between.
+  const tourKey = name => {const p=state.points.find(p=>p.name===name);return state.id+":"+p.id;};
+  const tourOnly = name => ({panel:state.id,circuit:state.circuits.find(c=>c.name===name).id});
+  function tourStage(...open) {
+    for(const dialog of [...document.querySelectorAll("dialog[open]")].reverse())if(!open.includes(dialog.id))dialog.close();
+    if(!open.length)setMobileView("points");
+    mapOnly=null;
+  }
+  function tourHouse(view={}) {
+    tourStage("houseDialog");
+    if(!el("houseDialog").open)openHouse();
+    Object.assign(houseView,{floor:1,edit:false,into:"",arm:"",tool:"move",pick:null,wiring:null,back:null,first:null,last:0,tying:false,zoomed:false,box:null},view);
+    renderHouse();
+  }
+  function tourRoom(edit,pick="",...also) {
+    tourStage("planDialog",...also);
+    if(!el("planDialog").open)openRoom("Kitchen");
+    Object.assign(planView,{name:"Kitchen",edit,added:"",tool:"move",pick:null,wiring:null,zoomed:false,box:null});
+    if(pick)pickSpot(tourKey(pick));
+    renderPlan();
+  }
+  // With the names below them.
+  const litOn = canvas => [...el(canvas).querySelectorAll(".plan-spot.picked,.plan-spot.mate,.plan-tag")];
+  const TOUR=[
+    // Only the rooms first, then making one: its walls, what is in it, and how high. After that the whole house.
+    {title:"Start with your rooms",text:"<b>Outlets</b> opens on your rooms. Each card is a small map of one room, with its outlets, switches and lights. Tapping a card opens that room. Next, how you make one.",
+      go:()=>tourStage(),at:()=>[...el("roomGroups").querySelectorAll("[data-room]")].slice(0,4),leads:"planDialog"},
+    {title:"Draw the room itself",text:"This is the kitchen, after <b>Edit room</b>. Drag its walls or type their exact length, and add doors, windows and counters.",
+      go:()=>tourRoom("room"),at:()=>[el("planTools")]},
+    {title:"Add outlets, switches and lights",text:"At the top, switch from <b>Room</b> to <b>Outlets</b>. Tap what you want to add, then drag it into place. It snaps to the nearest wall.",
+      go:()=>tourRoom("outlets"),at:()=>[el("planTools")]},
+    {title:"A wall from the front",text:"Tap something on a wall, then <b>See this wall</b>. Here you see and set how high everything is. The arrows turn you to the next wall.",
+      go:()=>{tourRoom("","Counter left","wallDialog");if(!el("wallDialog").open)openWall("Kitchen",1,false,tourKey("Counter left"));},at:()=>[el("wallCanvas")]},
+    {title:"The whole house",text:"All your rooms together make one map, floor by floor. It is the first card under <b>Outlets</b>. Tap it.",
+      go:()=>tourStage(),at:()=>[el("roomGroups").querySelector("[data-house]")],leads:"houseDialog"},
+    {title:"What a switch turns on",text:"Tap a switch and choose <b>Show what it controls</b>. Lines go to its lights, also in another room. This one in the living room is for the kitchen.",
+      go:()=>{tourHouse({pick:{...tourOnly("Kitchen lights"),key:tourKey("Second kitchen switch")}});wireAct(houseView,{wire:"show"});},at:()=>litOn("houseCanvas")},
+    {title:"Tap an outlet",text:()=>`Everything on the same breaker lights up, and the list has all of it by name. A dot at the top means there is more on that floor. ${touch.matches?"Pinch":"Scroll"} to zoom in.`,
+      go:()=>tourHouse({pick:{...tourOnly("Living room"),key:tourKey("TV outlet")}}),at:()=>litOn("houseCanvas")},
+    {title:"Only one breaker",text:"Choose a breaker here, and only what it powers stays on the map. That is handy right before you switch one off.",
+      go:()=>{tourHouse();showOnly(houseView,tourOnly("Upstairs lights"));},at:()=>[el("houseOnly")]},
+    {title:"Change things from the whole house too",text:"Choose <b>Edit</b>, then tap a room to go in and add outlets or change its walls. <b>Arrange</b> puts rooms together: match a wall in one room with the same wall in the next, and they line up.",
+      go:()=>tourHouse({into:"outlets"}),at:()=>[el("houseMode")]},
+    {title:"That was the tour",text:"Nothing you did here was saved, and your own home is just as you left it. You can stay and try things on this sample house for as long as you like.",
+      go:()=>tourStage(),at:()=>[]}];
+  let tourAt=0,tourUntil=0,tourFrame=0;
+  function showTour(at) {
+    const step=TOUR[at],last=at===TOUR.length-1,tour=el("tour");
+    tourAt=at;
+    tour.classList.remove("small");
+    document.body.classList.toggle("tour-rooms",!at);
+    step.go();
+    el("tourCount").textContent=last?"Done":`${at+1} of ${TOUR.length-1}`;
+    el("tourTitle").textContent=step.title;
+    el("tourText").innerHTML=typeof step.text==="function"?step.text():step.text;
+    el("tourBack").hidden=!at||last;
+    el("tourNext").hidden=el("tourSkip").hidden=last;
+    el("tourStay").hidden=el("tourHome").hidden=!last;
+    raiseTour();
+    followTour();
+    el("tourCard").focus({preventScroll:true});
+  }
+  // Whatever is behind an open sheet can't be pressed, so the tour moves into the one on top.
+  function raiseTour() {
+    const tour=el("tour"),over=!tour.classList.contains("small")&&[...document.querySelectorAll("dialog[open]")].pop()||document.body;
+    if(tour.parentNode===over&&tour.classList.contains("on"))return;
+    // The last part of a map has a place of its own in the layout, so this goes first.
+    over.prepend(tour);
+    tour.classList.add("on");
+    if(tour.showPopover&&!tour.matches(":popover-open"))tour.showPopover();
+  }
+  function placeTour() {
+    const tour=el("tour"),mark=el("tourMark"),card=el("tourCard"),wide=innerWidth,high=innerHeight,small=tour.classList.contains("small");
+    const all=small?[]:TOUR[tourAt].at().filter(Boolean).map(node=>node.getBoundingClientRect()).filter(r=>r.width&&r.height);
+    mark.hidden=!all.length;
+    tour.classList.toggle("plain",!all.length);
+    if(!all.length){card.dataset.at=small?"small":"middle";card.style.removeProperty("left");card.style.removeProperty("top");return;}
+    const pad=7,left=Math.max(4,Math.min(...all.map(r=>r.left))-pad),top=Math.max(4,Math.min(...all.map(r=>r.top))-pad);
+    const right=Math.min(wide-4,Math.max(...all.map(r=>r.right))+pad),bottom=Math.min(high-4,Math.max(...all.map(r=>r.bottom))+pad);
+    Object.assign(mark.style,{left:left+"px",top:top+"px",width:Math.max(0,right-left)+"px",height:Math.max(0,bottom-top)+"px"});
+    if(phone.matches){
+      card.style.removeProperty("left");card.style.removeProperty("top");
+      card.dataset.at=top>high-bottom?"top":"bottom";
+      // Below the bar of a map, which has the buttons the text is about.
+      const bar=tour.parentNode.querySelector(":scope>header");
+      if(bar&&top>high-bottom)card.style.top=bar.getBoundingClientRect().bottom+8+"px";
+      return;
+    }
+    // Beside it if there is room, otherwise above or below it.
+    const w=card.offsetWidth,h=card.offsetHeight,gap=16,inside=(v,most)=>Math.max(gap,Math.min(most-gap,v));
+    const x=right+gap+w<wide?right+gap:left-gap-w>0?left-gap-w:null;
+    const y=x!==null?inside(top,high-h):bottom+gap+h<high?bottom+gap:Math.max(gap,top-gap-h);
+    card.dataset.at="free";
+    card.style.left=(x??inside((left+right-w)/2,wide-w))+"px";card.style.top=y+"px";
+  }
+  // What the tour points at moves while sheets slide in and maps are dragged.
+  function followTour(time=700) {
+    tourUntil=Math.max(tourUntil,performance.now()+time);
+    if(tourFrame)return;
+    const step=()=>{placeTour();tourFrame=performance.now()<tourUntil?requestAnimationFrame(step):0;};
+    tourFrame=requestAnimationFrame(step);
+  }
+  function startTour() {
+    document.body.classList.add("touring");
+    const leave=()=>{leaving=true;location.replace("/");};
+    el("tourBack").addEventListener("click",()=>showTour(tourAt-1));
+    el("tourNext").addEventListener("click",()=>showTour(tourAt+1));
+    for(const id of ["tourSkip","tourHome","tourLeave"])el(id).addEventListener("click",leave);
+    el("tourStay").addEventListener("click",()=>{el("tour").classList.add("small");followTour();});
+    new MutationObserver(()=>{
+      const {leads}=TOUR[tourAt];
+      if(leads&&el(leads).open&&!el("tour").classList.contains("small"))showTour(tourAt+1);
+      raiseTour();followTour();
+    }).observe(document.body,{subtree:true,attributeFilter:["open"]});
+    for(const type of ["pointermove","pointerup","keyup","wheel"])document.addEventListener(type,()=>followTour(400),{capture:true,passive:true});
+    document.addEventListener("scroll",()=>followTour(200),{capture:true,passive:true});
+    window.addEventListener("resize",()=>followTour());
+    showTour(0);
   }
 
   function setMobileView(view,scroll=true) {
@@ -7320,6 +7763,7 @@ Send it with every request as the header "Authorization: Bearer <token>". Also s
   function wireEvents() {
     wireMobileEvents();
     wireWorkspace();
+    wireNews();
     document.addEventListener("click",event=>{
       const button=event.target.closest("[data-detail-circuit]");
       if(button)openCircuitDetail(Number(button.dataset.detailCircuit),Number(button.dataset.detailPanel||state.id));

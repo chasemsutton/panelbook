@@ -36,15 +36,19 @@ jobs:
         run: |
           set -euo pipefail
           app_version="$(python -c 'from program.server import VERSION; print(VERSION)')"
-          channel=""
-          if [[ "$app_version" == *-* || "$RELEASE_REF" == beta ]]; then
-            channel=beta
-            if [ "$REQUEST_LATEST" = true ]; then
-              echo 'A beta build cannot update latest.' >&2
-              exit 1
-            fi
-          elif [ "$IS_TAG_PUSH" = true ] || [ "$REQUEST_LATEST" = true ]; then
-            channel=latest
+          if [ "$REQUEST_LATEST" = true ] && [[ "$app_version" == *-* || "$RELEASE_REF" == beta ]]; then
+            echo 'Only a finished version can update latest.' >&2
+            exit 1
+          fi
+          # Only a release moves the image tags, so nobody is offered an update that has nothing in it.
+          channels=""
+          if [ "$IS_TAG_PUSH" = true ] || [ "$REQUEST_LATEST" = true ]; then
+            case "$app_version" in
+              *-alpha.*) channels="alpha" ;;
+              *-beta.*) channels="alpha beta" ;;
+              *-*) echo "Unknown kind of version: $app_version" >&2; exit 1 ;;
+              *) channels="alpha beta latest" ;;
+            esac
           fi
           if [[ "$RELEASE_REF" == v* ]]; then
             version="${RELEASE_REF#v}"
@@ -88,8 +92,19 @@ jobs:
               assert 'Secure' not in response.headers['Set-Cookie']
           PY
           docker push "$image"
-          if [ -n "$channel" ]; then
+          for channel in $channels; do
             channel_image="ghcr.io/${GITHUB_REPOSITORY,,}:$channel"
+            if found="$(docker pull --quiet "$channel_image" 2>&1)"; then
+              there="$(docker run --rm --entrypoint python "$channel_image" -c 'from program.server import VERSION; print(VERSION)')"
+              newest="$(python -c 'import sys; from program.server import release_order; print(max(sys.argv[1:], key=release_order))' "$app_version" "$there")"
+              if [ "$newest" != "$app_version" ]; then
+                echo "$channel stays at $there."
+                continue
+              fi
+            elif ! grep -qiE 'manifest unknown|not found' <<< "$found"; then
+              echo "$found" >&2
+              exit 1
+            fi
             docker tag "$image" "$channel_image"
             docker push "$channel_image"
-          fi
+          done

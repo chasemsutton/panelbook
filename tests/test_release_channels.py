@@ -20,13 +20,17 @@ class ReleaseChannels(unittest.TestCase):
         selection = 'app_version=' + selection
         selection = "\n".join(line.removeprefix("          ") for line in selection.splitlines())
         cases = [
-            ("0.6.0", "v0.6.0", "true", "false", "latest"),
-            ("0.6.0", "v0.6.0-r1", "true", "false", "latest"),
-            ("0.6.0-beta.1", "v0.6.0-beta.1", "true", "false", "beta"),
-            ("0.6.0-beta.1", "beta", "false", "false", "beta"),
-            ("0.6.0", "beta", "false", "false", "beta"),
+            ("0.6.0", "v0.6.0", "true", "false", "alpha beta latest"),
+            ("0.6.0", "v0.6.0-r1", "true", "false", "alpha beta latest"),
+            ("0.6.0-beta.1", "v0.6.0-beta.1", "true", "false", "alpha beta"),
+            ("0.6.0-alpha.2", "v0.6.0-alpha.2", "true", "false", "alpha"),
+            ("0.6.0-rc.1", "v0.6.0-rc.1", "true", "false", None),
+            # A branch only gets an image under its commit. Nothing that people follow moves.
+            ("0.6.0-beta.1", "beta", "false", "false", ""),
+            ("0.6.0", "beta", "false", "false", ""),
             ("0.6.0", "main", "false", "false", ""),
-            ("0.6.0", "v0.6.0", "false", "true", "latest"),
+            ("0.6.0", "v0.6.0", "false", "true", "alpha beta latest"),
+            ("0.6.0", "beta", "false", "true", None),
             ("0.6.0-beta.1", "beta", "false", "true", None),
             ("0.6.0-beta.1", "v0.6.0", "true", "false", None),
             ("0.6.0", "v0.6.0-beta.1", "true", "false", None),
@@ -40,7 +44,7 @@ class ReleaseChannels(unittest.TestCase):
                     env = {**os.environ, "RELEASE_REF": ref, "IS_TAG_PUSH": tag,
                            "REQUEST_LATEST": latest, "GITHUB_SHA": "abc123",
                            "GITHUB_REPOSITORY": "owner/panelbook", "PYTHONDONTWRITEBYTECODE": "1"}
-                    result = subprocess.run([BASH, "-c", "set -euo pipefail\n" + selection + '\nprintf "%s" "$channel"'],
+                    result = subprocess.run([BASH, "-c", "set -euo pipefail\n" + selection + '\nprintf "%s" "$channels"'],
                                             cwd=directory, env=env, capture_output=True, text=True)
                     if expected is None:
                         self.assertNotEqual(result.returncode, 0)

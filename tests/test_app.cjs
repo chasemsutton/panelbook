@@ -44,6 +44,7 @@ function app(runtime = {}) {
         const taken=takeDrafts();clearTimeout(draftTimer);
         return {taken,attached:state===workbook.homes[0].panels.find(p=>p.id===state.id),unsaved:unsavedEdits(),left:Object.keys(localStorage).filter(key=>!key.endsWith(draftTab)).length};
       },
+      sampleBook, touring, api, stores:()=>[localStorage,sessionStorage], signedIn:()=>{currentUser={username:"tester"};},
       connect, disconnect, linkPoint, linkHalf, entryOf, allEntries, entryAt, setups, setupsOf, setupPick, matesOf, pointsOn, nameOn, freshLinks, joinUp, wiresMarkup, spanOf, ceilingOf, counterTop, seenWith, toggleShown, wiresOf, readShown, onBreaker, thingsOn, bestFloor, countKinds, showOnly, checkOnly,
       hide(...kinds) { mapShows.off=new Set(kinds); }, lines(on) { mapShows.lines=on; }, noRedraw() { renderHouse=renderPlan=()=>{}; },
       whyNotMove, withDots, fillSlots, gather, share, takeOut, joinNear, neighborOf, boxesOf, heightOf, boxmates, shapeOf, cellAt, onSide, wallFrame, wallName, wallOrder, wallChoices, wallRun, wallTop, setWallTop, cutWall, mergeWalls, doorLeaves, planSnapshot, restorePlan, follow, sharedWalls, unlike, prune:()=>pruneFloors(), homeFloors:()=>workbook.homes[0].floors, carryOver, strainOf, wallsOf:name=>roomPlan(name).walls, setUnused, unusedAt, makeBlank, printedLabel, joinPins, panel:()=>state, planSnapshot, restorePlan, roomEntries, typeIn:field=>{typingIn=field;},
@@ -1810,6 +1811,37 @@ test("a search keeps circuits apart from the outlets on them", () => {
   assert.doesNotMatch(circuits, /class="glyph/, "a circuit never looks like an outlet");
   assert.match(outlets, /class="glyph outlet".*<strong>Counter<\/strong><small>Kitchen · Breaker 1 · Kitchen outlets<\/small>/s);
   assert.deepEqual(find("circuit").map(part => part.split(" <")[0]), ["Circuits"], "the word finds circuits, not what is on them");
+});
+
+test("the sample house of the tour is a home like any other", () => {
+  const a = app(), [home] = a.sampleBook().homes, [panel] = home.panels, floors = home.floors;
+  a.assertPanel(panel); a.assertRooms(home.rooms); a.assertFloors(floors, home.rooms);
+  assert.equal(floors.length, 2);
+  assert.deepEqual([...new Set(floors.flatMap(f => f.rooms.map(r => r.room)))].sort((x, y) => x - y), [...home.rooms.map(r => r.id)].sort((x, y) => x - y), "every room is on a floor, once");
+  assert.ok(floors.every(f => f.joins.length), "and the rooms are matched");
+  const names = new Set(home.rooms.map(r => r.name));
+  assert.equal(panel.points.filter(p => !names.has(p.room) || !p.spot).map(p => p.name).join(), "", "everything is on the map");
+  // What the steps of the tour point at.
+  for (const name of ["TV outlet", "Second kitchen switch", "Counter left"]) assert.ok(panel.points.some(p => p.name === name), name);
+  for (const name of ["Living room", "Upstairs lights", "Kitchen lights"]) assert.ok(panel.circuits.some(c => c.name === name && c.assignment), name);
+  assert.ok(names.has("Kitchen"));
+  const two = panel.points.find(p => p.name === "Second kitchen switch"), links = new Set(panel.points.filter(p => p.link).map(p => p.link));
+  assert.equal(panel.points.filter(p => p.switches?.includes(two.link)).map(p => p.room + " · " + p.name).join(), "Kitchen · Ceiling light left,Kitchen · Ceiling light right", "a switch for lights in another room");
+  assert.ok(panel.points.filter(p => p.kind === "light").every(p => p.switches.length && p.switches.every(id => links.has(id))), "every light has a switch");
+});
+
+test("nothing from the tour reaches the server or stays in the browser", async () => {
+  const asked = [], untouchable = new Proxy({}, { get() { throw Error("the tour used the browser's own storage"); } });
+  const fetch = path => { asked.push(path); return Promise.resolve({ ok: true, json: async () => ({}) }); };
+  const a = app({ location: { search: "?tour" }, localStorage: untouchable, sessionStorage: untouchable, fetch, AbortSignal });
+  assert.equal(a.touring, true);
+  a.signedIn();
+  for (const store of a.stores()) { store.setItem("key", "value"); assert.equal(store.getItem("key"), "value"); store.removeItem("key"); assert.equal(store.getItem("key"), null); }
+  for (const [path, method] of [["/api/homes/1", "PUT"], ["/api/homes/1", "DELETE"], ["/api/account/news", "POST"], ["/api/workspace", "GET"]]) await assert.rejects(a.api(path, method, {}), /sample house/);
+  assert.deepEqual(asked, []);
+  await a.api("/api/status");
+  assert.deepEqual(asked, ["/api/status"]);
+  assert.equal(app().touring, false);
 });
 
 test("a deletion can be undone until something else changes", () => {

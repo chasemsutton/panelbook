@@ -25,6 +25,7 @@ SERVER_FILES = {
     "README-HOSTING.md": ROOT / "README-HOSTING.md",
     "Dockerfile": ROOT / "Dockerfile",
     ".dockerignore": ROOT / ".dockerignore",
+    "container/start.py": ROOT / "container" / "start.py",
     "compose.yaml": ROOT / "compose.yaml",
     "compose.build.yaml": ROOT / "compose.build.yaml",
     "compose.pull.yaml": ROOT / "compose.pull.yaml",

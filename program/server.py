@@ -5,10 +5,12 @@ import base64
 import getpass
 import hashlib
 import hmac
+import io
 import ipaddress
 import json
 import os
 import re
+import shutil
 import subprocess
 import secrets
 import sqlite3
@@ -18,6 +20,7 @@ import time
 import webbrowser
 import urllib.parse
 import urllib.request
+import zipfile
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from http import HTTPStatus
@@ -32,7 +35,7 @@ else:
     import agent_api
 
 
-VERSION = "0.6.0-beta.20"
+VERSION = "0.6.0-beta.21"
 ROOT = Path(sys.executable if getattr(sys, "frozen", False) else __file__).resolve().parent
 PROGRAM_LAYOUT = ROOT.name.lower() == "program"
 APP_ROOT = ROOT.parent if PROGRAM_LAYOUT else ROOT
@@ -95,11 +98,23 @@ QUIET_PATHS = ("/api/revisions", "/api/local/presence", "/api/status")
 PUBLIC_POSTS = ("/api/setup", "/api/setup/local", "/api/login", "/api/register")
 REQUEST_TIMEOUT = 30
 MAX_ID = 2**53 - 1
-RELEASES_URL = "https://api.github.com/repos/chasemsutton/panelbook/releases?per_page=30"
+RELEASES_URL = "https://api.github.com/repos/chasemsutton/panelbook/releases?per_page=100"
 RELEASE_PAGE = "https://github.com/chasemsutton/panelbook/releases/tag/"
+RELEASE_FILES = "https://github.com/chasemsutton/panelbook/releases/download/"
 # How old an answer about new versions may be: usually, when an administrator opens the settings, and after a failure.
 UPDATE_AGE = 12 * 60 * 60
 UPDATE_AGE_FRESH = 10 * 60
+UPDATE_AGE_NOW = 20
+# Which versions a server hears about. Each one also gets everything from the ones before it.
+CHANNELS = ("stable", "beta", "alpha")
+# In a container, container/start.py runs this server and can start a newer version that was downloaded.
+# This is the oldest launcher that can run this version: raise it when a new image is really needed.
+LAUNCHER = 1
+RESTART = 75
+MAX_DOWNLOAD = 30 * 1024 * 1024
+# New versions install themselves once nobody has used Panelbook for this long.
+UPDATE_QUIET = 10 * 60
+UPDATE_RETRY = 6 * 60 * 60
 
 
 def version_tuple(value):
@@ -114,26 +129,98 @@ def fetch_releases():
 
 
 def release_order(tag):
-    """Sorts versions, with 0.6.0-beta.9 before 0.6.0-beta.10 and both before 0.6.0."""
-    number, _, beta = str(tag).partition("-")
+    """Sorts versions. Alphas and betas count on together: 1.0.0-alpha.4, 1.0.0-beta.4, 1.0.0-alpha.5, 1.0.0."""
+    number, _, early = str(tag).partition("-")
     version = version_tuple(number)
-    if version is None or (beta and not re.fullmatch(r"[a-z]+\.\d+", beta)):
+    if version is None or (early and not re.fullmatch(r"[a-z]+\.\d+", early)):
         return None
-    return version, (0, int(beta.split(".")[1])) if beta else (1, 0)
+    kind, _, count = early.partition(".")
+    return version, (0, int(count), int(kind == "beta")) if early else (1, 0, 0)
 
 
-def newer_release():
-    """The newest release after this one, for a server that is updated by hand. Betas are only offered to betas."""
+def channel_of(tag, prerelease=False):
+    """The channel a version comes out on. A server starts on the channel of its own version."""
+    early = str(tag).partition("-")[2]
+    return "beta" if early.startswith("beta.") or prerelease and not early else "alpha" if early else "stable"
+
+
+# People who had an account before this version get to see what changed, once.
+NEWS_VERSION = (1, 0, 0)
+
+
+def has_news(seen):
+    """Whether this version is the big one or later, and an account comes from before it. An empty word means it is from before that was kept."""
+    now, before = (version_tuple(value.partition("-")[0]) or (0,) for value in (VERSION, seen))
+    return now >= NEWS_VERSION > before
+
+
+def newer_release(channel=None, releases=None):
+    """The newest release after this one on a channel, for a server."""
     current = release_order(VERSION)
+    wanted = CHANNELS[:CHANNELS.index(channel or channel_of(VERSION)) + 1]
     found = []
-    for release in fetch_releases():
-        order = release_order(release.get("tag_name", ""))
-        beta = bool(release.get("prerelease")) or "-" in str(release.get("tag_name", ""))
-        if release.get("draft") or order is None or order <= current or (beta and "-" not in VERSION):
+    for release in fetch_releases() if releases is None else releases:
+        tag = str(release.get("tag_name", ""))
+        order, kind = release_order(tag), channel_of(tag, release.get("prerelease"))
+        if release.get("draft") or order is None or order <= current or kind not in wanted:
             continue
-        found.append((order, {"version": release["tag_name"].lstrip("v"), "beta": beta,
-                              "notes": RELEASE_PAGE + urllib.parse.quote(release["tag_name"])}))
+        name = "Panelbook-Server-%s.zip" % tag
+        file = next((item for item in release.get("assets", []) if item.get("name") == name), {})
+        url, digest = str(file.get("browser_download_url", "")), str(file.get("digest", ""))
+        found.append((order, {"version": tag.lstrip("v"), "channel": kind, "beta": kind != "stable",
+                              "notes": RELEASE_PAGE + urllib.parse.quote(tag),
+                              "file": {"url": url, "digest": digest[7:]} if url.startswith(RELEASE_FILES) and digest.startswith("sha256:") else None}))
     return max(found, key=lambda item: item[0])[1] if found else None
+
+
+def write_whole(path, text):
+    """Writes a file so that it is either the old one or the new one, also when the power goes out."""
+    draft = path.with_name(path.name + ".new")
+    with open(draft, "w", encoding="utf-8") as file:
+        file.write(text)
+        file.flush()
+        os.fsync(file.fileno())
+    os.replace(draft, path)
+
+
+def download_release(release, store, launcher):
+    """Saves a version next to the data, for the launcher to start. Raises ValueError if it can't be used."""
+    version, file = release["version"], release["file"]
+    if not file:
+        raise ValueError("Version %s has no download for servers yet. Try again in a few minutes." % version)
+    request = urllib.request.Request(file["url"], headers={"User-Agent": "Panelbook/" + VERSION})
+    with urllib.request.urlopen(request, timeout=60) as response:
+        body = response.read(MAX_DOWNLOAD + 1)
+    if len(body) > MAX_DOWNLOAD or not hmac.compare_digest(hashlib.sha256(body).hexdigest(), file["digest"]):
+        raise ValueError("The download did not match the checksum on GitHub, so it was not used.")
+    files = {}
+    with zipfile.ZipFile(io.BytesIO(body)) as archive:
+        for item in archive.infolist():
+            if re.fullmatch(r"program/\w[\w.-]*", item.filename):
+                if item.file_size + sum(map(len, files.values())) > MAX_DOWNLOAD:
+                    raise ValueError("The download is too large.")
+                files[item.filename] = archive.read(item)
+    if not {"program/server.py", "program/agent_api.py", *("program/" + name for name, _ in STATIC.values())} <= files.keys():
+        raise ValueError("The download is not complete.")
+    source = files["program/server.py"].decode("utf-8").replace("\r\n", "\n")  # The ZIP is made on Windows.
+    needs = re.search(r"^LAUNCHER = (\d+)$", source, re.M)
+    if not re.search(r'^VERSION = "%s"' % re.escape(version), source, re.M) or not needs:
+        raise ValueError("The download is not Panelbook %s." % version)
+    if int(needs[1]) > launcher:
+        raise ValueError("Version %s needs a new container image. Redeploy Panelbook to update." % version)
+    for name, content in files.items():
+        if name.endswith(".py"):
+            compile(content, name, "exec")
+    draft = store / (".new-" + secrets.token_hex(6))
+    try:
+        (draft / "program").mkdir(parents=True)
+        for name, content in files.items():
+            (draft / name).write_bytes(content)
+        write_whole(draft / "files.json", json.dumps({name: hashlib.sha256(content).hexdigest() for name, content in files.items()}))
+        shutil.rmtree(store / version, ignore_errors=True)
+        os.replace(draft, store / version)
+    finally:
+        shutil.rmtree(draft, ignore_errors=True)
 
 
 def available_release():
@@ -596,7 +683,8 @@ def initialize_database(path):
                 password_hash TEXT NOT NULL, is_admin INTEGER NOT NULL DEFAULT 0,
                 is_super_admin INTEGER NOT NULL DEFAULT 0,
                 is_local INTEGER NOT NULL DEFAULT 0,
-                auto_close INTEGER NOT NULL DEFAULT 0
+                auto_close INTEGER NOT NULL DEFAULT 0,
+                seen_version TEXT NOT NULL DEFAULT ''
             );
             CREATE TABLE IF NOT EXISTS sessions (
                 token_hash TEXT PRIMARY KEY, csrf TEXT NOT NULL, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -634,6 +722,9 @@ def initialize_database(path):
                 content TEXT NOT NULL
             );
         """)
+        db.execute("""CREATE TABLE IF NOT EXISTS update_settings (
+            id INTEGER PRIMARY KEY CHECK(id=1), channel TEXT NOT NULL DEFAULT '', automatic INTEGER NOT NULL DEFAULT 1)""")
+        db.execute("INSERT OR IGNORE INTO update_settings(id) VALUES(1)")
         db.execute("INSERT OR IGNORE INTO registration_settings(id,require_setup_code) VALUES(1,NOT EXISTS(SELECT 1 FROM users))")
         if "is_super_admin" not in {row["name"] for row in db.execute("PRAGMA table_info(users)")}:
             db.execute("ALTER TABLE users ADD COLUMN is_super_admin INTEGER NOT NULL DEFAULT 0")
@@ -645,6 +736,8 @@ def initialize_database(path):
             db.execute("ALTER TABLE users ADD COLUMN is_local INTEGER NOT NULL DEFAULT 0")
         if "auto_close" not in {row["name"] for row in db.execute("PRAGMA table_info(users)")}:
             db.execute("ALTER TABLE users ADD COLUMN auto_close INTEGER NOT NULL DEFAULT 0")
+        if "seen_version" not in {row["name"] for row in db.execute("PRAGMA table_info(users)")}:
+            db.execute("ALTER TABLE users ADD COLUMN seen_version TEXT NOT NULL DEFAULT ''")
         if db.execute("PRAGMA user_version").fetchone()[0] < 1:
             # 0.5.0 left local workspaces running invisibly unless users found
             # the checkbox. Make the new default effective once on upgrade.
@@ -734,22 +827,105 @@ class PanelbookServer(ThreadingHTTPServer):
         self.presence_thread = None
         self.update_checks = os.environ.get("PANELBOOK_UPDATE_CHECK", "on").strip().lower() not in ("off", "0", "no", "false")
         self.update_lock = threading.Lock()
-        self.update_state = {"at": 0, "ok": False, "release": None}
+        self.update_state = {"at": 0, "ok": False, "releases": []}
+        # Set by container/start.py. Without it, only a new image or a new download brings a new version.
+        launcher = os.environ.get("PANELBOOK_LAUNCHER", "")
+        self.launcher = int(launcher) if launcher.isdecimal() and not local_mode else 0
+        self.update_store = Path(db_path).parent / "app"
+        self.install_lock = threading.Lock()
+        self.last_used = time.monotonic()
+        self.update_retry = 0
+        self.exit_code = 0
         with database(db_path) as db:
             row = db.execute("SELECT auto_close FROM users WHERE is_local=1").fetchone()
             self.auto_close_enabled = bool(row and row["auto_close"])
 
-    def newer_version(self, fresh=False):
-        """What GitHub last said about new versions. It is only asked for an administrator, and not often."""
+    def newer_version(self, age=UPDATE_AGE):
+        """What GitHub last said about new versions. It is only asked for an administrator or to update by itself, and not often."""
         with self.update_lock:
             state = self.update_state
-            if time.time() - state["at"] > (UPDATE_AGE_FRESH if fresh or not state["ok"] else UPDATE_AGE):
+            if time.time() - state["at"] > (age if state["ok"] else min(age, UPDATE_AGE_FRESH)):
                 try:
-                    self.update_state = {"at": time.time(), "ok": True, "release": newer_release()}
+                    facts = ("tag_name", "draft", "prerelease", "assets")
+                    releases = [{name: release[name] for name in facts if name in release} for release in fetch_releases()]
+                    self.update_state = {"at": time.time(), "ok": True, "releases": releases}
                 except Exception as error:
                     print("Could not check for a new version: %s" % error, file=sys.stderr)
                     self.update_state = {**state, "at": time.time(), "ok": False}
-            return self.update_state
+            state = self.update_state
+        return {"ok": state["ok"], "release": newer_release(self.update_settings()["channel"], state["releases"])}
+
+    def update_channels(self):
+        alpha = os.environ.get("PANELBOOK_ALPHA_CHANNEL", "").strip().lower() in ("on", "1", "yes", "true")
+        return CHANNELS if alpha or channel_of(VERSION) == "alpha" else CHANNELS[:2]
+
+    def update_settings(self):
+        with database(self.db_path) as db:
+            row = db.execute("SELECT channel,automatic FROM update_settings WHERE id=1").fetchone()
+        chosen = self.launcher and row["channel"] in self.update_channels()
+        return {"channel": row["channel"] if chosen else channel_of(VERSION), "automatic": bool(self.launcher and row["automatic"])}
+
+    def failed_update(self):
+        """The version that was tried last and did not start, as container/start.py wrote it down."""
+        try:
+            failed = json.loads((self.update_store / "state.json").read_text("utf-8")).get("failed")
+            return {"version": str(failed["version"]), "at": int(failed["at"])} if failed else None
+        except (OSError, ValueError, AttributeError, KeyError, TypeError):
+            return None
+
+    def update_answer(self, age=UPDATE_AGE):
+        """What an administrator sees about new versions."""
+        state = self.newer_version(age)
+        release = state["release"] and {name: value for name, value in state["release"].items() if name != "file"}
+        answer = {"checked": state["ok"], "release": release, "self": None}
+        if self.launcher:
+            settings = self.update_settings()
+            answer["self"] = {**settings, "channels": self.update_channels(), "failed": self.failed_update(),
+                              "ahead": CHANNELS.index(channel_of(VERSION)) > CHANNELS.index(settings["channel"])}
+        return answer
+
+    def install_update(self, release):
+        """Downloads a version and leaves it for the launcher. Call restart() afterwards."""
+        if not self.install_lock.acquire(blocking=False):
+            raise ApiError(409, "An update is already being installed.")
+        try:
+            self.update_store.mkdir(parents=True, exist_ok=True)
+            download_release(release, self.update_store, self.launcher)
+            write_whole(self.update_store / "next.json", json.dumps({"version": release["version"]}))
+        except BaseException:
+            self.install_lock.release()
+            raise
+
+    def restart(self):
+        """Ends the server so the launcher starts it again, with the version that is ready."""
+        self.exit_code = RESTART
+        threading.Thread(target=self.shutdown, daemon=True).start()
+
+    def update_when_quiet(self):
+        """Installs a new version if that is switched on and nobody is using Panelbook. Returns its number."""
+        now = time.monotonic()
+        if now - self.last_used < UPDATE_QUIET or now < self.update_retry or not self.update_settings()["automatic"]:
+            return None
+        release = self.newer_version()["release"]
+        if release is None or release["version"] == (self.failed_update() or {}).get("version"):
+            return None
+        try:
+            self.install_update(release)
+        except Exception as error:
+            print("Could not install Panelbook %s: %s" % (release["version"], error), file=sys.stderr)
+            self.update_retry = now + UPDATE_RETRY
+            return None
+        print("Installing Panelbook %s, because nobody is using Panelbook now." % release["version"], flush=True)
+        self.restart()
+        return release["version"]
+
+    def watch_updates(self):
+        while not self.presence_stop.wait(60):
+            try:
+                if self.update_when_quiet():
+                    return
+            except Exception as error:
+                print("Could not look for an update: %s" % error, file=sys.stderr)
 
     def set_auto_close(self, enabled):
         with self.presence_lock:
@@ -906,6 +1082,9 @@ class PanelbookHandler(BaseHTTPRequestHandler):
             raise ApiError(401, "Sign in to continue.")
         if mutate and not hmac.compare_digest(self.headers.get("X-Panelbook-CSRF", ""), user["csrf"]):
             raise ApiError(403, "Invalid request token. Reload the page and try again.")
+        path = urlsplit(self.path).path
+        if path not in QUIET_PATHS and not path.startswith("/api/update/notice"):
+            self.server.last_used = time.monotonic()
         return user
 
     def require_role(self, db, home_id, user_id, allowed):
@@ -983,6 +1162,7 @@ class PanelbookHandler(BaseHTTPRequestHandler):
         if token["last_used_at"] is None or token["last_used_at"] < now - 60:
             db.execute("UPDATE api_tokens SET last_used_at=? WHERE id=?", (now, token["id"]))
             db.commit()
+        self.server.last_used = time.monotonic()
         return token
 
     def agent_homes(self, db, token):
@@ -1076,7 +1256,7 @@ class PanelbookHandler(BaseHTTPRequestHandler):
                     raise ApiError(503, "Could not check GitHub releases: %s" % error)
                 self.json_response({"release": None if release is None else {"version": release["version"]}})
                 return
-            if path in ("/api/update/notice", "/api/update/notice/fresh"):
+            if path in ("/api/update/notice", "/api/update/notice/fresh", "/api/update/notice/now"):
                 user = self.require_user(db)
                 if not user["is_admin"]:
                     raise ApiError(403, "Only an administrator can check for new versions.")
@@ -1085,8 +1265,7 @@ class PanelbookHandler(BaseHTTPRequestHandler):
                     self.json_response({"checked": False, "release": None})
                     return
                 db.commit()  # Nobody else should wait for GitHub.
-                state = self.server.newer_version(path.endswith("fresh"))
-                self.json_response({"checked": state["ok"], "release": state["release"]})
+                self.json_response(self.server.update_answer(UPDATE_AGE_NOW if path.endswith("now") else UPDATE_AGE_FRESH if path.endswith("fresh") else UPDATE_AGE))
                 return
             if path == "/api/status":
                 user = self.session(db)
@@ -1107,6 +1286,7 @@ class PanelbookHandler(BaseHTTPRequestHandler):
                                     "autoClose": bool(user and user["is_local"] and self.server.auto_close_enabled),
                                     "canUpdate": bool(user and user["is_admin"] and self.server.local_mode and os.name == "nt" and getattr(sys, "frozen", False) and PROGRAM_LAYOUT),
                                     "user": None if user is None else {"id": user["id"], "username": user["username"], "isAdmin": bool(user["is_admin"]), "isSuperAdmin": bool(user["is_super_admin"]), "isLocal": bool(user["is_local"])},
+                                    "news": bool(user) and has_news(db.execute("SELECT seen_version FROM users WHERE id=?", (user["id"],)).fetchone()[0]),
                                     "csrf": None if user is None else user["csrf"]}, cookie=cookie)
                 return
             user = self.require_user(db)
@@ -1176,8 +1356,8 @@ class PanelbookHandler(BaseHTTPRequestHandler):
                 if not hmac.compare_digest(str(data.get("setupToken", "")), self.server.setup_token):
                     raise ApiError(403, "Enter the setup code shown by the server.")
                 username = self.valid_username(data.get("username"))
-                cursor = db.execute("INSERT INTO users(username,password_hash,is_admin,is_super_admin) VALUES(?,?,1,1)",
-                                    (username, password_hash(data.get("password"))))
+                cursor = db.execute("INSERT INTO users(username,password_hash,is_admin,is_super_admin,seen_version) VALUES(?,?,1,1,?)",
+                                    (username, password_hash(data.get("password")), VERSION))
                 # New accounts need a code unless the owner opens the server to anyone.
                 db.execute("UPDATE registration_settings SET require_setup_code=? WHERE id=1", (int(data.get("openRegistration") is not True),))
                 create_home(db, cursor.lastrowid)
@@ -1192,7 +1372,7 @@ class PanelbookHandler(BaseHTTPRequestHandler):
                 db.execute("BEGIN IMMEDIATE")
                 if db.execute("SELECT COUNT(*) FROM users").fetchone()[0]:
                     raise ApiError(409, "Initial setup is complete.")
-                cursor = db.execute("INSERT INTO users(username,password_hash,is_admin,is_super_admin,is_local,auto_close) VALUES('Local','',1,1,1,1)")
+                cursor = db.execute("INSERT INTO users(username,password_hash,is_admin,is_super_admin,is_local,auto_close,seen_version) VALUES('Local','',1,1,1,1,?)", (VERSION,))
                 create_home(db, cursor.lastrowid)
                 token = self.create_session(db, cursor.lastrowid)
                 db.commit()
@@ -1247,7 +1427,7 @@ class PanelbookHandler(BaseHTTPRequestHandler):
                     self.count_signup()
                 new_hash = password_hash(data.get("password"))
                 try:
-                    cursor = db.execute("INSERT INTO users(username,password_hash) VALUES(?,?)", (username, new_hash))
+                    cursor = db.execute("INSERT INTO users(username,password_hash,seen_version) VALUES(?,?,?)", (username, new_hash, VERSION))
                 except sqlite3.IntegrityError:
                     raise ApiError(409, "That username is already in use.")
                 create_home(db, cursor.lastrowid)
@@ -1295,6 +1475,11 @@ class PanelbookHandler(BaseHTTPRequestHandler):
                 self.server.record_presence(tab_id, active)
                 self.json_response({"autoClose": self.server.auto_close_enabled})
                 return
+            if path == "/api/account/news":
+                db.execute("UPDATE users SET seen_version=? WHERE id=?", (VERSION, user["id"]))
+                db.commit()
+                self.json_response({"ok": True})
+                return
             if path == "/api/account/password":
                 if user["is_local"]:
                     raise ApiError(409, "Create a login before changing the password.")
@@ -1328,7 +1513,7 @@ class PanelbookHandler(BaseHTTPRequestHandler):
                     raise ApiError(409, "Create a login before adding users.")
                 username = self.valid_username(data.get("username"))
                 try:
-                    cursor = db.execute("INSERT INTO users(username,password_hash) VALUES(?,?)", (username, password_hash(data.get("password"))))
+                    cursor = db.execute("INSERT INTO users(username,password_hash,seen_version) VALUES(?,?,?)", (username, password_hash(data.get("password")), VERSION))
                 except sqlite3.IntegrityError:
                     raise ApiError(409, "That username is already in use.")
                 create_home(db, cursor.lastrowid)
@@ -1413,6 +1598,38 @@ class PanelbookHandler(BaseHTTPRequestHandler):
                 imported = self.import_legacy(db, user["id"], data)
                 db.commit()
                 self.json_response({"homes": imported}, 201)
+                return
+            if path == "/api/admin/updates":
+                if not user["is_super_admin"] or user["is_local"]:
+                    raise ApiError(403, "Only the super admin can change how Panelbook updates.")
+                if not self.server.launcher:
+                    raise ApiError(409, "This server can't update itself. Redeploy it to update.")
+                channel, automatic = data.get("channel"), data.get("automatic")
+                if channel is not None and channel not in self.server.update_channels() or automatic not in (None, True, False):
+                    raise ApiError(400, "Choose one of the channels that are offered.")
+                db.execute("UPDATE update_settings SET channel=COALESCE(?,channel),automatic=COALESCE(?,automatic) WHERE id=1",
+                           (channel, None if automatic is None else int(automatic)))
+                db.commit()
+                self.json_response(self.server.update_answer())
+                return
+            if path == "/api/update/install" and self.server.launcher:
+                if not user["is_admin"] or user["is_local"]:
+                    raise ApiError(403, "Only an administrator can update Panelbook.")
+                if not self.server.update_checks:
+                    raise ApiError(409, "This server is set to never ask GitHub for new versions.")
+                db.commit()
+                release = self.server.newer_version(UPDATE_AGE_FRESH)["release"]
+                if release is None or release["version"] != data.get("version"):
+                    raise ApiError(409, "That version is no longer the newest. Check again.")
+                try:
+                    self.server.install_update(release)
+                except ValueError as error:
+                    raise ApiError(502, str(error))
+                except (OSError, zipfile.BadZipFile, SyntaxError) as error:
+                    print("Could not install Panelbook %s: %r" % (release["version"], error), flush=True)
+                    raise ApiError(502, "Could not download or save version %s. Panelbook still runs as before." % release["version"])
+                self.json_response({"ok": True})
+                self.server.restart()
                 return
             if path == "/api/update/install":
                 if not self.server.local_mode or not user["is_admin"] or os.name != "nt" or not getattr(sys, "frozen", False) or not PROGRAM_LAYOUT:
@@ -1699,12 +1916,17 @@ def main():
                 url += "#setup=" + server.setup_token
     if local_mode and not args.no_browser:
         threading.Timer(0.6, lambda: webbrowser.open(url)).start()
+    if server.launcher and server.update_checks:
+        threading.Thread(target=server.watch_updates, daemon=True).start()
     try:
         server.serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
         server.server_close()
+    if server.exit_code:
+        time.sleep(0.5)  # Requests that came in just before get their answer.
+        sys.exit(server.exit_code)
 
 
 if __name__ == "__main__":
