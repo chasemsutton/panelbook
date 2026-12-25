@@ -1,3 +1,91 @@
+# Panelbook 1.0.0
+
+Panelbook has a new design, maps of your rooms and your whole house, setup by your own AI agent, and
+a server that updates itself. Everything you had is still there. The first time you open it,
+**What's new** shows where things went and offers a tour on a sample house.
+
+**The panel**
+
+- The breakers look like the ones in your panel, with the amps on the handles. Tandems, double poles
+  and quads each have their real shape.
+- **Layout** and **Circuits** are now together in **Breakers**. **Panel** and **Table** at the top
+  switch between the panel and a list you can search and sort.
+- Tap a breaker for a card with what you can do: its outlets, **Confirm**, **Move** and **More**. Tap
+  again to change its name or amps right there.
+- If you type a new name over a circuit, Panelbook asks whether to rename it or create a new one.
+- Hold a circuit's name to drag it to another breaker, or hold a breaker to move all of it. Panelbook
+  shows how the panel will look, and warns when a breaker is too big for the wire.
+- Every circuit gets an icon from its name, and a color if you want. Mark a breaker as **Spare** or a
+  space as **Blank**. Panels can have 2 to 84 spaces.
+
+**Rooms and the whole house**
+
+- Draw each room with its walls, doors, windows, counters and half walls. Place outlets, switches,
+  lights and devices such as a water heater or an EV charger.
+- **See this wall** shows a wall from the front, with the height of everything on it.
+- Put rooms together floor by floor. Walls you match stay matched: a door you change on one side
+  changes on the other side too. Sheds and other separate buildings work as well.
+- Tap an outlet and everything on its breaker lights up. **All breakers** shows only one breaker.
+- Link switches to the lights and outlets they control, also in another room.
+- All of this is optional. Without any maps, **Outlets** is a table like before.
+
+**Finding and confirming**
+
+- **Find anything** finds rooms, circuits, outlets and breakers in the whole home.
+- **Confirm** helps you check a breaker: switch it off, then tap what lost power, in a list or on the
+  map. "Unverified" is now called **Not confirmed**. What you recorded before is kept.
+
+**Setting up with AI**
+
+- Under **AI access**, make a token for an AI agent you already use, and choose what it may do. From
+  photos of your panel, a floor plan or a video, it can enter the breakers, rooms and outlets.
+- Panelbook keeps a copy of the home from before the agent changes anything.
+
+**Saving**
+
+- Changes are kept when the connection drops, and sent when it is back. Edits made in two places at
+  the same time are combined.
+- Deleting something shows **Undo**, and **Earlier versions** has a copy for each day you changed
+  something.
+
+**On a phone**
+
+- The whole app is made for a phone now, with everything in reach at the bottom of the screen. The
+  keyboard no longer covers what you type in.
+
+**Accounts and servers**
+
+- A server in a container updates itself. New versions install once nobody has used Panelbook for
+  10 minutes, or right away with **Update now** in **Admin settings**. If one doesn't start, the
+  version and the database from before come back. The super admin can switch this off, or choose the
+  Beta channel to get new things sooner.
+- New servers ask for a setup code to create an account. A server that is already running keeps its
+  setting. To change it, use **Require a setup code for new accounts** in **Admin settings**.
+- Share a home by typing the person's exact username. You stay signed in until 30 days after you last
+  used Panelbook.
+
+**Something wrong, or an idea?**
+
+- **Files & account → Report an issue** opens a form on GitHub, with your version and browser filled
+  in. Nothing from your homes is in it.
+
+## How to update
+
+- **Home server:** pull the new image and start the container again, once. In Arcane, redeploy the
+  project. With Docker Compose, run `docker compose pull panelbook` and then
+  `docker compose up -d panelbook`. Your data stays in the `panelbook-data` volume. From then on,
+  Panelbook updates itself. To stay on a fixed version, see
+  [How a container updates itself](https://github.com/chasemsutton/panelbook/blob/main/README-HOSTING.md#how-a-container-updates-itself).
+- **Windows:** choose **Check for updates** in the menu.
+
+Make a backup first if you may want to go back. Older versions can open the database, but they lose
+the rooms, maps and other new details when they save. Reload any Panelbook tab that was open during
+the update.
+
+Hosted image: `ghcr.io/chasemsutton/panelbook:latest`.
+
+---
+
 # Panelbook 0.6.0-alpha.24
 
 **Rooms and maps**

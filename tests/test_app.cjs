@@ -30,7 +30,7 @@ function app(runtime = {}) {
       applyBatch, groupRooms, makePoints, matchingPoints, reviewItems, finishMove,
       buildGrid, buildSlot, compareRow, halfSpace, renderFinder,
       wallLines, freeSpot, crossWall, buildingsOf, frameHouse, tieFor, boxAround, boundsOf, cornersOf, insideOutline, shapeWalls, reshape, moveWall, moveCorner, setWallLength, wallLength, snapSpot, dragSpot, anchorOf, markOf, wallWidth, labelSpot, snapCorner, floorOutline,
-      assertRooms, assertFloors, setRoom, ICONS, iconOf, editLabel, pointName, numberPoint, hasWords, pointWords, kindOf, changeCircuit, fitFloor, toFloor, addMatch, joinGap, turnRooms, linkedRooms, placeRoom, settleFloor, mergeHomes, planMarkup, tokenRights, danger, wireAlert, wireWords, gaugeOptions, changeWithUndo, canUndo,
+      assertRooms, assertFloors, setRoom, ICONS, iconOf, editLabel, pointName, numberPoint, hasWords, pointWords, kindOf, changeCircuit, fitFloor, toFloor, addMatch, joinGap, turnRooms, linkedRooms, placeRoom, settleFloor, mergeHomes, planMarkup, tokenRights, danger, wireAlert, wireWords, gaugeOptions, deviceWords, reportLink, changeWithUndo, canUndo,
       homeRooms:()=>workbook.homes[0].rooms, homePanels:()=>workbook.homes[0].panels,
       plans(rooms,floors=[]) { workbook.homes[0].rooms=rooms;workbook.homes[0].floors=floors; },
       testTapSelection(grid,onSelect) {
@@ -55,8 +55,8 @@ function app(runtime = {}) {
         state=normalizeRatings(panel);otherPanels.forEach(normalizeRatings);workbook.homes[0].panels=[panel,...otherPanels];workbook.homes[0].role=role;
         workbook.selectedPanelId=panel.id;currentUser={username:"tester",isLocal:false};detailCircuitId=panel.circuits[0]?.id;
       },
-      stubRendering() {
-        reviewAssignment=(warnings,apply)=>{if(confirm(warnings.join(" ")))apply();};
+      stubRendering(ask=false) {
+        if(!ask)reviewAssignment=(warnings,apply)=>{if(confirm(warnings.join(" ")))apply();};
         save=renderPanel=renderTotals=renderNavigation=renderPointRows=renderRows=applyTableSearch=applyRole=renderAll=notify=()=>{};
       }
     };`), context);
@@ -1922,4 +1922,49 @@ test("a deletion can be undone until something else changes", () => {
   assert.equal(a.canUndo(), false);
   a.undoMove();
   assert.equal(a.homePanels()[0].circuits.length, 1);
+});
+
+test("a report of an issue has the version and the device, and nothing about the home", () => {
+  const safari = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.1 Mobile/15E148 Safari/604.1";
+  const mac = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15";
+  const chrome = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36";
+  const a = app({ URL, navigator: { userAgent: safari, maxTouchPoints: 5 }, innerWidth: 402, innerHeight: 874 });
+  assert.equal(a.deviceWords(mac), "Mac, Safari 26.0");
+  assert.equal(a.deviceWords(mac, 5), "iPad, Safari 26.0");
+  assert.equal(a.deviceWords(chrome), "Windows, Chrome 143");
+  assert.equal(a.deviceWords(chrome + " Edg/143.0.0.0"), "Windows, Edge 143");
+  assert.equal(a.deviceWords("Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0"), "Linux, Firefox 140");
+  assert.equal(a.deviceWords("something else"), "");
+  const form = "https://github.com/chasemsutton/panelbook/issues/new?template=issue.yml";
+  const url = new URL(a.reportLink(a.reportLink(form, false), false));
+  assert.deepEqual([...url.searchParams], [["template", "issue.yml"], ["setup", "On a server"], ["device", "iPhone, Safari 26.1, 402 × 874"]]);
+  const html = fs.readFileSync(path.join(__dirname, "../program/panelbook.html"), "utf8");
+  assert.ok(html.includes(`id="reportBtn" class="button" href="${form}" target="_blank" rel="noopener noreferrer"`));
+  const fields = fs.readFileSync(path.join(__dirname, "../.github/ISSUE_TEMPLATE/issue.yml"), "utf8");
+  for (const id of ["version", "setup", "device"]) assert.match(fields, new RegExp(`- type: input\\r?\\n    id: ${id}\\b`));
+});
+
+test("a new name typed over a circuit can rename it instead of taking it off its breaker", () => {
+  const a = app(), p = panel(), dialog = a.document.getElementById("reviewDialog"), [old] = p.circuits;
+  const button = id => Object.assign(a.document.getElementById(id), { classList: { toggle() {} } });
+  let close;
+  Object.assign(dialog, { addEventListener(type, run) { close = run; }, showModal() {} });
+  for (const id of ["reviewConfirm", "reviewRename"]) button(id);
+  a.configure(p); a.stubRendering(true);
+  const key = old.assignment, linked = p.points.filter(q => q.circuitId === old.id).length;
+  const type = name => a.commitName({ value: name, closest: () => ({ dataset: { key } }), setAttribute() {}, removeAttribute() {}, parentElement: { querySelector: () => ({}) } });
+  const answer = value => { dialog.returnValue = value; close(); };
+  const was = old.name, all = p.circuits.length;
+  type("Something else");
+  assert.equal(a.document.getElementById("reviewTitle").textContent, `Rename “${was}”?`);
+  assert.equal(a.document.getElementById("reviewRename").hidden, false);
+  answer("cancel");
+  assert.deepEqual([old.name, old.assignment, p.circuits.length], [was, key, all]);
+  type("Something else");
+  answer("rename");
+  assert.deepEqual([old.name, old.assignment, p.circuits.length], ["Something else", key, all]);
+  assert.equal(p.points.filter(q => q.circuitId === old.id).length, linked);
+  type("Another one");
+  answer("confirm");
+  assert.deepEqual([old.name, old.assignment, p.circuits.length, p.circuits[all].name, p.circuits[all].assignment], ["Something else", "", all + 1, "Another one", key]);
 });

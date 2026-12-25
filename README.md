@@ -60,6 +60,10 @@ Imported homes are added to the workspace; existing homes stay. A panel export c
 
 The first time you open version 1.0.0 or later with an account from before it, a few pages show where everything went and what is new. The last one offers a tour of the room and house maps on a sample house. Nothing you do on the tour is saved, and your own home stays as it is. **Files & account → What's new** opens the pages again.
 
+## Report an issue
+
+Something doesn't work, or you have an idea? **Files & account → Report an issue** opens [a form on GitHub](https://github.com/chasemsutton/panelbook/issues/new?template=issue.yml) in a new tab. You need a free GitHub account. The version, your browser and whether Panelbook runs on a server are filled in, and you see them before you send anything. Nothing from your homes is included. Everyone can read reports, so leave out passwords, codes and addresses.
+
 ## Accounts and sharing
 
 The first login is the super admin. In **Admin settings**, they can assign or remove ordinary admins. Admins can create and delete standard users, reset their passwords, and make setup codes: a one-time code works for one account, and an unlimited-use code works until it is revoked.

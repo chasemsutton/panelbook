@@ -1322,14 +1322,27 @@
     }
     notify("Change undone.",true);
   }
-  function reviewAssignment(warnings, apply) {
-    const dialog = el("reviewDialog");
+  function renameCircuit(id, name) {
+    const c = circuitFor(id);
+    if (c) { c.name = name; renderAll(); }
+  }
+  // A new name typed over a circuit can be meant for that circuit, so there it can also be renamed.
+  function reviewAssignment(warnings, apply, typed) {
+    const dialog = el("reviewDialog"), confirm = el("reviewConfirm"), rename = el("reviewRename");
+    el("reviewTitle").textContent = typed ? `Rename ${typed.from}?` : "Review assignment";
     el("reviewWarnings").innerHTML = warnings.map(w=>`<li>${escapeHTML(w)}</li>`).join("");
+    el("reviewNote").textContent = typed ? `Renaming it to “${typed.name}” keeps its wire and outlets.` :
+      "Breaker ratings will stay in place. Verify the actual wiring and breaker labels before making physical changes.";
+    confirm.textContent = typed ? "Create new circuit" : "Record change";
+    confirm.classList.toggle("primary",!typed);
+    rename.hidden = !typed;
     dialog.returnValue = "";
     dialog.addEventListener("close",()=>{
       if (dialog.returnValue==="confirm") apply();
+      if (typed && dialog.returnValue==="rename") renameCircuit(typed.id,typed.name);
     },{once:true});
     dialog.showModal();
+    if (typed) rename.focus();
   }
   function assignCircuit(c, key, create=false) {
     if (!c || home().role === "viewer" || key === c.assignment) return;
@@ -1346,7 +1359,7 @@
       const amps = state.ratings[to], previous = item.amps || item.previousAmps;
       const name = item.name || "Unnamed circuit";
       if (!checkFeeder(item,to,amps)) return;
-      if (!to && other) warnings.push(`${name} will be unassigned. Its record and outlets will be kept.`);
+      if (!to && other) warnings.push(`${create ? "With a new circuit, " : ""}${name} will be unassigned. Its record and outlets will be kept.`);
       if (!to) continue;
       if (previous && previous !== amps) {
         warnings.push(`${name} moves from ${previous} A to ${amps ? amps+" A" : "an unknown rating"} on breaker ${to}.`);
@@ -1361,7 +1374,7 @@
         key ? `${c.name || "Circuit"} assigned to breaker ${key}.` : "Circuit unassigned.");
     }
     if (!warnings.length) return apply();
-    reviewAssignment(warnings,apply);
+    reviewAssignment(warnings,apply,create && other && {id:other.id,from:other.name ? `“${other.name}”` : "this circuit",name:c.name});
   }
   // The spaces two breakers trade, or null without enough room for both of them whole.
   function tradedSpaces(from, to) {
@@ -6885,8 +6898,22 @@
     showUpdate(serverUpdate);
     showUpdateProblem(problem);
   }
+  // An issue goes to GitHub, on a form that has the version and the device filled in. Nothing about the home or its address is in it.
+  function deviceWords(agent,fingers=0) {
+    const first=list=>list.find(([,look])=>look.test(agent)),version=look=>look?.[1].exec(agent)?.[1];
+    // An iPad says that it is a Mac, but no Mac has a screen for fingers.
+    const system=/Macintosh/.test(agent)&&fingers>1?"iPad":first([["iPhone",/iPhone/],["iPad",/iPad/],["Android",/Android/],["Windows",/Windows/],["Mac",/Macintosh/],["Linux",/Linux|X11/]])?.[0];
+    const browser=first([["Edge",/Edg(?:iOS|A)?\/(\d+)/],["Opera",/OP(?:R|T)\/(\d+)/],["Firefox",/(?:Firefox|FxiOS)\/(\d+)/],["Samsung Internet",/SamsungBrowser\/(\d+)/],["Chrome",/(?:Chrome|CriOS)\/(\d+)/],["Safari",/Version\/(\d+(?:\.\d+)?).*Safari/]]);
+    return [system,browser&&`${browser[0]} ${version(browser)}`].filter(Boolean).join(", ");
+  }
+  function reportLink(link,local) {
+    const url=new URL(link),device=deviceWords(navigator.userAgent,navigator.maxTouchPoints);
+    for(const [name,value] of Object.entries({version:currentVersion,setup:local?"On this computer":"On a server",device:[device,`${innerWidth} × ${innerHeight}`].filter(Boolean).join(", ")}))if(value)url.searchParams.set(name,value);
+    return url.href;
+  }
   function showAccountControls(status) {
     csrfToken=status.csrf;currentUser=status.user;currentVersion=status.version;requireSetupCode=!!status.requireSetupCode;
+    el("reportBtn").onclick=()=>{el("reportBtn").href=reportLink(el("reportBtn").href,status.localMode);};
     el("brandSubtitle").textContent=`Residential panel directory · v${status.version}`;
     el("signedInAs").textContent=currentUser.isLocal?"Local only":currentUser.username;
     if(!serverUpdate)el("updateHeading").textContent=`Panelbook ${status.version}`;
@@ -7575,7 +7602,7 @@ Send it with every request as the header "Authorization: Bearer <token>". Also s
       event.preventDefault();
     },{passive:false});
     el("documentActions").addEventListener("click",e=>{
-      if(!e.target.closest("button"))return;
+      if(!e.target.closest("button,a"))return;
       setMobileMenu(false);
       // On a phone the buttons at the top of the page are in here instead.
       const press=e.target.closest("[data-press]")?.dataset.press;
@@ -7673,14 +7700,15 @@ Send it with every request as the header "Authorization: Bearer <token>". Also s
     const word = id || (state.circuits.some(c=>normalizeSearch(c.name)===normalizeSearch(name)) ? "" : normalizeSearch(name));
     if (!current && (word==="spare" || word==="blank" && /^\d+$/.test(key))) { setUnused(key,word); return; }
     if (id==="rename" && current && name && home().role!=="viewer") {
-      current.name = name;
-      renderAll();
+      renameCircuit(current.id,name);
       return;
     }
     const matches = state.circuits.filter(c=>normalizeSearch(c.name)===normalizeSearch(name));
     if (!id && matches.length>1) {notify("Choose a matching circuit from the list.");return;}
     const choice = id ? circuitFor(Number(id)) : matches[0];
     if (choice) assignCircuit(choice,key);
+    // What feeds a subpanel can't leave its breaker, so a new name is always for the circuit itself.
+    else if (name && current && home().role!=="viewer" && feederChildren(state.id,current.id).length) renameCircuit(current.id,name);
     else if (name) assignCircuit(newCircuit(name,key),key,true);
   }
   function moveTo(key, target, mode) {

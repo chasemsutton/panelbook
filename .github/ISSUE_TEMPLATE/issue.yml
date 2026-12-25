@@ -1,0 +1,35 @@
+name: Report an issue
+description: Something doesn't work, looks wrong or is confusing, or you have an idea.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Everyone can read this.** Leave out passwords, setup codes, API tokens, addresses and names, and check your screenshots for them too.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What you did, what you expected, and what you got instead. An idea is welcome too.
+      placeholder: I tapped a breaker, chose … and then …
+    validations:
+      required: true
+  - type: textarea
+    id: pictures
+    attributes:
+      label: Screenshots
+      description: Optional. Paste them here or drag them in.
+  - type: input
+    id: version
+    attributes:
+      label: Panelbook version
+      description: Filled in if you came here from Panelbook. It is also at the bottom of its menu.
+  - type: input
+    id: setup
+    attributes:
+      label: Where Panelbook runs
+      placeholder: Windows app, or a server
+  - type: input
+    id: device
+    attributes:
+      label: Your device and browser
+      placeholder: iPhone, Safari

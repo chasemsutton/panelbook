@@ -67,7 +67,8 @@ h2 { font-size:18px; letter-spacing:-.035em; line-height:1.25 }
 .message button { pointer-events:auto; margin:-8px -8px -8px 14px; padding:8px 12px; color:#d7ceff; font-weight:700 }
 .review-head { display:flex; align-items:center; gap:10px }
 .review-head svg { width:25px; height:25px; color:#ad530a }
-#reviewTitle { margin:0 }
+#reviewTitle { margin:0; overflow-wrap:anywhere }
+#reviewNote { overflow-wrap:anywhere }
 #reviewWarnings { margin:18px 0; padding:0; list-style:none; border:1px solid #f0d3a1; background:#fff8e9; color:#713800; font-weight:600; border-radius:10px; overflow-wrap:anywhere }
 #reviewWarnings li { padding:12px 14px }
 #reviewWarnings li+li { border-top:1px solid #f0d3a1 }
@@ -247,6 +248,9 @@ body[data-role="viewer"] #panelName,body[data-role="viewer"] #spaceCount,body[da
 .menu-list .phone-row { display:none }
 [hidden]+.phone-row+.button { border-top:0 }
 .menu-list .tag { margin-left:auto }
+#reportBtn { color:inherit; text-decoration:none }
+#reportBtn svg { width:17px; margin-left:auto }
+@media (hover:hover) { #reportBtn:hover { color:#5135ae; background:#f8f6ff } }
 .auto-close-control { display:flex; align-items:center; gap:9px; padding:10px 14px; font-size:13.5px; cursor:pointer }
 .menu-note { display:grid; gap:2px; padding:7px 14px 5px; color:var(--muted); font-size:12px; overflow-wrap:anywhere }
 
@@ -882,15 +886,17 @@ dialog:focus { outline:none }
   .view-bar #undoMove:not([hidden])~#aiStat span { display:none }
   /* The menu holds everything that is spread over the page on a wide screen. */
   .mobile-backdrop { background:#1e1d2170; animation:appear .2s }
-  .actions { position:fixed; inset:auto 0 0; width:auto; max-height:88dvh; padding:16px 14px calc(16px + env(safe-area-inset-bottom)); border-radius:30px 30px 0 0; box-shadow:none; animation:sheet .28s cubic-bezier(.2,.8,.3,1) }
-  .menu-open .actions { gap:12px }
+  .actions { position:fixed; inset:auto 0 0; width:auto; max-height:90dvh; padding:14px 14px calc(12px + env(safe-area-inset-bottom)); border-radius:30px 30px 0 0; box-shadow:none; animation:sheet .28s cubic-bezier(.2,.8,.3,1) }
+  /* On an iPhone, all of it fits above Safari's address without scrolling. */
+  .menu-open .actions { gap:10px }
   .menu-tiles { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:9px }
-  .menu-tiles button { display:grid; align-content:space-between; justify-items:start; gap:12px; min-height:92px; padding:14px 13px; border-radius:20px; background:var(--paper); font-size:14px; font-weight:620; line-height:1.2; text-align:left }
+  .menu-tiles button { display:grid; align-content:space-between; justify-items:start; gap:8px; min-height:84px; padding:12px 13px; border-radius:20px; background:var(--paper); font-size:14px; font-weight:620; line-height:1.2; text-align:left }
   .menu-tiles svg { width:25px; height:25px; color:var(--focus) }
   .menu-list { border-radius:18px }
   .menu-list .phone-row { display:flex }
   #apiAccessBtn { display:none }
-  .menu-list .button { min-height:50px; font-size:15px }
+  .menu-list .button { min-height:45px; font-size:15px }
+  .menu-note { grid-auto-flow:column; justify-content:space-between; gap:16px; padding-block:2px }
 
   .workspace { gap:22px }
   .panel-area { margin-inline:-1px }
@@ -988,8 +994,8 @@ dialog:focus { outline:none }
   .breaker-sheet>header { padding-block:18px 16px }
   .field :is(input,select) { font-size:16px }
   .dialog-actions .button { flex:1; min-height:46px; font-size:14px }
-  #matchDialog .dialog-actions { flex-direction:column-reverse }
-  #matchDialog .dialog-actions .button { flex:none }
+  #matchDialog .dialog-actions,#reviewDialog .dialog-actions:has(#reviewRename:not([hidden])) { flex-direction:column-reverse }
+  #matchDialog .dialog-actions .button,#reviewDialog .dialog-actions:has(#reviewRename:not([hidden])) .button { flex:none }
   .dialog-field input,.dialog-field select { height:46px }
   /* Searching fills the screen. The field stays in place at the top, and the list can scroll clear of a keyboard. */
   :is(#finder,#existing) { height:100dvh; max-height:none; margin:0; border-radius:0; padding:calc(12px + env(safe-area-inset-top)) 14px 0 }
