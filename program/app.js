@@ -5929,8 +5929,11 @@
       else if(to===""){tableOnly=null;applyTableSearch("points");}
     };
     el("organizeBtn").onclick=()=>openPicker(true);
-    el("picker").onclose=()=>{if(!el("picker").open)draft=pickMap=null;};
+    el("picker").onclose=()=>{if(!el("picker").open){draft=pickMap=null;delete el("picker").dataset.typing;}};
     wirePickMap();
+    // Which field the keyboard is for. This stays until the keyboard is gone: when a tap on an outlet takes the focus away,
+    // nothing may move under the finger.
+    for(const id of ["targetRoom","pickerName","pickSearch"])el(id).onfocus=()=>{el("picker").dataset.typing=id==="pickSearch"?"search":"name";};
     el("pickSearch").oninput=el("pickFilter").onchange=renderPicker;
     el("pickAdd").onclick=()=>editPoint();
     el("pickGroups").onclick=e=>{
@@ -6621,6 +6624,7 @@ Send it with every request as the header "Authorization: Bearer <token>". Also s
     if(styles.getPropertyValue("--keys")!==keys){
       styles.setProperty("--keys",keys);
       if(keys==="0px")styles.removeProperty("--seen");else styles.setProperty("--seen",Math.floor(view.height)+"px");
+      document.body.classList.toggle("keys-up",keys!=="0px");
       // A sheet gets shorter to stay above the keyboard, so keep the field in view.
       if(keys!=="0px" && document.activeElement?.closest("dialog[open]"))document.activeElement.scrollIntoView({block:"nearest"});
     }

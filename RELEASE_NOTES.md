@@ -1,3 +1,15 @@
+# Panelbook 0.6.0-beta.18
+
+**On an iPhone**
+
+- Searching in **Set rooms** or **Assign outlets**, or typing a room or a new circuit's name
+  there, no longer moves the top of the sheet above the screen. The sheet gets shorter to fit
+  above the keyboard, and what you aren't using hides until the keyboard is gone.
+
+Hosted beta image: `ghcr.io/chasemsutton/panelbook:beta`. Redeploy to update.
+
+---
+
 # Panelbook 0.6.0-beta.17
 
 **Rooms and maps**

@@ -1006,6 +1006,11 @@ dialog:focus { outline:none }
   .filters { flex-wrap:wrap; gap:6px }
   .filters input,.filters select { font-size:13px; padding:8px }
   #picker,#finder,#existing { width:100% }
+  /* It has a height of its own, so it also has to be told to end below the top of the screen. What isn't about the field
+     someone types in makes room for the outlets then. */
+  #picker { max-height:min(94dvh,var(--seen,100dvh) - 8px) }
+  .keys-up #picker[data-typing="search"] :is(.modal-heading,#roomField,#newCircuitField,#pickFilter,#pickAdd) { display:none }
+  .keys-up #picker[data-typing="name"] #pickFilters { display:none }
   #picker header,#picker footer { padding:13px }
   #picker .modal-heading { margin-bottom:10px }
   #pickerTitle { font-size:20px }
