@@ -212,6 +212,9 @@ body[data-role="viewer"] #panelName,body[data-role="viewer"] #spaceCount,body[da
 .round svg { width:15px; height:15px; stroke-width:2.6 }
 .chip { min-height:36px; padding:6px 13px; border-radius:12px; background:#ffdf9e; color:#5d3c00; font-size:13.5px; font-weight:600; white-space:nowrap }
 @media (hover:hover) { .chip:hover { background:#ffd27a } }
+.chip.ai { display:inline-flex; align-items:center; gap:6px; background:var(--tint); color:var(--focus) }
+.chip.ai svg { width:17px; height:17px; stroke-width:2 }
+@media (hover:hover) { .chip.ai:hover { background:#e3dbff } }
 
 /* The bar with the logo, the sections and the menu. */
 .brand,.mobile-tabs,.mobile-tabs button,.save-state,.page-heading,.context button,.view-bar,.mapping,.balance-heading,.leg-line,.modal-heading { display:flex; align-items:center }
@@ -241,6 +244,8 @@ body[data-role="viewer"] #panelName,body[data-role="viewer"] #spaceCount,body[da
 .menu-list .button { justify-content:start; gap:13px; width:100%; min-height:46px; padding:6px 14px; border:0; border-radius:0; background:none; box-shadow:none; font-size:14px; font-weight:550 }
 .menu-list>:not([hidden])~.button { border-top:1px solid var(--line) }
 .menu-list .button svg { color:var(--muted) }
+.menu-list .phone-row { display:none }
+[hidden]+.phone-row+.button { border-top:0 }
 .menu-list .tag { margin-left:auto }
 .auto-close-control { display:flex; align-items:center; gap:9px; padding:10px 14px; font-size:13.5px; cursor:pointer }
 .menu-note { display:grid; gap:2px; padding:7px 14px 5px; color:var(--muted); font-size:12px; overflow-wrap:anywhere }
@@ -797,7 +802,7 @@ dialog:focus { outline:none }
   .workspace { grid-template-columns:minmax(0,1fr) }
   .side-area { position:static; max-height:none; overflow:visible; margin:0; padding:0 }
   /* The card lies over the bottom of the page. What was tapped scrolls clear of it. */
-  .inspector { position:fixed; z-index:28; inset:auto max(8px,50vw - 260px) calc(8px + env(safe-area-inset-bottom)); border-radius:30px; box-shadow:0 14px 46px #1e1d2157,0 0 0 1px #1e1d210f; animation:rise .22s cubic-bezier(.2,.8,.3,1) }
+  .inspector { position:fixed; z-index:28; inset:auto max(8px,50vw - 260px) calc(8px + env(safe-area-inset-bottom)); border-radius:30px; box-shadow:0 0 0 1px #1e1d211a,0 -10px 18px #1e1d2129,0 1px 7px #1e1d2140; animation:rise .22s cubic-bezier(.2,.8,.3,1) }
   #connected { display:none }
   .breaker-row { scroll-margin-block:14px calc(var(--sheet,0px) + 22px) }
   .breaker-row:has(.matches:not([hidden])) { z-index:10 }
@@ -808,12 +813,20 @@ dialog:focus { outline:none }
   .directory-search { grid-template:"search add" "options options" / minmax(0,1fr) auto }
   .table-options label { flex:1; font-size:13px; gap:7px }
 }
+/* Only what is open scrolls, not the page behind it. */
+.app-dialog,.plan-dialog,.actions { overscroll-behavior:contain }
+@media screen and (max-width:860px), screen and (pointer:coarse) {
+  :root:has(dialog[open]),:root:has(.menu-open) { overflow:hidden }
+}
 @media screen and (max-width:700px) {
-  /* The sections float at the bottom, and the page fades out under them. */
+  /* The sections float at the bottom. On an iPhone, Safari draws nothing fixed below the line just above its
+     floating address, but does show the page there. So shadows end before that line, and nothing fades out into it. */
   :root { --tabbar:calc(70px + max(12px,env(safe-area-inset-bottom))) }
-  body { padding-bottom:var(--tabbar) }
-  body:not(.locked)::after { content:""; position:fixed; z-index:20; inset:auto 0 0; height:calc(var(--tabbar) + 20px); background:linear-gradient(#f4f3f100,var(--paper) 72%); pointer-events:none }
-  .mobile-tabs { position:fixed; z-index:22; inset:auto 16px max(12px,env(safe-area-inset-bottom)); display:grid; grid-template-columns:1fr 1fr; gap:4px; margin:0; padding:6px; border-radius:25px; background:var(--rail); box-shadow:0 12px 34px #1e1d214d }
+  body { padding-bottom:var(--tabbar); min-height:100dvh; background:var(--paper) }
+  /* An open sheet or editor goes on below that line as a part of the page. Past the end of the page, the root shows. */
+  :root:has(.sheet-foot:not([hidden])) { background:white }
+  .sheet-foot { position:absolute; z-index:30; inset-inline:0; height:120px; background:white; animation:appear .2s }
+  .mobile-tabs { position:fixed; z-index:22; inset:auto 16px max(12px,env(safe-area-inset-bottom)); display:grid; grid-template-columns:1fr 1fr; gap:4px; margin:0; padding:6px; border-radius:25px; background:var(--rail); box-shadow:0 0 0 1px #ffffff2b,0 2px 10px #1e1d2159 }
   .locked>.mobile-tabs { display:none }
   .mobile-tabs button { justify-content:center; min-height:46px; padding:0; border-radius:19px; font-size:14px }
   .mobile-tabs button svg { width:21px; height:21px }
@@ -837,6 +850,10 @@ dialog:focus { outline:none }
   .view-bar { margin:0 7px 14px }
   .view-bar .button { min-height:40px; padding-inline:12px }
   .view-bar #undoMove { font-size:0; gap:0; padding:0; width:40px }
+  .view-bar { gap:8px }
+  .view-bar .chip { padding-inline:11px }
+  /* With the undo button there, only the star fits. */
+  .view-bar #undoMove:not([hidden])~#aiStat span { display:none }
   /* The menu holds everything that is spread over the page on a wide screen. */
   .mobile-backdrop { background:#1e1d2170; animation:appear .2s }
   .actions { position:fixed; inset:auto 0 0; width:auto; max-height:88dvh; padding:16px 14px calc(16px + env(safe-area-inset-bottom)); border-radius:30px 30px 0 0; box-shadow:none; animation:sheet .28s cubic-bezier(.2,.8,.3,1) }
@@ -845,6 +862,8 @@ dialog:focus { outline:none }
   .menu-tiles button { display:grid; align-content:space-between; justify-items:start; gap:12px; min-height:92px; padding:14px 13px; border-radius:20px; background:var(--paper); font-size:14px; font-weight:620; line-height:1.2; text-align:left }
   .menu-tiles svg { width:25px; height:25px; color:var(--focus) }
   .menu-list { border-radius:18px }
+  .menu-list .phone-row { display:flex }
+  #apiAccessBtn { display:none }
   .menu-list .button { min-height:50px; font-size:15px }
 
   .workspace { gap:22px }
@@ -861,7 +880,9 @@ dialog:focus { outline:none }
   .right .num { margin:0 auto 0 0 }
   .label-wrap { order:1; flex:1 0 100% }
   .label-wrap small span { display:none }
-  .double .tile { padding-block:12px 12px }
+  /* Two spaces leave room to spare. The name is in the middle of what is left below the icon. */
+  .double .tile { align-content:flex-start; padding-block:12px 0 }
+  .double .label-wrap { display:grid; grid-template-columns:minmax(0,1fr); align-content:center; min-height:calc(100% - 22px) }
   .slot-name:not(:focus)+.wrapped-name:not(:empty) { font-size:14.5px; line-height:1.17; text-wrap:balance }
   .double .slot-name:not(:focus)+.wrapped-name:not(:empty) { -webkit-line-clamp:3 }
   .half-space .tile { flex-wrap:nowrap; align-items:center; gap:4px; padding:0 11px 0 10px }
@@ -922,6 +943,7 @@ dialog:focus { outline:none }
   #circuitTable .line-key { padding-inline:2px; letter-spacing:-.02em }
 
   .room-tools { flex-wrap:wrap }
+  .room-tools #organizeBtn:disabled { display:none }
   #addPointBtn { width:44px; padding:0; gap:0; font-size:0 }
   #addPointBtn svg { width:21px; height:21px; stroke-width:2.2 }
   #roomFind { max-width:none; margin-bottom:12px }
@@ -929,13 +951,22 @@ dialog:focus { outline:none }
   .only-acts .button { flex:1 }
   #tableOnly { flex-wrap:wrap }
 
-  /* Dialogs come up from the bottom. */
-  .app-dialog,.app-dialog.breaker-sheet { width:100%; max-width:none; max-height:92dvh; margin:auto 0 0; border-radius:28px 28px 0 0; padding:22px 18px calc(18px + env(safe-area-inset-bottom)) }
+  /* Dialogs come up from the bottom, and stay above a keyboard. */
+  .app-dialog,.app-dialog.breaker-sheet { width:100%; max-width:none; max-height:min(92dvh,var(--seen,100dvh) - 8px); margin:auto 0 var(--keys,0px); transition:margin-bottom .18s; border-radius:28px 28px 0 0; padding:22px 18px calc(18px + env(safe-area-inset-bottom)) }
   .app-dialog.breaker-sheet { padding:0 0 calc(18px + env(safe-area-inset-bottom)) }
   .breaker-sheet>header { padding-block:18px 16px }
   .field :is(input,select) { font-size:16px }
   .dialog-actions .button { flex:1; min-height:46px; font-size:14px }
   .dialog-field input,.dialog-field select { height:46px }
+  /* Searching fills the screen. The field stays in place at the top, and the list can scroll clear of a keyboard. */
+  #finder { height:100dvh; max-height:none; margin:0; border-radius:0; padding:calc(12px + env(safe-area-inset-top)) 14px 0 }
+  #finder[open] { display:grid; gap:0 10px; align-items:center; grid-template:"field done" auto "list list" minmax(0,1fr) / minmax(0,1fr) auto }
+  #finder.review[open] { gap:12px 10px; grid-template:"title done" auto "field field" auto "list list" minmax(0,1fr) / minmax(0,1fr) auto }
+  #finder .modal-heading { display:contents }
+  #finder:not(.review) h2 { position:absolute; clip-path:inset(50%) }
+  #finder .button { grid-area:done; min-height:46px }
+  #findText { grid-area:field; min-height:46px; font-size:16px }
+  #findResults { grid-area:list; align-self:stretch; max-height:none; margin-inline:-6px; padding-bottom:calc(var(--keys,0px) + 16px + env(safe-area-inset-bottom)) }
 }
 @media screen and (max-width:380px) {
   .panel-grid { --case:54px; --lever:54px; --rail:6px }
@@ -947,7 +978,7 @@ dialog:focus { outline:none }
 }
 @media screen and (max-height:500px) and (max-width:860px) { .inspector { inset:auto 8px 8px auto; width:min(430px,60vw) } }
 @media screen and (max-width:700px) {
-  .app-dialog { margin:auto 0 0; border-radius:20px 20px 0 0 }
+  .app-dialog { border-radius:20px 20px 0 0 }
   .filters { flex-wrap:wrap; gap:6px }
   .filters input,.filters select { font-size:13px; padding:8px }
   #picker,#finder { width:100% }
@@ -1288,6 +1319,13 @@ circle.plan-join.off { fill:#cf8a1f }
 .join-row span small { display:block }
 .join-row select { min-height:39px; border:1px solid #dddad8; border-radius:9px; padding:5px 8px; font-size:16px; color:var(--ink); background:white }
 .join-row .icon-btn { width:38px; min-height:38px; font-size:20px }
+/* What an AI agent could do here */
+.ai-card { position:relative; grid-column:1/-1; display:flex; align-items:flex-start; gap:14px; padding:16px; border-radius:16px; background:var(--tint) }
+.ai-mark { flex:none; display:grid; place-items:center; width:44px; height:44px; border-radius:13px; background:var(--focus); color:white }
+.ai-mark svg { width:25px; height:25px }
+.ai-card strong { display:block; padding-right:30px; font-size:16px; letter-spacing:-.02em }
+.ai-card p { max-width:56ch; margin:3px 0 12px; color:#4b4658; font-size:13.5px }
+.ai-card .icon-btn { position:absolute; top:8px; right:8px; width:38px; height:38px; border:0; background:none; box-shadow:none; color:#5d5670; font-size:22px }
 .house-card { grid-column:1/-1; flex-direction:row; align-items:center; gap:14px }
 .house-card .room-thumb { width:min(46%,300px); flex:none; margin:0 }
 .house-card .room-thumb>svg:not(.plan) { width:30px; height:30px }
@@ -1311,7 +1349,7 @@ circle.plan-join.off { fill:#cf8a1f }
   .plan-dialog { --under:calc(max(264px,31dvh) + env(safe-area-inset-bottom)) }
   .plan-dialog[open] { grid-template:auto minmax(0,1fr) auto / minmax(0,1fr) }
   .plan-dialog header { padding:9px }
-  .plan-dialog>div:last-child { grid-area:3/1; border-left:0; border-top:1px solid var(--line); padding:12px 14px calc(12px + env(safe-area-inset-bottom)); height:var(--under) }
+  .plan-dialog>div:last-child { grid-area:3/1; border-left:0; border-top:1px solid var(--line); padding:12px 14px calc(12px + var(--keys,0px) + env(safe-area-inset-bottom)); height:var(--under) }
   .plan-dialog .plan-tools { align-self:start; height:68px; border-bottom:1px solid var(--line); background:white; z-index:1 }
   .plan-dialog.snug { --under:calc(236px + env(safe-area-inset-bottom)) }
   .plan-dialog.tooled>div:last-child { margin-top:68px; height:calc(var(--under) - 68px); border-top:0 }
@@ -1351,6 +1389,7 @@ dialog[open]::backdrop { animation:appear .2s }
 .plan-dialog.editing .plan-tools { animation:appear .2s }
 @media screen and (max-width:700px) {
   .app-dialog[open] { animation:sheet .28s cubic-bezier(.2,.8,.3,1) }
+  .app-dialog.still[open] { animation:appear .16s }
   .plan-dialog[open] { animation:page .24s cubic-bezier(.2,.8,.3,1) }
 }
 @media (prefers-reduced-motion:reduce) { *,*::before,*::after,::backdrop { animation:none!important; transition:none!important } }

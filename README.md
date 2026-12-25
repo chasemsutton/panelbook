@@ -117,7 +117,7 @@ The app has account passwords, session cookies, roles, and CSRF protection. HTTP
 
 An AI agent can fill in the panel, outlets and room plans for you, working from a photo of the panel, a video walkthrough and a map view of the house.
 
-1. Open **Files & account → AI access**. Name the token, choose what it may do, and choose **Make token**.
+1. Open **Files & account → AI access**, or **AI setup** next to what there is to review. Name the token, choose what it may do, and choose **Make token**.
 2. Choose **Copy instructions** and paste them into your agent, along with your photos, video and map view. The token is only shown once.
 3. Keep Panelbook open if you like. The agent's changes appear within a few seconds.
 

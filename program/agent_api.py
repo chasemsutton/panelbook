@@ -22,7 +22,7 @@ KINDS = {"outlet": "Outlet", "switch": "Switch", "light": "Light", "other": "Dev
 ICONS = {
     "ev-charger": "EV charger", "water-heater": "Water heater", "dishwasher": "Dishwasher", "disposal": "Disposal", "range": "Range",
     "oven": "Oven", "range-hood": "Range hood", "microwave": "Microwave", "refrigerator": "Refrigerator", "washer": "Washer",
-    "dryer": "Dryer", "air-conditioner": "Air conditioner", "furnace": "Furnace", "heater": "Heater", "fan": "Fan",
+    "dryer": "Dryer", "air-conditioner": "Air conditioner", "heat-pump": "Heat pump", "furnace": "Furnace", "heater": "Heater", "fan": "Fan",
     "smoke-alarm": "Smoke alarm", "door-opener": "Door opener", "pump": "Pump", "hot-tub": "Hot tub"}
 # A circuit can also be a kind of room or place. The app picks one from its name unless someone chose another.
 CIRCUIT_ICONS = {
@@ -2692,7 +2692,7 @@ only send it when the user says so or the video shows it. A switch and what it t
 `"switched_by": ["Lamp switch"], "bottom": {}`. `"bottom": null` makes the whole outlet one again. Leave `bottom` out for an ordinary outlet.
 
 A device of kind `other` can also have an `icon`: `ev-charger`, `water-heater`, `dishwasher`, `disposal`, `range`,
-`oven`, `range-hood`, `microwave`, `refrigerator`, `washer`, `dryer`, `air-conditioner`, `furnace`, `heater`, `fan`,
+`oven`, `range-hood`, `microwave`, `refrigerator`, `washer`, `dryer`, `air-conditioner`, `heat-pump`, `furnace`, `heater`, `fan`,
 `smoke-alarm`, `door-opener`, `pump`, `hot-tub`. Without a name it then goes by its icon, as in "Kitchen dishwasher",
 so only add a name if that isn't enough. Leave `icon` out for anything else, and put what it is in `name`.
 

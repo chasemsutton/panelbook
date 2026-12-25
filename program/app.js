@@ -712,7 +712,14 @@
     el("signInName").value=currentUser.username;
     el("signInPassword").value=el("signInError").textContent="";
     el("signInText").textContent=unsavedEdits()?"You were signed out. Your changes are kept and save as soon as you’re back in.":"You were signed out. Sign in to pick up where you left off.";
+    toType(dialog);
     dialog.showModal();
+  }
+  // Before opening a sheet with a field to type in right away. Safari on an iPhone scrolls to where the field is at that
+  // moment, so the sheet can't slide in from below then: its top would end up above the screen.
+  function toType(dialog) {
+    dialog.classList.add("still");
+    dialog.addEventListener("close",()=>dialog.classList.remove("still"),{once:true});
   }
   // True when this browser is still signed in as the same person.
   async function checkSession() {
@@ -1548,6 +1555,7 @@
     el("roomTotal").textContent = [rooms&&rooms+" room"+(rooms===1?"":"s"),free&&free+" without a breaker"].filter(Boolean).join(" · ");
     el("reviewStat").hidden = !review;
     el("reviewStat").textContent = review+" to review";
+    el("aiStat").hidden = !(suggestsAi() && (empty || review));
     renderWhere();
     el("wireAlerts").innerHTML = state.circuits.filter(danger).map(c=>
       `<div><button data-alert="${escapeHTML(c.assignment)}">⚠ ${escapeHTML(c.assignment)} · ${escapeHTML(c.name || "Unnamed circuit")}: ${wireAlert(c,c.amps)}</button>${home().role==="viewer"?"":`<button data-dismiss="${c.id}" aria-label="Dismiss the warning for ${escapeHTML(c.name || "this circuit")}">Dismiss</button>`}</div>`).join("");
@@ -1772,7 +1780,7 @@
     state.nextCircuitId++;
     renderAll();
     // A phone's table only shows what there is. Its rows are filled in on their own sheet.
-    if (phone.matches) { openCircuitDetail(id); el("detailName").focus(); }
+    if (phone.matches) { toType(el("circuitDetailDialog")); openCircuitDetail(id); el("detailName").focus({preventScroll:true}); }
     else el("circuitRows").querySelector(`[data-circuit-id="${id}"] [data-field="name"]`)?.focus();
   }
   // The face of a wall plate, drawn inside its 28 by 28 outline.
@@ -1798,6 +1806,7 @@
     plus:"M5 12h14M12 5v14",dash:"M6 12h12",check:"M4 12l5 5L20 6",
     panel:"M5 3h14v18H5zM12 3v18M5 9h14M5 15h14",
     bolt:"M14 2 4 14h7l-1 8 10-12h-7z",
+    ai:"M10 4l2.3 5.7L18 12l-5.7 2.3L10 20l-2.3-5.7L2 12l5.7-2.3zM18.5 3v4.4M16.3 5.2h4.4M18.5 17v3.6M16.7 18.8h3.6",
     room:"M4 21h16M6 21V3h12v18M14 12h.1",
     house:"M3 11 12 3l9 8M5 10v11h14V10M10 21v-6h4v6",
     plan:"M3 3h18v18h-7M10 21H3V3M3 12h7M14 12h7M14 21a7 7 0 0 0-4-6",
@@ -1813,6 +1822,7 @@
     "washer":"M4 3h16v18H4zM4 7.2h16M16.3 14.2a4.3 4.3 0 1 1-8.6 0 4.3 4.3 0 1 1 8.6 0M7.9 14.2c1.4-1.2 2.7-1.2 4.1 0s2.7 1.2 4.1 0",
     "dryer":"M4 3h16v18H4zM4 7.2h16M16.5 14.2a4.5 4.5 0 1 1-9 0 4.5 4.5 0 1 1 9 0M10.7 12.3q-1.2 1 0 2t0 2M13.7 12.3q-1.2 1 0 2t0 2",
     "air-conditioner":"M12 2.5v19M3.8 7.2l16.4 9.6M20.2 7.2 3.8 16.8M9.3 4.5 12 7l2.7-2.5M9.3 19.5 12 17l2.7 2.5",
+    "heat-pump":"M4 4h16a1.5 1.5 0 0 1 1.5 1.5V17a1.5 1.5 0 0 1-1.5 1.5H4A1.5 1.5 0 0 1 2.5 17V5.5A1.5 1.5 0 0 1 4 4zM6 18.5V21M18 18.5V21M14.3 11.25a4.7 4.7 0 1 1-9.4 0 4.7 4.7 0 1 1 9.4 0M9.6 11.25c-1.5-1.3-1.5-3.2.1-4.7M9.6 11.25c1.9-.7 3.5.3 4 2.4M9.6 11.25c-.4 2-2 2.9-4 2.3M17.8 8.5h.7M17.8 11.25h.7M17.8 14h.7",
     "furnace":"M12.5 2.5c.5 3.5 5.5 6 5.5 12a6 6 0 0 1-12 0c0-2.3 1-4 2.3-5.2.3 1.7 1 2.6 2.2 3C10.5 9 10.3 5.5 12.5 2.5z",
     "heater":"M3.5 9h17v8.5h-17zM8 9v8.5M12 9v8.5M16 9v8.5M6.5 17.5v3M17.5 17.5v3M8 6q-1.2-1 0-2M12 6q-1.2-1 0-2M16 6q-1.2-1 0-2",
     "fan":"M12 10.4C8.2 9 8.4 3 12.2 3S14.6 7.6 12.9 10.3M13.4 12.8C16.5 10.2 21.6 13.4 19.7 16.7S14.5 16.5 13 13.6M10.6 12.8C11.3 16.8 6 19.6 4.1 16.3S6.9 11.9 10.1 12.1M13.7 12a1.7 1.7 0 1 1-3.4 0 1.7 1.7 0 1 1 3.4 0",
@@ -1825,7 +1835,7 @@
   // What a circuit is for, going by its name: an icon and a color. The first match counts.
   const GUESSES = [
     ["ev-charger","teal",/\bev\b|\bcar\b|charger|tesla/],["hot-tub","blue",/hot.?tub|\bspa\b|jacuzzi|sauna/],["water-heater","blue",/water.?heater|hot.?water|tankless/],
-    ["pump","blue",/pump\b(?!.*heat)|\bwell\b|\bsump|septic|\bpool\b/],["air-conditioner","teal",/air.?con|\bac\b|\ba\/c\b|heat.?pump|mini.?split|cooling|condenser/],
+    ["heat-pump","teal",/heat.?pump/],["pump","blue",/pump\b(?!.*heat)|\bwell\b|\bsump|septic|\bpool\b/],["air-conditioner","teal",/air.?con|\bac\b|\ba\/c\b|mini.?split|cooling|condenser/],
     ["furnace","red",/furnace|boiler|air handler|\bhvac\b/],["heater","red",/heat|radiator|baseboard/],["microwave","orange",/microwave/],["dishwasher","orange",/dish.?washer/],
     ["disposal","orange",/disposal|garburator/],["range-hood","orange",/\bhood\b/],["oven","orange",/\boven/],["range","orange",/\brange\b|stove|cook.?top/],
     ["refrigerator","orange",/fridge|refrigerator|freezer/],["dryer","pink",/dryer/],["washer","pink",/washer|washing/],["laundry","pink",/laundry/],
@@ -1849,7 +1859,7 @@
     return KINDS[p.kind]?p.kind:/switch|dimmer/i.test(p.name||"")?"switch":/light|lamp|sconce|chandelier/i.test(p.name||"")?"light":"outlet";
   }
   // What a device wired in for good can be shown as. Until someone names it, it goes by these words.
-  const ICONS = {"ev-charger":"EV charger","water-heater":"Water heater","dishwasher":"Dishwasher","disposal":"Disposal","range":"Range","oven":"Oven","range-hood":"Range hood","microwave":"Microwave","refrigerator":"Refrigerator","washer":"Washer","dryer":"Dryer","air-conditioner":"Air conditioner","furnace":"Furnace","heater":"Heater","fan":"Fan","smoke-alarm":"Smoke alarm","door-opener":"Door opener","pump":"Pump","hot-tub":"Hot tub"};
+  const ICONS = {"ev-charger":"EV charger","water-heater":"Water heater","dishwasher":"Dishwasher","disposal":"Disposal","range":"Range","oven":"Oven","range-hood":"Range hood","microwave":"Microwave","refrigerator":"Refrigerator","washer":"Washer","dryer":"Dryer","air-conditioner":"Air conditioner","heat-pump":"Heat pump","furnace":"Furnace","heater":"Heater","fan":"Fan","smoke-alarm":"Smoke alarm","door-opener":"Door opener","pump":"Pump","hot-tub":"Hot tub"};
   const CIRCUIT_ICONS = {outlet:"Outlets",light:"Lights",kitchen:"Kitchen",laundry:"Laundry",bath:"Bathroom",bed:"Bedroom",sofa:"Living room",office:"Office",garage:"Garage",house:"Building",outside:"Outside",panel:"Panel",...ICONS};
   const iconOf = p => kindOf(p)==="other"&&Object.hasOwn(ICONS,p.icon||"")?p.icon:"";
   const symbolOf = p => iconOf(p)||kindOf(p);
@@ -2405,9 +2415,12 @@
     el("findTitle").textContent=review?"Review this panel":"Find in home";
     el("findText").value="";
     renderFinder();
-    el("finder").showModal();
+    el("finder").classList.toggle("review",review);
     // The list is what matters when reviewing, so a phone's keyboard stays away.
-    el(review&&touch.matches?"finder":"findText").focus();
+    const typing=!(review&&touch.matches);
+    if(typing)toType(el("finder"));
+    el("finder").showModal();
+    el(typing?"findText":"finder").focus({preventScroll:true});
   }
   // Someone who never drew a room gets the table first. After that, the page stays as it was left.
   let boardHome=null;
@@ -3172,6 +3185,19 @@
     const all=groupRooms([...home().panels.flatMap(p=>p.points),...(home().rooms||[]).map(r=>({room:r.name}))]);
     return all.map(g=>g.name).filter(Boolean);
   }
+  // Suggestions to have an AI agent do the work. Hiding one hides them all on this device, and so does making a token.
+  const HINT_KEY="panelbook-no-ai-hints";
+  let aiHints=true;
+  try{aiHints=!localStorage.getItem(HINT_KEY);}catch{ /* They show again next time. */ }
+  const suggestsAi = () => aiHints&&home().role!=="viewer";
+  function hideAiHints() {
+    aiHints=false;
+    try{localStorage.setItem(HINT_KEY,"1");}catch{ /* They show again next time. */ }
+    renderAll();
+  }
+  const aiCard = () => `<div class="ai-card"><span class="ai-mark">${icon("ai")}</span><div><strong>Have AI draw your rooms</strong>
+    <p>Give your AI agent a floor plan or a walkthrough video. It draws the rooms and places your outlets for you.</p>
+    <button class="button primary" type="button" data-ai-setup>Set up AI access</button></div><button class="icon-btn" type="button" data-ai-hide aria-label="Hide this suggestion">×</button></div>`;
   function renderBoard() {
     const readonly=home().role==="viewer",q=el("roomSearch").value.trim(),cards=[];
     for(const name of roomNames()){
@@ -3198,7 +3224,11 @@
       if(count)cards.push(`<button class="room-card homeless" data-homeless="${panel.id}"${readonly?" disabled":""}><span class="room-thumb">${icon("outlet")}</span><strong>No room yet</strong>
         <small>${count} outlet${count===1?"":"s"}${home().panels.length>1?" · "+escapeHTML(panel.name):""}</small>${readonly?"":"<small><b>Choose rooms</b></small>"}</button>`);
     }
-    el("roomGroups").innerHTML=cards.join("")||`<div class="empty">${q?"No matching rooms or outlets.":readonly?"No rooms yet.":"No rooms yet. Add one, then draw it and place its outlets."}</div>`;
+    if(!cards.length)cards.push(`<div class="empty">${q?"No matching rooms or outlets.":readonly?"No rooms yet.":"No rooms yet. Add one, then draw it and place its outlets."}</div>`);
+    // At the top until the first room is drawn, and then below the rooms for as long as one has no plan or outlets.
+    const names=roomNames();
+    if(!q&&suggestsAi()&&(!names.length||names.some(name=>!roomPlan(name)||!roomEntries(name).length)))cards[drawnRooms().length?"push":"unshift"](aiCard());
+    el("roomGroups").innerHTML=cards.join("");
     el("organizeBtn").disabled=!state.points.length;
     // Rooms have their own buttons for outlets. These are for homes without rooms, and for the table.
     document.querySelector(".points-section").classList.toggle("has-rooms",!!roomNames().length);
@@ -4726,8 +4756,9 @@
     el("roomName").value=name;
     el("roomNameField").hidden=!!name;
     el("roomError").textContent="";
+    if(!name)toType(el("roomDialog"));
     el("roomDialog").showModal();
-    el(name?"roomDialog":"roomName").focus();
+    el(name?"roomDialog":"roomName").focus({preventScroll:true});
   }
   function saveRoomForm(event) {
     event.preventDefault();
@@ -6152,6 +6183,7 @@ Send it with every request as the header "Authorization: Bearer <token>". Also s
     el("tokenError").textContent="";
     el("tokenResult").hidden=true;
     el("tokenForm").hidden=false;
+    el("aiHintLine").hidden=!aiHints;
     el("agentText").value="";
     el("tokenHome").innerHTML=workbook.homes.map(h=>`<option value="${h.id}">${escapeHTML(h.name)}</option>`).join("")+(workbook.homes.length>1?'<option value="">All my homes</option>':"");
     el("tokenHome").value=String(home().id);
@@ -6171,6 +6203,8 @@ Send it with every request as the header "Authorization: Bearer <token>". Also s
         ?"This Panelbook only answers on this computer, so your agent has to run here too.":`Your agent has to be able to open ${location.origin}.`;
       el("tokenForm").hidden=true;
       el("tokenResult").hidden=false;
+      el("aiHintLine").hidden=true;
+      hideAiHints();
       el("apiDialog").scrollTop=0;
       await refreshTokens();
     }catch(error){el("tokenError").textContent=error.message;}
@@ -6284,8 +6318,8 @@ Send it with every request as the header "Authorization: Bearer <token>". Also s
         leaving=true;location.reload();
       }catch(error){notify(error.message);}
     });
-    el("changePasswordBtn").addEventListener("click",()=>{el("currentPassword").value="";el("newPassword").value="";el("passwordDialog").showModal();});
-    el("convertLoginBtn").addEventListener("click",()=>{el("convertUsername").value="";el("convertPassword").value="";el("convertLoginDialog").showModal();el("convertUsername").focus();});
+    el("changePasswordBtn").addEventListener("click",()=>{el("currentPassword").value="";el("newPassword").value="";toType(el("passwordDialog"));el("passwordDialog").showModal();});
+    el("convertLoginBtn").addEventListener("click",()=>{el("convertUsername").value="";el("convertPassword").value="";toType(el("convertLoginDialog"));el("convertLoginDialog").showModal();el("convertUsername").focus({preventScroll:true});});
     el("convertLoginCancelBtn").addEventListener("click",()=>el("convertLoginDialog").close());
     el("convertLoginSaveBtn").addEventListener("click",async()=>{
       const button=el("convertLoginSaveBtn");button.disabled=true;
@@ -6320,7 +6354,13 @@ Send it with every request as the header "Authorization: Bearer <token>". Also s
     el("resetPasswordCloseBtn").addEventListener("click",()=>el("resetPasswordDialog").close());
     el("resetPasswordSaveBtn").addEventListener("click",async()=>{try{await api(`/api/users/${resetUserId}/password`,"POST",{password:el("resetPassword").value});el("resetPasswordDialog").close();notify("Password reset.",true);}catch(error){alert(error.message);}});
     el("shareHomeBtn").addEventListener("click",async()=>{try{await refreshShareDialog();el("shareDialog").showModal();}catch(error){notify(error.message);}});
-    el("apiAccessBtn").addEventListener("click",()=>openTokens().catch(error=>notify(error.message)));
+    const askTokens=()=>openTokens().catch(error=>notify(error.message));
+    for(const id of ["apiAccessBtn","aiStat"])el(id).addEventListener("click",askTokens);
+    el("roomGroups").addEventListener("click",event=>{
+      if(event.target.closest("[data-ai-setup]"))askTokens();
+      else if(event.target.closest("[data-ai-hide]")){hideAiHints();notify("Hidden. AI access is still in the menu.",true);}
+    });
+    el("aiHintOff").addEventListener("click",()=>{hideAiHints();el("aiHintLine").hidden=true;});
     el("historyBtn").addEventListener("click",()=>openHistory().catch(error=>notify(error.message)));
     el("tokenHistory").addEventListener("click",()=>{el("apiDialog").close();openHistory().catch(error=>notify(error.message));});
     el("tokenForm").addEventListener("submit",createToken);
@@ -6370,11 +6410,44 @@ Send it with every request as the header "Authorization: Bearer <token>". Also s
     document.body.classList.toggle("menu-open",open);
     el("mobileMenuBtn").setAttribute("aria-expanded",String(open));
     el("mobileBackdrop").hidden=!open;
+    footSheet();
+  }
+  // Safari on an iPhone cuts off whatever is fixed at the line where the sections at the bottom end, and shows the
+  // page below it, behind its floating address. While a sheet is open, this part of the page looks like the sheet.
+  // A keyboard moves that line up. How much it covers is kept for lists that have to end above it.
+  function footSheet() {
+    const foot=el("sheetFoot"),tabs=el("mobileTabs"),style=getComputedStyle(tabs),fixed=style.position==="fixed",view=window.visualViewport;
+    const line=fixed?tabs.getBoundingClientRect().bottom+parseFloat(style.bottom):0,seen=view?Math.min(line,view.offsetTop+view.height):line;
+    const keys=Math.round(line-seen)+"px",styles=document.body.style;
+    if(styles.getPropertyValue("--keys")!==keys){
+      styles.setProperty("--keys",keys);
+      if(keys==="0px")styles.removeProperty("--seen");else styles.setProperty("--seen",Math.floor(view.height)+"px");
+      // A sheet gets shorter to stay above the keyboard, so keep the field in view.
+      if(keys!=="0px" && document.activeElement?.closest("dialog[open]"))document.activeElement.scrollIntoView({block:"nearest"});
+    }
+    foot.hidden=true;
+    const sheet=[...document.querySelectorAll("dialog[open]")].pop()||(document.body.classList.contains("menu-open")?el("documentActions"):null);
+    if(!fixed || !sheet)return;
+    // A short sheet may begin below that line, behind the keyboard.
+    const from=Math.min(line,Math.max(seen,sheet.getBoundingClientRect().top+30)),end=document.documentElement.scrollHeight;
+    foot.style.top="0px";foot.hidden=false;
+    const top=Math.floor(from-foot.getBoundingClientRect().top);
+    foot.style.top=top+"px";foot.style.height=Math.max(0,Math.min(line-from+120,end-top))+"px";
   }
   function wireMobileEvents() {
     el("mobileTabs").addEventListener("click",e=>{const tab=e.target.closest("[data-mobile-tab]");if(tab)setMobileView(tab.dataset.mobileTab);});
     el("mobileMenuBtn").addEventListener("click",()=>setMobileMenu(!document.body.classList.contains("menu-open")));
     el("mobileBackdrop").addEventListener("click",()=>setMobileMenu(false));
+    new MutationObserver(footSheet).observe(document.body,{subtree:true,attributeFilter:["open"]});
+    for(const type of ["scroll","resize"])window.addEventListener(type,()=>{if(!el("sheetFoot").hidden)footSheet();},{passive:true});
+    for(const type of ["scroll","resize"])window.visualViewport?.addEventListener(type,footSheet,{passive:true});
+    // A finger on a sheet never moves the page behind it, also where the sheet itself has nothing to scroll.
+    const scrolls=at=>{const {overflowX,overflowY}=getComputedStyle(at);return /auto|scroll/.test(overflowY)&&at.scrollHeight>at.clientHeight||/auto|scroll/.test(overflowX)&&at.scrollWidth>at.clientWidth;};
+    for(const sheet of document.querySelectorAll("dialog,#documentActions,#mobileBackdrop"))sheet.addEventListener("touchmove",event=>{
+      if(!event.cancelable||event.target.closest("input,textarea,select"))return;
+      for(let at=event.target;at;at=at===sheet?null:at.parentElement)if(scrolls(at))return;
+      event.preventDefault();
+    },{passive:false});
     el("documentActions").addEventListener("click",e=>{
       if(!e.target.closest("button"))return;
       setMobileMenu(false);
@@ -6793,7 +6866,7 @@ Send it with every request as the header "Authorization: Bearer <token>". Also s
     el("addSubBtn").addEventListener("click",()=>{
       el("newSubName").value="";el("newSubFeeder").innerHTML=feederOptions(state.id);
       if(el("newSubFeeder").options.length===1){notify("Add an unused 240 V circuit with a breaker and amp rating to this panel first.");return;}
-      el("addSubDialog").returnValue="";el("addSubDialog").showModal();el("newSubName").focus();
+      el("addSubDialog").returnValue="";toType(el("addSubDialog"));el("addSubDialog").showModal();el("newSubName").focus({preventScroll:true});
     });
     el("addSubDialog").addEventListener("close",()=>{if(el("addSubDialog").returnValue!=="confirm")return;try{
       const name=el("newSubName").value.trim();if(!name)throw Error("Enter a subpanel name.");

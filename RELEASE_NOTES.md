@@ -1,3 +1,33 @@
+# Panelbook 0.6.0-beta.16
+
+**On an iPhone**
+
+- The bar at the bottom floats over the page, without a fade that was cut off above Safari's
+  address. Menus, dialogs and room editors go on to the bottom of the screen.
+- **Find anything** keeps its search field at the top, and the list ends above the keyboard.
+  Other dialogs that open with a field no longer end up above the screen, and stay above the
+  keyboard while you type.
+- The page behind a menu, a dialog or the settings no longer scrolls along with your finger.
+
+**Setting up with AI**
+
+- **AI setup** next to what there is to review opens **AI access**. It shows while a panel has
+  empty spaces or something to review.
+- A card with the rooms offers to have an AI agent draw them and place the outlets, until every
+  room has both.
+- You can hide these suggestions. Making a token hides them too.
+- **AI access** has its own tile in the menu on a phone. **Things to review** is in the list
+  below it.
+
+**The panel**
+
+- Heat pumps have their own icon, also for AI agents.
+- On a phone, the name of a double breaker is in the middle of the space below its icon.
+
+Hosted beta image: `ghcr.io/chasemsutton/panelbook:beta`. Redeploy to update.
+
+---
+
 # Panelbook 0.6.0-beta.15
 
 **A new look**

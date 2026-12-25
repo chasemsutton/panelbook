@@ -1364,6 +1364,7 @@ test("circuits are plain until someone colors them, and their icon goes by the n
   a.configure(p);a.stubRendering();
   assert.deepEqual(["EV charger","Water heater","Heat (bedrooms)","Master bedroom","High hallway plug","Kitchen plugs 1","Laundry sub panel"].map(name=>a.symbolFor({name})),
     ["ev-charger","water-heater","heater","bed","outlet","kitchen","laundry"]);
+  assert.deepEqual(["Heat pump","Heatpump outside","Heat pump water heater","Well pump","Mini split"].map(name=>a.symbolFor({name})),["heat-pump","heat-pump","water-heater","pump","air-conditioner"]);
   assert.deepEqual([a.colorOf(c),a.colorOf(null)],["",""]);
   a.setLook(c,"color","teal");a.setLook(c,"icon","office");
   assert.deepEqual([a.colorOf(c),a.symbolFor(c)],["teal","office"]);
@@ -1469,7 +1470,7 @@ test("devices wired in for good can have an icon and go by it until they are nam
   assert.ok(!Object.hasOwn(a.makePoints([""],"Hall","",null,0,"light","smoke-alarm")[0],"icon"));
   // Each has a picture of its own, and the API offers the same ones.
   const room = roomOf(a,1,144,120), drawn = icon => a.planMarkup(room,[{key:"1",p:{...dish,icon,spot:{x:40,y:40}}}],{scale:1}).match(/class="symbol[^>]* d="([^"]+)"/)[1];
-  assert.equal(new Set([...Object.keys(a.ICONS),undefined].map(drawn)).size,20);
+  assert.equal(new Set([...Object.keys(a.ICONS),undefined].map(drawn)).size,21);
   // Names on the plan never cover another device.
   const named = spots => (a.planMarkup(room,spots.map(([x,y],i)=>({key:String(i),p:{...dish,id:i,spot:{x,y}}})),{scale:.2}).match(/class="plan-name"/g)||[]).length;
   assert.deepEqual([named([[40,40]]),named([[40,40],[80,40]]),named([[40,40],[46,40]]),named([[40,40],[40,46]])],[1,2,1,1]);
