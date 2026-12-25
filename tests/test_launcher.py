@@ -101,7 +101,7 @@ class LauncherTests(unittest.TestCase):
         self.process = None
         self.addCleanup(self.stop)
 
-    def image(self, version, ready=None):
+    def image(self, version, ready=None, late=False):
         """Makes the folder that the image would have."""
         shutil.rmtree(self.folder / "app", ignore_errors=True)
         (self.folder / "app" / "program").mkdir(parents=True)
@@ -110,6 +110,9 @@ class LauncherTests(unittest.TestCase):
             source = source.replace("timeout=3", "timeout=0.4")
         if ready:
             source = source.replace("READY_SECONDS = 90", "READY_SECONDS = %d" % ready)
+        if late:  # The launcher notices only after a while that Panelbook answers.
+            self.assertEqual(source.count("                        return True\n"), 1)
+            source = source.replace("                        return True\n", "                        time.sleep(3)\n                        return True\n")
         (self.folder / "app" / "start.py").write_text(source, "utf-8")
         for name, content in self.github.program(version).items():
             (self.folder / "app" / "program" / name).write_bytes(content)
@@ -198,6 +201,15 @@ class LauncherTests(unittest.TestCase):
         self.wait_state(lambda state: state.get("ran") == "1.0.0")
         self.assertFalse((self.data / "app" / "1.0.0-beta.2").exists())
         self.assertEqual(self.homes(), 1)
+
+    def test_updating_right_after_the_start(self):
+        self.image("1.0.0", late=True)
+        self.run_image("1.0.0")
+        owner = self.owner()
+        self.github.publish("1.0.1")
+        self.assertEqual(owner.request("/api/update/install", "POST", {"version": "1.0.1"})[0], 200)
+        self.wait_for("1.0.1")
+        self.assertNotIn("damaged", self.log())
 
     def test_damaged_files_and_updating_switched_off(self):
         self.image("1.0.0")

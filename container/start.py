@@ -146,9 +146,14 @@ class Launcher:
         say("Put the database back from %s." % source)
 
     def tidy(self):
-        """Removes downloaded versions that are no longer used, and downloads that never finished."""
+        """Removes downloaded versions that are no longer used, and downloads that never finished.
+        Only while Panelbook isn't running, because it can be downloading the next version."""
         keep = {self.state.get("current"), self.state.get("trying")}
-        for folder in self.store.iterdir():
+        try:
+            folders = list(self.store.iterdir())
+        except OSError:
+            return
+        for folder in folders:
             if folder.is_dir() and folder.name not in keep and (order(folder.name) or folder.name.startswith(".new-")):
                 shutil.rmtree(folder, ignore_errors=True)
 
@@ -262,6 +267,7 @@ class Launcher:
         if trying:
             state["tries"] = state.get("tries", 0) + 1
         self.save()
+        self.tidy()
         say("Starting Panelbook %s, %s." % (version, "which was just downloaded" if trying else "downloaded earlier" if state.get("current") else "from the image"))
         self.start(program or self.image, True)
         ready = self.answers(version)
@@ -279,7 +285,6 @@ class Launcher:
             elif (state.get("failed") or {}).get("version") == version:
                 state["failed"] = None
             self.save()
-            self.tidy()
         code = self.child.wait()
         return None if code == RESTART and not self.stopping else self.exit_code(code)
 

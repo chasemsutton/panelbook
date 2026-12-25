@@ -1,4 +1,4 @@
-# Panelbook 0.6.0-alpha.22
+# Panelbook 0.6.0-alpha.23
 
 **Rooms and maps**
 
@@ -13,6 +13,11 @@
 - Tapping a wall that is already matched shows its match, and no longer starts a new one by
   accident.
 - **See this wall** also says that the other side is different while a part of the wall is selected.
+
+**Updating**
+
+- An update that was installed within a second or so after Panelbook started could be thrown away.
+  Panelbook then went on with the version it had. This is fixed in the container image.
 
 Hosted alpha image: `ghcr.io/chasemsutton/panelbook:alpha`. A server that updates itself gets this
 version on the Alpha channel.
