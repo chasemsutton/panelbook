@@ -405,15 +405,20 @@ body[data-mobile-view="points"] [data-mobile]:not([data-mobile~="points"]) { dis
 .sheet-more .icon-grid { padding:2px 12px 14px }
 
 /* Everything about one breaker, and checking it for real. */
-.app-dialog.breaker-sheet { width:min(500px,94vw); max-height:90vh; padding:0 0 18px }
-.breaker-sheet>header { position:sticky; top:0; z-index:2; align-items:center; padding-block:14px }
+/* The bar at the top stays where it is, and only what is below it scrolls. An iPhone lets that be pulled past its end, which would take a bar inside it along. */
+.app-dialog.breaker-sheet { width:min(500px,94vw); max-height:90vh; padding:0; overflow:hidden }
+.breaker-sheet[open] { display:flex; flex-direction:column }
+.sheet-scroll { flex:0 1 auto; min-height:0; overflow:auto; overscroll-behavior:contain; padding-bottom:18px }
+.breaker-sheet>header { flex:none; align-items:center; padding-block:14px }
 .breaker-sheet>header>div { flex:1; min-width:0 }
 .breaker-sheet>header p { margin:0; color:#ffffffe0; font-size:13px; font-weight:500 }
 .breaker-sheet>header p:first-child { font-weight:600 }
 .breaker-sheet>header h2 { margin:0; font-size:21px; line-height:1.2; letter-spacing:-.032em; overflow-wrap:anywhere }
 .breaker-sheet>header .round { align-self:flex-start }
-.breaker-sheet>:is(.detail-save-note,.dialog-warning) { margin:14px 20px 0!important }
-#confirmTitle { margin:20px 20px 0; font-size:19px; letter-spacing:-.03em }
+.sheet-scroll>:is(.detail-save-note,.dialog-warning) { margin:14px 20px 0!important }
+.confirm-head { display:flex; align-items:center; gap:12px; margin:18px 20px 0 }
+#confirmTitle { flex:1; margin:0; font-size:19px; letter-spacing:-.03em }
+#confirmView { flex:none }
 .steps { display:grid; gap:9px; margin:12px 20px 16px; padding:0; list-style:none; counter-reset:step; font-size:15px }
 .steps li { display:flex; align-items:center; gap:11px; counter-increment:step }
 .steps li::before { content:counter(step); flex:none; width:25px; border-radius:50%; background:var(--soft); color:var(--k); font-size:13px; font-weight:700; line-height:25px; text-align:center }
@@ -423,6 +428,13 @@ body[data-mobile-view="points"] [data-mobile]:not([data-mobile~="points"]) { dis
 .tick-row input::before { content:""; width:6px; height:11px; margin-top:-3px; border:solid white; border-width:0 2.5px 2.5px 0; transform:rotate(45deg) }
 .tick-row input:checked { border-color:var(--k); background:var(--k) }
 #confirmHint { margin:11px 20px 0 }
+/* With the map, the sheet is as tall as it can be, and the map takes whatever the rest leaves. */
+.app-dialog.breaker-sheet.mapped { width:min(760px,94vw); height:90vh }
+.mapped>.sheet-scroll { flex:1; display:flex; flex-direction:column }
+.mapped>.sheet-scroll>* { flex:none }
+.mapped .pick-line { min-height:54px; padding-inline:20px }
+.mapped>.sheet-scroll>#pickMap { flex:1 0 240px; border-block:1px solid var(--line) }
+#confirmDialog.mapped #pickCards { flex:1 1 0 }
 #confirmSave { display:flex; width:calc(100% - 32px); min-height:52px; margin:16px 16px 0; border-radius:16px; background:var(--k); font-size:15.5px }
 
 /* The same lists in ordinary dialogs. */
@@ -719,9 +731,9 @@ body:has(#compareDialog[open]) { overflow:hidden }
 .pair { display:flex; gap:8px; margin-top:6px }
 .pair .button { flex:1; padding:7px 4px; gap:6px }
 
-.segments,.filters,#picker footer,.room-group h3,#findResults button { display:flex; align-items:center; gap:10px }
+.segments,.filters,#picker footer,.room-group h3,:is(#findResults,#existingList) button { display:flex; align-items:center; gap:10px }
 dialog:focus { outline:none }
-.filters input,.filters select,#findText,#pointNames,#pointNotes { background:white; border:1px solid #dddad8; border-radius:10px; min-height:42px; font-weight:500; padding:9px 12px; font-size:14px; color:var(--ink); text-transform:none; letter-spacing:normal }
+.filters input,.filters select,:is(#findText,#existingText),#pointNames,#pointNotes { background:white; border:1px solid #dddad8; border-radius:10px; min-height:42px; font-weight:500; padding:9px 12px; font-size:14px; color:var(--ink); text-transform:none; letter-spacing:normal }
 .filters input { flex:1; min-width:0 }
 #pointNames,#pointNotes { resize:vertical; width:100% }
 .room-group h3 { font-size:16px; margin:24px 0 12px; letter-spacing:-.02em }
@@ -766,15 +778,22 @@ dialog:focus { outline:none }
 #linkChanges { list-style:none; padding:0; max-height:44dvh; overflow:auto }
 #linkChanges li { padding:10px; overflow-wrap:anywhere; border-top:1px solid var(--line) }
 #linkChanges small { display:block; margin-top:4px; color:var(--muted) }
-#finder { width:min(600px,96vw); overflow:hidden }
-#findText { width:100% }
-#findResults :is(strong,small) { display:block }
-#findResults small { margin-top:2px; color:var(--muted); font-size:12.5px }
-#findResults { margin-top:12px; max-height:54dvh; overflow:auto; overscroll-behavior:contain }
-#findResults button { width:100%; text-align:left; border-radius:10px; padding:12px 10px; overflow-wrap:anywhere }
-#findResults button span:nth-child(2) { flex:1 }
-#findResults button:focus-visible { background:var(--paper); outline-offset:-2px }
-@media (hover:hover) { #findResults button:hover { background:var(--paper); outline-offset:-2px } }
+:is(#finder,#existing) { width:min(600px,96vw); overflow:hidden }
+:is(#findText,#existingText) { width:100% }
+:is(#findResults,#existingList) :is(strong,small) { display:block }
+:is(#findResults,#existingList) small { margin-top:2px; color:var(--muted); font-size:12.5px }
+:is(#findResults,#existingList) { margin-top:12px; max-height:54dvh; overflow:auto; overscroll-behavior:contain }
+:is(#findResults,#existingList) button { width:100%; text-align:left; border-radius:10px; padding:12px 10px; overflow-wrap:anywhere }
+:is(#findResults,#existingList) button span:nth-child(2) { flex:1 }
+:is(#findResults,#existingList) button:focus-visible { background:var(--paper); outline-offset:-2px }
+@media (hover:hover) { :is(#findResults,#existingList) button:hover { background:var(--paper); outline-offset:-2px } }
+#existingList h3 { position:sticky; top:0; z-index:1; display:flex; align-items:center; gap:8px; margin:0; padding:10px; background:white; font-size:14px }
+#existingList button+h3 { margin-top:8px }
+#existingList small b { color:#1c7a45 }
+#existingList .plate-icon { flex:none; width:32px; height:32px }
+#existingList .breaker-tag { min-width:38px }
+.check-row { display:flex; align-items:center; gap:10px; min-height:44px; font-size:14px; font-weight:600 }
+.check-row input { flex:none; width:20px; height:20px; margin:0; accent-color:var(--focus) }
 .auth-screen { background:radial-gradient(ellipse at 15% 10%,#533b8f,transparent 55%),radial-gradient(ellipse at 90% 90%,#34453f,transparent 55%),var(--rail) }
 .auth-card { border-radius:24px }
 .auth-card .brand { padding:0 }
@@ -953,20 +972,25 @@ dialog:focus { outline:none }
 
   /* Dialogs come up from the bottom, and stay above a keyboard. */
   .app-dialog,.app-dialog.breaker-sheet { width:100%; max-width:none; max-height:min(92dvh,var(--seen,100dvh) - 8px); margin:auto 0 var(--keys,0px); transition:margin-bottom .18s; border-radius:28px 28px 0 0; padding:22px 18px calc(18px + env(safe-area-inset-bottom)) }
-  .app-dialog.breaker-sheet { padding:0 0 calc(18px + env(safe-area-inset-bottom)) }
+  .app-dialog.breaker-sheet { padding:0 }
+  .app-dialog.breaker-sheet.mapped { width:100%; height:92dvh }
+  .confirm-head { margin-top:14px }
+  .mapped .steps { gap:6px; margin-block:9px 12px }
+  .mapped #confirmSave { margin-top:12px }
+  .sheet-scroll { padding-bottom:calc(18px + env(safe-area-inset-bottom)) }
   .breaker-sheet>header { padding-block:18px 16px }
   .field :is(input,select) { font-size:16px }
   .dialog-actions .button { flex:1; min-height:46px; font-size:14px }
   .dialog-field input,.dialog-field select { height:46px }
   /* Searching fills the screen. The field stays in place at the top, and the list can scroll clear of a keyboard. */
-  #finder { height:100dvh; max-height:none; margin:0; border-radius:0; padding:calc(12px + env(safe-area-inset-top)) 14px 0 }
-  #finder[open] { display:grid; gap:0 10px; align-items:center; grid-template:"field done" auto "list list" minmax(0,1fr) / minmax(0,1fr) auto }
-  #finder.review[open] { gap:12px 10px; grid-template:"title done" auto "field field" auto "list list" minmax(0,1fr) / minmax(0,1fr) auto }
-  #finder .modal-heading { display:contents }
+  :is(#finder,#existing) { height:100dvh; max-height:none; margin:0; border-radius:0; padding:calc(12px + env(safe-area-inset-top)) 14px 0 }
+  :is(#finder,#existing)[open] { display:grid; gap:0 10px; align-items:center; grid-template:"field done" auto "list list" minmax(0,1fr) / minmax(0,1fr) auto }
+  :is(#finder.review,#existing)[open] { gap:12px 10px; grid-template:"title done" auto "field field" auto "list list" minmax(0,1fr) / minmax(0,1fr) auto }
+  :is(#finder,#existing) .modal-heading { display:contents }
   #finder:not(.review) h2 { position:absolute; clip-path:inset(50%) }
-  #finder .button { grid-area:done; min-height:46px }
-  #findText { grid-area:field; min-height:46px; font-size:16px }
-  #findResults { grid-area:list; align-self:stretch; max-height:none; margin-inline:-6px; padding-bottom:calc(var(--keys,0px) + 16px + env(safe-area-inset-bottom)) }
+  :is(#finder,#existing) .button { grid-area:done; min-height:46px }
+  :is(#findText,#existingText) { grid-area:field; min-height:46px; font-size:16px }
+  :is(#findResults,#existingList) { grid-area:list; align-self:stretch; max-height:none; margin-inline:-6px; padding-bottom:calc(var(--keys,0px) + 16px + env(safe-area-inset-bottom)) }
 }
 @media screen and (max-width:380px) {
   .panel-grid { --case:54px; --lever:54px; --rail:6px }
@@ -981,7 +1005,7 @@ dialog:focus { outline:none }
   .app-dialog { border-radius:20px 20px 0 0 }
   .filters { flex-wrap:wrap; gap:6px }
   .filters input,.filters select { font-size:13px; padding:8px }
-  #picker,#finder { width:100% }
+  #picker,#finder,#existing { width:100% }
   #picker header,#picker footer { padding:13px }
   #picker .modal-heading { margin-bottom:10px }
   #pickerTitle { font-size:20px }

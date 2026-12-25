@@ -26,7 +26,7 @@ function app(runtime = {}) {
       updateCircuit, updatePoint, convert, renderCircuitDetail, updateDetail, searchFields,
       resolvedProtection, deletePointRecord, deleteCircuitRecord,
       assignCircuit, swapBreakers, undoMove, setRating, setSpaces, totals, newCircuit, commitName,
-      saveConfirm, setLook, colorOf, symbolFor, autoColor, guessFor, breakerActions, pointAt:key=>{selectedKey=key;selected=owner(breakerNumber(key));}, colorAll:on=>{home().autoColors=on;},
+      saveConfirm, deviceFor, existingItems, undoAdding, newPoint, wordsOf, setLook, colorOf, symbolFor, autoColor, guessFor, breakerActions, pointAt:key=>{selectedKey=key;selected=owner(breakerNumber(key));}, colorAll:on=>{home().autoColors=on;},
       applyBatch, groupRooms, makePoints, matchingPoints, reviewItems, finishMove,
       buildGrid, buildSlot, compareRow, halfSpace,
       wallLines, freeSpot, crossWall, buildingsOf, frameHouse, tieFor, boxAround, boundsOf, cornersOf, insideOutline, shapeWalls, reshape, moveWall, moveCorner, setWallLength, wallLength, snapSpot, dragSpot, anchorOf, markOf, wallWidth, labelSpot, snapCorner, floorOutline,
@@ -1662,6 +1662,48 @@ test("edits after a reload always go to the home that gets saved", () => {
   newer.configure(panel());
   assert.deepEqual(plain(newer.reopen([home => { home.panels[0].name = "Garage panel"; }])), { taken: 1, attached: true, unsaved: true, left: 0 });
   assert.equal(newer.homePanels()[0].name, "Garage panel");
+});
+
+test("what already exists can go on a map, also from another room or straight from a circuit", () => {
+  const a = app(), p = panel(), child = panel();
+  const device = name => { const { kind, icon } = a.deviceFor({ name }); return icon || kind; };
+  assert.deepEqual(["Kitchen plugs 1", "Kitchen outlets", "Hall lights", "Disposal", "Heat (bedrooms)", "Dryer outlet", "Garage", "", "Workshop"].map(device),
+    ["outlet", "outlet", "light", "disposal", "heater", "outlet", "outlet", "outlet", "outlet"]);
+  assert.equal(a.deviceFor({ name: "Kitchen outlet", icon: "microwave" }).icon, "microwave", "an icon someone picked counts for more than the name");
+  p.circuits = [{ ...p.circuits[0], id: 1, name: "Range plug", assignment: "5" }, { ...p.circuits[0], id: 2, name: "Hall lights", assignment: "3" }, { ...p.circuits[0], id: 3, name: "To the garage", assignment: "" }];
+  p.points = [{ id: 1, circuitId: 2, name: "", kind: "light", number: 1, room: "Hall", location: "", spot: { x: 10, y: 10 } }, { id: 2, circuitId: null, name: "", kind: "outlet", number: 3, room: "Attic", location: "" },
+    { id: 3, circuitId: 1, name: "All of them", room: "Hall", location: "", bottom: { circuitId: 2 } }, { id: 4, circuitId: 1, name: "Old", room: "Shed", location: "", spot: { x: 1, y: 1 } }];
+  p.nextPointId = 9;
+  Object.assign(child, { id: 9, name: "Garage", kind: "sub", parentPanelId: p.id, parentCircuitId: 3, circuits: [], points: [], ratings: {} });
+  a.configure(p, [child]); a.stubRendering();
+  a.plans([{ id: 1, name: "Hall", walls: [{ id: 1, x1: 0, y1: 0, x2: 96, y2: 0 }], doors: [], counters: [] }]);
+  const list = room => a.existingItems(room).map(({ what, on }) => what + (on ? " on" : ""));
+  assert.deepEqual([...list("Hall")], ["1:3", "1:4", "1:2", "circuit:1:1", "1:1 on", "circuit:1:2 on"], "what waits for a place comes first, then this room, and a feeder is left out");
+  const key = a.newPoint({ kind: "outlet", circuitId: 1 }, "Hall", { x: 5, y: 5 }, p), added = p.points.at(-1);
+  assert.deepEqual([key, added.number, added.circuitId, added.verification.status, p.nextPointId], ["1:9", 1, 1, "unverified", 10]);
+  assert.ok(list("Hall").includes("circuit:1:1 on"));
+  added.name = "Renamed";
+  a.undoAdding({ name: "Hall", made: key, as: "|1" });
+  assert.deepEqual([p.points.length, added.spot], [5, undefined], "one that was named since only leaves the map");
+  a.undoAdding({ name: "Hall", made: key, as: a.wordsOf(added) });
+  assert.equal(p.points.length, 4);
+  const moved = p.points[1];
+  a.setRoom(moved, "Hall"); a.numberPoint(moved); moved.spot = { x: 7, y: 7 };
+  assert.equal(moved.number, 1);
+  a.undoAdding({ name: "Hall", moved: { key: "1:2", room: "Attic", number: 3, place: {} } });
+  assert.deepEqual([moved.room, moved.number, moved.spot], ["Attic", 3, undefined], "back in its own room, with its own number");
+});
+
+test("something without a breaker that lost power joins the breaker that is confirmed", () => {
+  const a = app(), p = panel(), c = p.circuits[0];
+  p.points.push({ id: 2, circuitId: null, name: "Island outlet", location: "" }, { id: 3, circuitId: null, name: "Porch", location: "" });
+  p.nextPointId = 4;
+  a.configure(p); a.stubRendering();
+  a.saveConfirm(c, new Set([1, 2]), new Set([2, 3]));
+  assert.deepEqual(p.points.map(point => [point.circuitId, point.verification?.status || "unverified"]), [[1, "confirmed"], [1, "confirmed"], [null, "unverified"]]);
+  assert.equal(a.canUndo(), true);
+  a.undoMove();
+  assert.deepEqual([...a.homePanels()[0].points.map(point => point.circuitId)], [1, null, null]);
 });
 
 test("a deletion can be undone until something else changes", () => {

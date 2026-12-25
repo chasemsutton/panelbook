@@ -274,6 +274,7 @@
         <button data-add="switch" data-for="outlets" aria-label="Add a switch"><span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 2.5h8a2 2 0 0 1 2 2v15a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2v-15a2 2 0 0 1 2-2zM10 7h4v10h-4zM10 12h4M12 8.7v1.6"/></svg><b class="plus"></b></span>Switch</button>
         <button data-add="light" data-for="outlets" aria-label="Add a light"><span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18h6M10.2 21.5h3.6M9 18c0-2.2-.7-3-1.7-4.2a6.6 6.6 0 1 1 9.4 0C15.7 15 15 15.8 15 18"/></svg><b class="plus"></b></span>Light</button>
         <button data-add="other" data-for="outlets" aria-label="Add something else"><span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 2.5v5M15 2.5v5M6 7.5h12V11a6 6 0 0 1-12 0zM12 17v4.5"/></svg><b class="plus"></b></span>Other</button>
+        <button data-add="existing" data-for="outlets" aria-label="Add something you already have"><span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6h11M9 12h11M9 18h7M4.5 6h.1M4.5 12h.1M4.5 18h.1"/></svg><b class="plus"></b></span>Existing</button>
       </div>
       <div id="planPanel"></div>
     </dialog>
@@ -293,7 +294,13 @@
     <dialog class="app-dialog" id="placeDialog" tabindex="-1" autofocus aria-labelledby="placeTitle">
       <h2 id="placeTitle">This takes you to edit mode</h2>
       <p>Add outlets, switches and lights, then drag them into place. Walls and doors stay put while you do.</p>
+      <label class="check-row"><input type="checkbox" id="placeSkip">Don’t show this again</label>
       <div class="dialog-actions"><button class="button" data-close>Cancel</button><button id="placeGo" class="button primary">Continue</button></div>
+    </dialog>
+    <dialog class="app-dialog" id="existing" tabindex="-1" autofocus aria-labelledby="existingTitle">
+      <div class="modal-heading"><h2 id="existingTitle">Add existing</h2><button class="button" data-close>Cancel</button></div>
+      <input id="existingText" type="search" placeholder="Name, room, circuit or breaker" aria-label="Search what you already have">
+      <div id="existingList"></div>
     </dialog>
     <dialog id="picker" class="app-dialog" tabindex="-1" autofocus aria-labelledby="pickerTitle">
       <header>
@@ -344,17 +351,17 @@
   </main>
   <dialog id="circuitDetailDialog" class="app-dialog breaker-sheet" tabindex="-1" autofocus aria-labelledby="circuitDetailTitle" aria-describedby="circuitDetailContext">
     <header><span id="circuitDetailIcon" class="look-icon"></span><div><p id="circuitDetailWhere"></p><h2 id="circuitDetailTitle"></h2><p id="circuitDetailContext"></p></div><button id="circuitDetailCloseBtn" class="round" type="button" aria-label="Done"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button></header>
-    <div id="circuitDetailBody"></div>
-    <p id="detailSaveStatus" class="detail-save-note" role="status" aria-live="polite"></p>
-    <p id="detailMessage" class="dialog-warning" role="status" aria-live="polite"></p>
+    <div class="sheet-scroll"><div id="circuitDetailBody"></div>
+      <p id="detailSaveStatus" class="detail-save-note" role="status" aria-live="polite"></p>
+      <p id="detailMessage" class="dialog-warning" role="status" aria-live="polite"></p></div>
   </dialog>
   <dialog id="confirmDialog" class="app-dialog breaker-sheet" tabindex="-1" autofocus aria-labelledby="confirmTitle">
     <header><span id="confirmIcon" class="look-icon"></span><div><p id="confirmWhere"></p><h2 id="confirmName"></h2></div><button class="round" type="button" data-close aria-label="Cancel"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button></header>
-    <h3 id="confirmTitle">Confirm this list is right</h3>
+    <div class="sheet-scroll"><div class="confirm-head"><h3 id="confirmTitle">Confirm this list is right</h3><div id="confirmView" class="segments" role="group" aria-label="Show as" hidden><button type="button" data-view="map">Map</button><button type="button" data-view="list">List</button></div></div>
     <ol class="steps"><li id="confirmOff"></li><li id="confirmTap"></li></ol>
     <div id="confirmList" class="sheet-list"></div>
     <p id="confirmHint" class="detail-hint">Anything that still has power is on another breaker, so leave it out.</p>
-    <button id="confirmSave" class="button primary" type="button"></button>
+    <button id="confirmSave" class="button primary" type="button"></button></div>
   </dialog>
   <dialog id="scopeDialog" class="app-dialog" aria-labelledby="scopeTitle"><form method="dialog"><h2 id="scopeTitle">Choose panels</h2><p id="scopeDescription"></p><fieldset id="scopeChoices" class="dialog-choices"></fieldset><div class="dialog-actions"><button class="button" type="submit" value="cancel">Cancel</button><button id="scopeConfirmBtn" class="button primary" type="submit" value="confirm">Continue</button></div></form></dialog>
   <dialog id="addSubDialog" class="app-dialog" aria-labelledby="addSubTitle"><form method="dialog"><h2 id="addSubTitle">Add subpanel</h2><p>Choose its feeder yourself. It must be an unused, assigned 240 V circuit with an amp rating in this panel.</p><label class="dialog-field">Subpanel name<input id="newSubName" type="text" maxlength="80" required placeholder="e.g. Garage panel"></label><label class="dialog-field">Feeder circuit<select id="newSubFeeder" required></select></label><div class="dialog-actions"><button class="button" type="submit" value="cancel" formnovalidate>Cancel</button><button class="button primary" type="submit" value="confirm">Add subpanel</button></div></form></dialog>

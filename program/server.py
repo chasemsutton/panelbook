@@ -32,7 +32,7 @@ else:
     import agent_api
 
 
-VERSION = "0.6.0-beta.16"
+VERSION = "0.6.0-beta.17"
 ROOT = Path(sys.executable if getattr(sys, "frozen", False) else __file__).resolve().parent
 PROGRAM_LAYOUT = ROOT.name.lower() == "program"
 APP_ROOT = ROOT.parent if PROGRAM_LAYOUT else ROOT

@@ -1,3 +1,30 @@
+# Panelbook 0.6.0-beta.17
+
+**Rooms and maps**
+
+- **Existing**, next to **Outlet**, **Switch**, **Light** and **Other**, lists everything you
+  already have, with a search. It is also under **See this wall**.
+- Your circuits are in it too. Choosing one adds an outlet, light or appliance on its breaker,
+  depending on its name.
+- An outlet that isn't on a map yet moves to the room you are in. What is already on a map says
+  so, and you can add it again. Each one is a copy you can change on its own.
+- The notice that **Add outlets** goes to edit mode has **Don't show this again**.
+
+**Confirming a breaker**
+
+- **Map** shows the outlets on your rooms, so you can tap what lost power where it is. Outlets on
+  other breakers are faded.
+- An outlet without a breaker can be tapped there too, and is added to the breaker you confirm.
+
+**On an iPhone**
+
+- The bar at the top of a breaker's details stays in place when you pull the sheet down past its
+  end.
+
+Hosted beta image: `ghcr.io/chasemsutton/panelbook:beta`. Redeploy to update.
+
+---
+
 # Panelbook 0.6.0-beta.16
 
 **On an iPhone**

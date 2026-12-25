@@ -474,7 +474,7 @@
     renderCircuitDetail();
     if(el("circuitDetailDialog").open)return;
     el("circuitDetailDialog").showModal();
-    el("circuitDetailDialog").scrollTop=0;
+    el("circuitDetailBody").parentElement.scrollTop=0;
   }
   function renderCircuitDetail() {
     if(detailCircuitId===null&&!detailEmpty)return;
@@ -538,38 +538,103 @@
   // Checking a breaker for real: turn it off, then say what went dark. Nothing counts until the button is pressed.
   let confirming=null;
   const confirmables = c => {const points=pointsFor(c.id);return points.length?points:[c];};
+  // On the map, something without a breaker that lost power can be tapped too. It is in the list then, and gets this breaker.
+  function confirmItems() {
+    const c=circuitFor(confirming.circuit),points=[...c?pointsFor(c.id):[],...state.points.filter(p=>p.circuitId===null&&confirming.added.has(p.id))];
+    return points.length||!c?points:[c];
+  }
+  const CONFIRM_KEY="panelbook-confirm-view";
+  let confirmView="list";
+  try{if(localStorage.getItem(CONFIRM_KEY)==="map")confirmView="map";}catch{ /* It starts with the list. */ }
+  const confirmWay={
+    shows:()=>el("confirmDialog").open&&confirming?.view==="map",
+    draw:()=>renderConfirm(),
+    linked:()=>pointsFor(confirming.circuit),
+    // What was tapped has a tick in place of its breaker, and whatever is on another breaker steps back.
+    entry(e) {
+      const own=e.panel===state&&confirmItems().includes(e.p),on=own&&confirming.ticked.has(e.p.id);
+      return {...e,own,on,away:!own&&!(e.panel===state&&e.p.circuitId===null),...(on?{c:{...e.c,assignment:"✓"},half:undefined}:{})};
+    },
+    wanted:e=>e.own,
+    lit:()=>confirmItems().filter(p=>state.points.includes(p)&&confirming.ticked.has(p.id)).map(p=>p.id),
+    count(on,entries) {const own=entries.filter(e=>e.own).length;return own?on?`${on} of ${own} lost power`:`${own} on this breaker`:"";},
+    away:()=>pointsFor(confirming.circuit).filter(offMap).length,
+    list:()=>showConfirm("list"),
+    toggle({p,panel}) {
+      const {ticked,added}=confirming,name=pointName(p),free=p.circuitId===null;
+      if(panel!==state){pickMap.note=`${name} is on ${panel.name}, so it can’t be on this breaker.`;return;}
+      if(!free&&p.circuitId!==confirming.circuit){pickMap.note=`${name} is listed on ${breakerWords(circuitFor(p.circuitId))}. If it lost power, move it here with Add or remove outlets.`;return;}
+      const on=!ticked.has(p.id)||free&&!added.has(p.id);
+      // Without outlets, the tick in the list was for the circuit itself.
+      if(!confirmItems().some(item=>state.points.includes(item)))ticked.clear();
+      if(on)ticked.add(p.id);else ticked.delete(p.id);
+      if(free){if(on)added.add(p.id);else added.delete(p.id);}
+      pickMap.note=free?on?`${name} had no breaker yet. It will be added to this one.`:`${name} stays without a breaker.`:on?`${name} lost power.`:`${name} still has power.`;
+      updateConfirm();
+    },
+    hint(page) {
+      const placed=state.points.filter(p=>!offMap(p)),own=placed.some(p=>p.circuitId===confirming.circuit),free=placed.some(p=>p.circuitId===null);
+      return !own?"Nothing on this breaker is on the map yet. "+(free?"Tap what lost power to add it.":"Choose List to confirm it."):
+        (page==="cards"?"Choose a room, then tap what lost power.":"Tap everything that lost power.")+(free?" White ones have no breaker yet. Tap one to add it.":"");
+    }
+  };
   function openConfirm(c) {
     if(!c?.assignment||home().role==="viewer")return;
-    const items=confirmables(c),several=items.length>1;
-    confirming={panel:state.id,circuit:c.id,ticked:new Set(items.filter(isConfirmed).map(item=>item.id))};
+    const drawn=drawnRooms().length>0;
+    confirming={panel:state.id,circuit:c.id,ticked:new Set(confirmables(c).filter(isConfirmed).map(item=>item.id)),added:new Set(),view:drawn?confirmView:"list"};
     el("confirmDialog").dataset.color=colorOf(c);
     el("confirmIcon").innerHTML=icon(symbolFor(c));
     el("confirmWhere").textContent="Breaker "+c.assignment;
     el("confirmName").textContent=c.name||"Unnamed circuit";
-    el("confirmTitle").textContent=several?"Confirm this list is right":"Confirm this is the right breaker";
     el("confirmOff").textContent=`Turn breaker ${c.assignment} off.`;
+    el("confirmView").hidden=!drawn;
+    openPickMap(confirmWay,el("confirmList"));
+    el("confirmDialog").showModal();
+    renderConfirm();
+  }
+  // Someone who prefers the map gets it again the next time.
+  function showConfirm(view) {
+    confirming.view=confirmView=view;
+    try{localStorage.setItem(CONFIRM_KEY,view);}catch{ /* It starts with the list next time. */ }
+    pickMap.note="";
+    renderConfirm();
+  }
+  function renderConfirm() {
+    const c=circuitFor(confirming.circuit),map=confirming.view==="map",items=confirmItems(),several=map||items.length>1;
+    if(!c){el("confirmDialog").close();return;}
+    el("confirmDialog").classList.toggle("mapped",map);
+    for(const button of el("confirmView").children)button.setAttribute("aria-pressed",button.dataset.view===confirming.view);
+    el("confirmTitle").textContent=several?"Confirm this list is right":"Confirm this is the right breaker";
     el("confirmTap").textContent=several?"Tap everything that lost power.":"If this lost power, tap it.";
     el("confirmHint").textContent=several?"Anything that still has power is on another breaker, so leave it out.":"If it still has power, it is on another breaker.";
+    el("pickMap").hidden=!map;
+    el("confirmList").hidden=el("confirmHint").hidden=map;
+    updateConfirm();
+    if(map){renderPickMap();return;}
     el("confirmList").innerHTML=items.map(item=>{
-      const words=item===c?c.name||"Unnamed circuit":nameOn(item,c.id,true),place=item===c?"":[item.room,item.location].filter(Boolean).join(" · "),note=checkNote(item);
+      const words=item===c?c.name||"Unnamed circuit":nameOn(item,c.id,true),place=item===c?"":[item.room,item.location,confirming.added.has(item.id)&&"No breaker yet"].filter(Boolean).join(" · "),note=checkNote(item);
       return `<label class="sheet-row tick-row"><input type="checkbox" data-tick="${item.id}"${confirming.ticked.has(item.id)?" checked":""}><span class="row-words">${escapeHTML(words)}${place?`<small>${escapeHTML(place)}</small>`:""}${note?`<small>${escapeHTML(note)}</small>`:""}</span></label>`;
     }).join("")+(items.length>3?'<button class="sheet-row act" type="button" data-tick-all><span class="row-words">All of it lost power</span></button>':"");
-    renderConfirm(items);
-    el("confirmDialog").showModal();
   }
-  function renderConfirm(items) {
-    const count=confirming.ticked.size,button=el("confirmSave");
+  function updateConfirm() {
+    const {ticked,added}=confirming,items=confirmItems(),all=items.filter(item=>!added.has(item.id)||ticked.has(item.id)).length,count=ticked.size,button=el("confirmSave");
     button.disabled=!count&&!items.some(isConfirmed);
-    button.textContent=!count&&!button.disabled?"Take the confirmation back":items.length===1?"Confirm":count===items.length?`Confirm all ${count}`:count?`Confirm ${count} of ${items.length}`:"Confirm";
+    button.textContent=!count&&!button.disabled?"Take the confirmation back":all<2?"Confirm":count===all?`Confirm all ${count}`:count?`Confirm ${count} of ${all}`:"Confirm";
   }
-  function saveConfirm(c,ticked) {
-    const set=(item,on)=>on?setVerification(item,"confirmed",!!c.assignment):isConfirmed(item)&&setVerification(item,"unverified",true),items=confirmables(c);
+  function saveConfirm(c,ticked,added=new Set()) {
+    const set=(item,on)=>on?setVerification(item,"confirmed",!!c.assignment):isConfirmed(item)&&setVerification(item,"unverified",true);
     if(!c.assignment)return;
-    for(const item of items)set(item,ticked.has(item.id));
-    // If the breaker turned any of it off, it is the right breaker as well.
-    set(c,ticked.size>0);
+    const joins=state.points.filter(p=>p.circuitId===null&&added.has(p.id)&&ticked.has(p.id)),apply=()=>{
+      for(const p of joins)linkPoint(p,c.id);
+      for(const item of confirmables(c))set(item,ticked.has(item.id));
+      // If the breaker turned any of it off, it is the right breaker as well.
+      set(c,ticked.size>0);
+    };
+    const all=pointsFor(c.id).length+joins.length,words=ticked.size?all<2?"Confirmed.":`${ticked.size} of ${all} confirmed on breaker ${c.assignment}.`:"Not confirmed any more.";
+    if(joins.length){changeWithUndo(`${words} ${joins.length===1?"One was":joins.length+" were"} added to it.`,apply);return;}
+    apply();
     renderAll();
-    notify(ticked.size?items.length===1?"Confirmed.":`${ticked.size} of ${items.length} confirmed on breaker ${c.assignment}.`:"Not confirmed any more.",true);
+    notify(words,true);
   }
   function setLook(c,field,value) {
     if(!c||home().role==="viewer")return;
@@ -1711,6 +1776,7 @@
     if(el("houseDialog").open)renderHouse(false);
     if(el("planDialog").open)renderPlan();
     if(el("wallDialog").open)renderWall();
+    if(el("existing").open)renderExisting();
   }
   function applyRole() {
     const role=home().role,readonly=role==="viewer";
@@ -2006,7 +2072,7 @@
     const drawn=organize?0:drawnRooms().length;
     el("pickView").hidden=!drawn;
     draft.view=drawn>1?"map":"list";
-    openPickMap();
+    openPickMap(assignWay,el("pickGroups"));
     el("picker").showModal();
     renderPicker();
     el("pickGroups").scrollTop=0;
@@ -2054,7 +2120,24 @@
     updatePickSummary();
   }
   // Choosing outlets where they are: the whole house once its rooms are together, otherwise one room at a time.
-  let pickMap=null;
+  // Confirming a breaker uses the same map, so who it is for decides what it shows, and what a tap does.
+  let pickMap=null,pickWay=null;
+  const assignWay={
+    shows:()=>draft?.view==="map",
+    draw:()=>renderPicker(),
+    linked:()=>state.points.filter(p=>draft.chosen.has(p.id)),
+    entry:pickEntry,
+    wanted:e=>e.on,
+    lit:()=>[...draft.chosen],
+    count:on=>on?`${on} selected`:"",
+    away:()=>state.points.filter(offMap).length,
+    list:()=>showPick("list","unplaced"),
+    toggle:togglePick,
+    hint(page,here) {
+      return page==="cards"?"Choose a room, then tap its outlets.":!here?"No outlets here yet. Add them to the plan under Outlets.":
+        page==="room"?"Tap the outlets on this breaker.":"Tap the outlets on this breaker, or a room to get closer.";
+    }
+  };
   const drawnRooms = () => (home().rooms||[]).filter(r=>r.walls.length);
   const offMap = p => !p.spot||!p.room||!roomPlan(p.room)?.walls.length;
   const pickMarks = scale => ({small:scale>1.05,tag:Math.max(.72,Math.min(1,1.3/scale))});
@@ -2062,16 +2145,18 @@
     const joined=houseFloors().some(f=>f.rooms.length>1);
     return {floors:joined?houseFloors().filter(f=>f.rooms.length):[],loose:joined?waitingRooms():drawnRooms()};
   }
-  function openPickMap(){
+  function openPickMap(way,above){
+    pickWay=way;
+    if(above.nextElementSibling!==el("pickMap"))above.after(el("pickMap"));
     // Start on the floor where most of this breaker's outlets are.
-    const linked=[...draft.chosen].map(id=>state.points.find(p=>p.id===id)).filter(p=>!offMap(p)).map(p=>roomPlan(p.room).id);
+    const linked=way.linked().filter(p=>!offMap(p)).map(p=>roomPlan(p.room).id);
     const count=f=>linked.filter(id=>f.rooms.some(r=>r.room===id)).length;
     const [first]=pickPages().floors.sort((a,b)=>count(b)-count(a));
     pickMap={floor:first?.id||0,room:"",near:0,note:"",box:null,zoomed:false,touches:new Map(),drag:null,pinch:null};
   }
   function showPickPage(floor,room=""){
     Object.assign(pickMap,{floor,room,near:0,note:"",box:null,zoomed:false});
-    renderPicker();
+    pickWay.draw();
   }
   function pickRooms(){
     const {floor,room}=pickMap,plan=room&&roomPlan(room);
@@ -2083,9 +2168,9 @@
     return {...e,away,on,c:on?{...circuit,assignment:key}:!away&&circuit&&e.c===circuit?undefined:e.c};
   }
   function pickCard(plan){
-    const entries=roomEntries(plan.name).map(pickEntry),on=entries.filter(e=>e.on).length,box=planBox(plan,entries.map(e=>e.p),200,130,14);
+    const entries=roomEntries(plan.name).map(pickWay.entry),on=pickWay.count(entries.filter(e=>e.on).length,entries),box=planBox(plan,entries.map(e=>e.p),200,130,14);
     return `<button class="room-card" data-pick-room="${escapeHTML(plan.name)}"><span class="room-thumb"><svg class="plan" viewBox="${box.x} ${box.y} ${box.w} ${box.h}" aria-hidden="true">${planMarkup(plan,entries.map(e=>({...e,c:e.on?e.c:undefined})),{scale:box.scale,thumb:true})}</svg></span>
-      <strong>${escapeHTML(plan.name)}</strong><small>${entries.length?`${entries.length} outlet${entries.length===1?"":"s"}`:"No outlets yet"}</small>${on?`<small class="on">${on} selected</small>`:""}</button>`;
+      <strong>${escapeHTML(plan.name)}</strong><small>${entries.length?`${entries.length} outlet${entries.length===1?"":"s"}`:"No outlets yet"}</small>${on?`<small class="on">${on}</small>`:""}</button>`;
   }
   function renderPickMap(){
     const {floors,loose}=pickPages(),{floor,room}=pickMap,cards=!floor&&!room;
@@ -2101,15 +2186,14 @@
     renderPickNote();
   }
   function renderPickNote(){
-    const {room,floor,note}=pickMap,away=state.points.filter(offMap),here=pickRooms().some(r=>roomEntries(r.plan.name).some(e=>e.p.spot));
-    el("pickNote").textContent=note||(!room&&!floor?"Choose a room, then tap its outlets.":!here?"No outlets here yet. Add them to the plan under Outlets.":
-      room?"Tap the outlets on this breaker.":"Tap the outlets on this breaker, or a room to get closer.");
-    el("pickOff").hidden=!away.length;
-    el("pickOff").textContent=`${away.length} not on the map`;
+    const {room,floor,note}=pickMap,away=pickWay.away(),here=pickRooms().some(r=>roomEntries(r.plan.name).some(e=>e.p.spot));
+    el("pickNote").textContent=note||pickWay.hint(room?"room":floor?"floor":"cards",here);
+    el("pickOff").hidden=!away;
+    el("pickOff").textContent=`${away} not on the map`;
   }
-  const pickLit = () => ({kind:"spot",open:true,mates:[...draft.chosen].map(id=>state.id+":"+id)});
+  const pickLit = () => ({kind:"spot",open:true,mates:pickWay.lit().map(id=>state.id+":"+id)});
   function drawPickMap(refit=true){
-    if(!pickMap||draft?.view!=="map"||!pickMap.floor&&!pickMap.room)return;
+    if(!pickMap||!pickWay.shows()||!pickMap.floor&&!pickMap.room)return;
     const canvas=el("pickCanvas"),{room,floor}=pickMap,rooms=pickRooms(),width=canvas.clientWidth||360,height=canvas.clientHeight||360;
     if(!pickMap.box||refit&&!pickMap.zoomed){
       pickMap.near=0;
@@ -2117,10 +2201,10 @@
     }else Object.assign(pickMap.box,{w:width*pickMap.box.scale,h:height*pickMap.box.scale});
     const {x,y,w,h,scale}=pickMap.box,pick=pickLit(),names=scale<.5;
     canvas.setAttribute("viewBox",[x,y,w,h].join(" "));
-    canvas.innerHTML=room?planMarkup(rooms[0].plan,withDots(gather(rooms[0].plan,roomEntries(room).map(pickEntry)),scale,{},pick),{scale,pick,names}):
-      houseMarkup(houseFloors().find(f=>f.id===floor),{scale,pick,names,marks:pickMarks(scale),entry:pickEntry});
+    canvas.innerHTML=room?planMarkup(rooms[0].plan,withDots(gather(rooms[0].plan,roomEntries(room).map(pickWay.entry)),scale,{},pick),{scale,pick,names}):
+      houseMarkup(houseFloors().find(f=>f.id===floor),{scale,pick,names,marks:pickMarks(scale),entry:pickWay.entry});
     el("pickFit").hidden=!pickMap.zoomed;
-    pointAway(el("pickAway"),pickMap,width,height,rooms,new Set(rooms.filter(r=>roomEntries(r.plan.name).some(e=>e.p.spot&&pickEntry(e).on)).map(r=>r.id)));
+    pointAway(el("pickAway"),pickMap,width,height,rooms,new Set(rooms.filter(r=>roomEntries(r.plan.name).some(e=>e.p.spot&&pickWay.wanted(pickWay.entry(e)))).map(r=>r.id)));
   }
   function glidePick(frame){
     const canvas=el("pickCanvas");
@@ -2141,15 +2225,13 @@
       pickMap.note=on?mine?`${name} stays on this breaker.`:p.circuitId?`${name} moves here from ${circuitLabel(circuitFor(p.circuitId))}.`:`${name} added.`:
         mine?`${name} comes off this breaker.`:`${name} left as it was.`;
     }
-    drawPickMap(false);
-    renderPickNote();
     updatePickSummary();
   }
   function tapPick(p,pointer){
-    const {box:{scale},room,near}=pickMap,rooms=pickRooms(),marks=room?{small:false,tag:1}:pickMarks(scale),found=spotsNear(rooms,p,scale,marks,pickLit(),9,pickEntry);
+    const {box:{scale},room,near}=pickMap,rooms=pickRooms(),marks=room?{small:false,tag:1}:pickMarks(scale),found=spotsNear(rooms,p,scale,marks,pickLit(),9,pickWay.entry);
     // From further away a finger covers several outlets, so get closer before choosing one.
     if((found.length>1||found[0]?.several)&&!room&&pointer!=="mouse"&&(marks.small||found[0].dot)&&near!==found[0].room){nearPick(found[0].room);return;}
-    if(found.length){togglePick(found[0].e);return;}
+    if(found.length){pickWay.toggle(found[0].e);drawPickMap(false);renderPickNote();return;}
     const id=room?0:roomUnder(rooms,p);
     if(id&&id!==near)nearPick(id);
   }
@@ -2197,9 +2279,9 @@
     };
     el("pickTabs").onclick=e=>{const id=e.target.closest("[data-pick-floor]")?.dataset.pickFloor;if(id)showPickPage(Number(id));};
     el("pickCards").onclick=e=>{const name=e.target.closest("[data-pick-room]")?.dataset.pickRoom;if(name)showPickPage(0,name);};
-    el("pickOff").onclick=()=>showPick("list","unplaced");
+    el("pickOff").onclick=()=>pickWay.list();
     el("pickView").onclick=e=>{const view=e.target.closest("button")?.dataset.view;if(view&&view!==draft.view)showPick(view);};
-    el("picker").oncancel=e=>{if(e.target===el("picker")&&draft?.view==="map"&&pickMap.room){e.preventDefault();showPickPage(0);}};
+    for(const id of ["picker","confirmDialog"])el(id).oncancel=e=>{if(e.target===el(id)&&pickMap?.room&&pickWay.shows()){e.preventDefault();showPickPage(0);}};
     new ResizeObserver(()=>{if(pickMap&&!pickMap.drag&&!pickMap.pinch)drawPickMap();}).observe(canvas);
   }
   function movingPoints({chosen,circuit}){
@@ -2384,6 +2466,14 @@
     }
     return items;
   }
+  // The arrow keys go from the search field into what it found and back. Enter takes the first one.
+  const listKeys = (field,results) => e => {
+    const list=[el(field),...el(results).querySelectorAll("button")],index=list.indexOf(document.activeElement);
+    if(e.key==="Enter"&&index===0){e.preventDefault();list[1]?.click();}
+    else if(["ArrowUp","ArrowDown"].includes(e.key)){
+      e.preventDefault();list[Math.max(0,Math.min(list.length-1,index+(e.key==="ArrowUp"?-1:1)))].focus();
+    }
+  };
   let reviewing=false;
   function renderFinder(){
     const q=el("findText").value.trim(),matches=[];
@@ -3608,7 +3698,7 @@
     const {pick}=planView,item=planItem();
     if(!item||!planView.edit)return;
     planView.pick=null;
-    if(pick.kind==="spot"&&!item.p.name&&!item.c){
+    if(pick.kind==="spot"&&disposable(item)){
       remember({...planSnapshot(),gone:{panel:item.panel.id,point:copy(item.p)}});
       item.panel.points=item.panel.points.filter(p=>p!==item.p);
       renderAll();
@@ -3622,6 +3712,23 @@
       });
       else room[pick.kind+"s"]=room[pick.kind+"s"].filter(other=>other!==item);
     });
+  }
+  // Something nobody has said anything about yet is deleted. Anything else only leaves the plan. That goes by what it
+  // was when it was added, because one that was put on again starts with the name and breaker of the first.
+  const wordsOf = p => [p.name,p.circuitId].join("|");
+  const disposable = e => !e.p.name&&!e.c||planView.made?.get(e.key)===wordsOf(e.p);
+  // Undo removes what it added, unless that has been named or connected since, and sends back what came from another room.
+  function undoAdding({name,made,as="|",moved}) {
+    const e=roomEntries(name).find(e=>e.key===(made||moved?.key));
+    if(!e)return false;
+    if(moved){
+      setRoom(e.p,moved.room);
+      delete e.p.number;
+      if(moved.number){e.p.number=moved.number;numberPoint(e.p);}
+      Object.assign(e.p,copy(moved.place));
+    }else if(wordsOf(e.p)===as)e.panel.points=e.panel.points.filter(p=>p!==e.p);
+    else takeOff(e.p);
+    return true;
   }
   function drawPlan(refit=true) {
     const {name,edit,pick}=planView,room=roomPlan(name),canvas=el("planCanvas");
@@ -3655,8 +3762,8 @@
       const entries=roomEntries(name),waiting=entries.filter(e=>!e.p.spot),just=item&&planView.added===pick.id;
       const at=item?.p.spot?anchorOf(room,item.p.spot):{},row=item?boxmates(item):[],near=item&&neighborOf(room,row,entries,planView.box?.scale);
       const across=(at.wall?`<button class="button" data-plan-act="across">${at.both?"Other side":at.outside?"Put inside":"Put outside"}</button><button class="button" data-plan-act="wall">See this wall</button>`:"")+
-        (row.length>1?'<button class="button" data-plan-act="out">Take out of box</button>':"")+(near?`<button class="button" data-plan-act="share">Share a box with ${escapeHTML(boxLabel(near.row))}</button>`:"");
-      return `${item?`<div class="plan-chosen">${plateIcon(item)}<div><h3>${escapeHTML(pointName(item.p,true))}</h3><p>${just?"Drag it into place."+(symbolOf(item.p)==="other"?" To choose an icon, tap Edit device.":""):(at.outside?"Outside wall · ":"")+(row.length>1?row.length+"-gang box · ":"")+escapeHTML(planCircuit(item))}</p></div></div><div class="plan-fields"><button class="button" data-plan-act="edit">${editLabel(item.p)}</button>${across}${item.p.name||item.c?remove("Take off plan"):remove()}</div>`:
+        (row.length>1?'<button class="button" data-plan-act="out">Take out of box</button>':"")+(item&&planView.again?.key===pick.id?'<button class="button" data-plan-act="again">Add another</button>':"")+(near?`<button class="button" data-plan-act="share">Share a box with ${escapeHTML(boxLabel(near.row))}</button>`:"");
+      return `${item?`<div class="plan-chosen">${plateIcon(item)}<div><h3>${escapeHTML(pointName(item.p,true))}</h3><p>${just?(item.c?escapeHTML(planCircuit(item))+". ":"")+"Drag it into place."+(symbolOf(item.p)==="other"?" To choose an icon, tap Edit device.":""):(at.outside?"Outside wall · ":"")+(row.length>1?row.length+"-gang box · ":"")+escapeHTML(planCircuit(item))}</p></div></div><div class="plan-fields"><button class="button" data-plan-act="edit">${editLabel(item.p)}</button>${across}${disposable(item)?remove():remove("Take off plan")}</div>`:
         `<p>${entries.some(e=>e.p.spot)?"Add another, or tap one to select it. Then drag it into place. Drop it on another one to put them in one box, or one above the other.":"Tap a button to add one, then drag it into place."}</p>`}
         ${waiting.length?`<h3>Not on the plan yet</h3><div class="plan-tray">${waiting.map(e=>
         `<button data-add="${e.key}" aria-label="Put ${escapeHTML(pointName(e.p,true))} on the plan"><b class="plus"></b>${plateIcon(e)}${escapeHTML(pointName(e.p,true))}${e.c?.assignment?breakerTag(e.c):""}</button>`).join("")}</div>`:""}`;
@@ -3979,6 +4086,7 @@
   }
   // The buttons put one outlet on the plan, new or waiting for its place, and leave it selected to be dragged.
   function addSpot(what) {
+    if(what==="existing"){openExisting();return;}
     const {name,box}=planView,entries=roomEntries(name),waiting=entries.find(e=>e.key===what);
     if(!box||home().role==="viewer")return;
     const spot=freeSpot(roomPlan(name),entries,waiting||{p:{kind:what}},box);
@@ -3988,18 +4096,98 @@
     }else dropPoint(what,spot);
     if(showSpot())drawPlan(false);
   }
-  // An unnamed outlet, switch or light, straight onto the plan.
-  function newPoint(kind,room,spot) {
-    if(state.points.length>=1000){notify("A panel can have up to 1,000 outlets and switches.");return "";}
-    const [p]=makePoints([""],room,"",null,0,kind);
-    p.spot=spot;
-    state.nextPointId++;
-    state.points.push(p);
+  // An outlet, switch or light straight onto the plan. It is a new one, or like something that is already there.
+  function newPoint(like,room,spot,panel=state) {
+    if(panel.points.length>=1000){notify("A panel can have up to 1,000 outlets and switches.");return "";}
+    const p={id:panel.nextPointId++,name:"",location:"",circuitId:null,...copy(like),room,verification:emptyVerification(),protection:null,spot};
+    panel.points.push(p);
     numberPoint(p);
-    return state.id+":"+p.id;
+    return panel.id+":"+p.id;
+  }
+  // What there already is, to put on a plan: every outlet, switch, light and device, and every circuit. Many homes only
+  // have a circuit called "Kitchen outlets", so picking one adds what its name says, on its breaker.
+  function deviceFor(c) {
+    const known=symbol=>Object.hasOwn(ICONS,symbol||"")?{kind:"other",icon:symbol}:symbol==="light"?{kind:"light"}:null;
+    return known(c.icon)||!/\b(outlet|plug|receptacle|socket|gfci)s?\b/i.test(c.name)&&known(symbolFor(c))||{kind:"outlet"};
+  }
+  function existingItems(room) {
+    const live=switchKeys(),here=normalizedName(room),several=home().panels.length>1,items=[];
+    for(const panel of home().panels){
+      const on=new Map(),line=(...parts)=>[...parts,several&&panel.name].filter(Boolean).join(" · ");
+      for(const p of panel.points){
+        const e=entryOf(panel,p,live),there=!offMap(p);
+        if(there)for(const c of new Set([e.c,e.half?.c]))if(c)on.set(c.id,(on.get(c.id)||0)+1);
+        items.push({what:e.key,e,c:e.c,panel,name:pointName(p),on:there?1:0,near:normalizedName(p.room)===here,
+          info:line(p.name?.trim()&&(p.room||"No room"),e.c?e.c.name||"Unnamed circuit":"No breaker yet"),words:[pointWords(p),p.location,e.half?.c?.name,e.half?.c?.assignment]});
+      }
+      for(const c of panel.circuits){
+        // What feeds a subpanel has no outlets of its own.
+        if(feederChildren(panel.id,c.id).length)continue;
+        const words=kindWords(deviceFor(c));
+        items.push({what:"circuit:"+panel.id+":"+c.id,c,panel,name:c.name||"Unnamed circuit",on:on.get(c.id)||0,near:normalizedName(c.name).includes(here),
+          info:line("Circuit",`adds ${/^[aeiou]/i.test(words)?"an":"a"} ${lowered(words)}`),words:[words]});
+      }
+    }
+    return items.sort((a,b)=>!!a.on-!!b.on || b.near-a.near || !a.e-!b.e || a.panel.id-b.panel.id || breakerOrder(a.c?.assignment||"",b.c?.assignment||"") || a.name.localeCompare(b.name,undefined,{numeric:true}));
+  }
+  const addingTo = () => (wallView||planView)?.name;
+  function renderExisting() {
+    const query=el("existingText").value.trim(),all=existingItems(addingTo()),items=query?all.filter(({name,info,c,words})=>hasWords([name,info,"#"+(c?.assignment||""),...words].join(" "),query)):all;
+    const row=({what,e,c,on,name,info})=>`<button data-existing="${what}">${e?plateIcon(e):glyph(symbolFor(c))}<span><strong>${escapeHTML(name)}</strong><small>${on?`<b>${on>1?on+" on":"On"} the map</b> · `:""}${escapeHTML(info)}</small></span>${e?.half?breakerTags(e):breakerTag(c)}<b class="plus"></b></button>`;
+    const part=(title,list)=>list.length?`<h3>${title} <span class="count">${list.length}</span></h3>${list.map(row).join("")}`:"";
+    el("existingList").innerHTML=part("Not on the map yet",items.filter(i=>!i.on))+part("Already on the map",items.filter(i=>i.on))||
+      `<div class="empty">${all.length?"No results found.":"There are no circuits or outlets yet. Add a new one with the buttons."}</div>`;
+  }
+  function openExisting() {
+    if(home().role==="viewer")return;
+    el("existingText").value="";
+    renderExisting();
+    // On a phone, the list is what someone wants to see first.
+    if(!touch.matches)toType(el("existing"));
+    el("existing").showModal();
+    el("existingList").scrollTop=0;
+    el(touch.matches?"existing":"existingText").focus({preventScroll:true});
+  }
+  // What isn't on a map yet comes to this room. Anything else gets one more like it, which can be changed on its own.
+  function addExisting(what) {
+    const wall=wallView,name=addingTo(),item=name&&existingItems(name).find(item=>item.what===what);
+    if(home().role==="viewer")return;
+    if(!item||!wall&&planView.edit!=="outlets"){renderExisting();return;}
+    el("existing").close();
+    const {e,c,panel}=item,waits=e&&!item.on,before=wall?wallState():planSnapshot(),step={};
+    const like=waits?e.p:e?Object.fromEntries(["name","kind","icon","circuitId","switches","bottom"].filter(field=>e.p[field]!==undefined).map(field=>[field,e.p[field]])):{...deviceFor(c),circuitId:c.id};
+    const spot=wall?freeOnWall(wallNow(),kindOf(like)):freeSpot(roomPlan(name),roomEntries(name),{p:like},planView.box);
+    let key=e?.key;
+    if(waits){
+      const {p}=e,from=p.room||"",title=pointName(p,true);
+      if(!item.near){
+        step.moved={key,room:p.room,number:p.number,place:copy(Object.fromEntries(PLACING.filter(field=>p[field]).map(field=>[field,p[field]])))};
+        setRoom(p,name);
+        numberPoint(p);
+        if(from)notify(`${title} was in ${from}. It is in ${name} now.`,true);
+      }
+      p.spot=spot;
+    }else{
+      key=newPoint(like,name,spot,panel);
+      if(!key)return;
+      Object.assign(step,{made:key,as:wordsOf(like)});
+      if(planView)(planView.made||=new Map()).set(key,step.as);
+    }
+    if(wall){
+      wall.history.push({...before,...step});
+      if(planView)planView.history=[];
+      wall.pick=key;
+      renderAll();
+      return;
+    }
+    remember({...before,...step});
+    Object.assign(planView,{added:key,fresh:key,again:{key,what:waits?key:what}});
+    pickSpot(key);
+    renderAll();
+    if(showSpot())drawPlan(false);
   }
   function dropPoint(kind,spot) {
-    const before=planSnapshot(),made=newPoint(kind,planView.name,spot);
+    const before=planSnapshot(),made=newPoint({kind},planView.name,spot);
     if(!made)return;
     planView.added=planView.fresh=made;
     remember({...before,made:planView.added});
@@ -4018,12 +4206,25 @@
     planView.history=[];
     renderAll();
   }
+  // Adding outlets first says that it goes to editing, until someone has seen enough of that on this device.
+  const PLACE_KEY="panelbook-no-edit-notice";
+  let placeNotice=true;
+  try{placeNotice=!localStorage.getItem(PLACE_KEY);}catch{ /* It shows again next time. */ }
+  function placeOutlets() {
+    if(el("placeSkip").checked){
+      placeNotice=false;
+      try{localStorage.setItem(PLACE_KEY,"1");}catch{ /* It shows again next time. */ }
+    }
+    el("placeDialog").close();
+    editPlan("outlets");
+  }
   function planAction(action) {
     const item=planItem()||roomEntries(planView.name).find(e=>e.key===planView.pick?.id),planHalf=planView.pick?.part?.[planView.pick.id];
     if(action==="delete")deletePicked();
     else if(action==="hinge")changePlan(()=>{item.flip^=1;});
     else if(action==="side")changePlan(()=>{item.flip^=2;});
     else if(action==="across")changePlan(room=>{const spot=crossWall(room,item.p.spot);for(const o of boxmates(item))o.p.spot={...spot};});
+    else if(action==="again")addExisting(planView.again.what);
     else if(action==="out")changePlan(room=>takeOut(room,item,30*planView.box.scale));
     else if(action==="share")changePlan(room=>{const row=boxmates(item),near=neighborOf(room,row,roomEntries(planView.name),planView.box.scale);if(near)share(row,near.row,near.before?0:near.row.length);});
     else if(action==="wall"){
@@ -4037,6 +4238,8 @@
     else if(action==="all"){planView.pick=null;renderPlan();}
     else if(action==="add"){
       if(!roomPlan(planView.name)){mapOnly=null;renderPlan();editPoint(null,planView.name);return;}
+      if(!placeNotice){editPlan("outlets");return;}
+      el("placeSkip").checked=false;
       el("placeDialog").showModal();
       if(!touch.matches)el("placeGo").focus();
     }else if(action==="move")editPlan("outlets");
@@ -4284,8 +4487,7 @@
     const last=wallView.history.pop();
     if(!last)return;
     restoreWall(last);
-    const made=last.made&&roomEntries(last.name).find(e=>e.key===last.made);
-    if(made){if(made.p.name||made.c)takeOff(made.p);else made.panel.points=made.panel.points.filter(p=>p!==made.p);}
+    const made=undoAdding(last);
     Object.assign(wallView,copy(last.view),{cut:null});
     if(made)renderAll();else{save();renderWall();}
   }
@@ -4649,10 +4851,11 @@
     return {x:Math.round(p.x),y:Math.round(p.y),...(both||wallView.away?{face:facing(wallView.away?flipped(inward):inward)}:{})};
   }
   function addToWall(what) {
+    if(what==="existing"){openExisting();return;}
     const now=wallNow(),waiting=now.entries.find(e=>e.key===what);
     if(home().role==="viewer")return;
     if(waiting){changeWall(()=>{waiting.p.spot=freeOnWall(now,kindOf(waiting.p));wallView.pick=waiting.key;});return;}
-    const before=wallState(),made=newPoint(what,wallView.name,freeOnWall(now,what));
+    const before=wallState(),made=newPoint({kind:what},wallView.name,freeOnWall(now,what));
     if(!made)return;
     wallView.history.push({...before,made});
     if(planView)planView.history=[];
@@ -5569,16 +5772,17 @@
     };
     const dialog=el("planDialog"),canvas=el("planCanvas");
     el("planEdit").onclick=()=>editPlan(planView.edit?"":"room");
-    el("placeGo").onclick=()=>{el("placeDialog").close();editPlan("outlets");};
+    el("placeGo").onclick=placeOutlets;
+    el("existingText").oninput=()=>{renderExisting();el("existingList").scrollTop=0;};
+    el("existing").onkeydown=listKeys("existingText","existingList");
+    el("existingList").onclick=e=>{const what=e.target.closest("button")?.dataset.existing;if(what)addExisting(what);};
     el("planUndo").onclick=()=>{
       const last=planView.history.pop();
       if(!last)return;
       restorePlan(last);planView.pick=null;planView.added="";
       // What it takes back is something someone can see happen.
       if(last.edit&&last.edit!==planView.edit)Object.assign(planView,{edit:last.edit,tool:"move"});
-      const made=roomEntries(planView.name).find(e=>e.key===last.made);
-      // Undo removes an outlet it added, unless it has been named or connected since.
-      if(made){if(made.p.name||made.c)takeOff(made.p);else made.panel.points=made.panel.points.filter(p=>p!==made.p);}
+      const made=undoAdding(last);
       if(last.gone)panelById(last.gone.panel)?.points.push(last.gone.point);
       if(made||last.gone)renderAll();else{save();renderPlan();}
     };
@@ -5648,14 +5852,7 @@
       }
     });
     el("findText").oninput=renderFinder;
-    el("finder").onkeydown=e=>{
-      const list=[el("findText"),...el("findResults").querySelectorAll("button")];
-      const index=list.indexOf(document.activeElement);
-      if(e.key==="Enter"&&index===0){e.preventDefault();list[1]?.click();}
-      else if(["ArrowUp","ArrowDown"].includes(e.key)){
-        e.preventDefault();list[Math.max(0,Math.min(list.length-1,index+(e.key==="ArrowUp"?-1:1)))].focus();
-      }
-    };
+    el("finder").onkeydown=listKeys("findText","findResults");
     el("findResults").onclick=e=>{
       const btn=e.target.closest("button");
       if(!btn)return;
@@ -5711,17 +5908,19 @@
     el("confirmList").onchange=e=>{
       const id=Number(e.target.dataset.tick);
       if(e.target.checked)confirming.ticked.add(id);else confirming.ticked.delete(id);
-      renderConfirm(confirmables(circuitFor(confirming.circuit)));
+      updateConfirm();
     };
+    el("confirmView").onclick=e=>{const view=e.target.closest("button")?.dataset.view;if(view&&view!==confirming.view)showConfirm(view);};
+    el("confirmDialog").onclose=()=>{if(!el("confirmDialog").open&&pickWay===confirmWay)pickMap=null;};
     el("confirmList").onclick=e=>{
       if(!e.target.closest("[data-tick-all]"))return;
       for(const box of el("confirmList").querySelectorAll("[data-tick]")){box.checked=true;confirming.ticked.add(Number(box.dataset.tick));}
-      renderConfirm(confirmables(circuitFor(confirming.circuit)));
+      updateConfirm();
     };
     el("confirmSave").onclick=()=>{
       const c=state.id===confirming.panel&&circuitFor(confirming.circuit);
       el("confirmDialog").close();
-      if(c)saveConfirm(c,confirming.ticked);
+      if(c)saveConfirm(c,confirming.ticked,confirming.added);
     };
     el("tableOnly").onclick=e=>{
       const to=e.target.closest("button")?.dataset.only;
