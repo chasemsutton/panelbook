@@ -297,9 +297,14 @@
       <label class="check-row"><input type="checkbox" id="placeSkip">Don’t show this again</label>
       <div class="dialog-actions"><button class="button" data-close>Cancel</button><button id="placeGo" class="button primary">Continue</button></div>
     </dialog>
+    <dialog class="app-dialog" id="matchDialog" tabindex="-1" autofocus aria-labelledby="matchTitle" aria-describedby="matchText">
+      <h2 id="matchTitle"></h2>
+      <p id="matchText"></p>
+      <div class="dialog-actions"><button class="button" data-close>Cancel</button><button id="matchStretch" class="button">Stretch rooms to fit</button><button id="matchBreak" class="button danger-button"></button></div>
+    </dialog>
     <dialog class="app-dialog" id="existing" tabindex="-1" autofocus aria-labelledby="existingTitle">
       <div class="modal-heading"><h2 id="existingTitle">Add existing</h2><button class="button" data-close>Cancel</button></div>
-      <input id="existingText" type="search" placeholder="Name, room, circuit or breaker" aria-label="Search what you already have">
+      <input id="existingText" type="search" placeholder="Search outlets, switches and lights" aria-label="Search outlets, switches and lights">
       <div id="existingList"></div>
     </dialog>
     <dialog id="picker" class="app-dialog" tabindex="-1" autofocus aria-labelledby="pickerTitle">
@@ -307,7 +312,7 @@
         <div class="modal-heading"><div><div class="eyebrow" id="pickerContext"></div><h2 id="pickerTitle">Assign outlets</h2></div><div id="pickView" class="segments" role="group" aria-label="Show as"><button data-view="map">Map</button><button data-view="list">List</button></div></div>
         <label class="dialog-field" id="newCircuitField">New circuit name<input id="pickerName" maxlength="100" placeholder="e.g. Kitchen lighting"></label>
         <label class="dialog-field" id="roomField">Move selected outlets to<input list="roomNames" maxlength="80" id="targetRoom" placeholder="Type a room or choose an existing one"></label>
-        <div class="filters" id="pickFilters"><input type="search" id="pickSearch" placeholder="Search rooms, outlets or circuits" aria-label="Search outlets">
+        <div class="filters" id="pickFilters"><input type="search" id="pickSearch" placeholder="Search outlets, switches and lights" aria-label="Search outlets, switches and lights">
           <select id="pickFilter" aria-label="Show outlets"><option value="all">All outlets</option><option value="free">Unassigned</option><option value="selected">Selected</option><option value="missing">No room</option><option value="unplaced">Not on the map</option></select>
           <button class="button" id="pickAdd">+ Add outlets</button>
         </div>

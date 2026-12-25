@@ -1009,7 +1009,8 @@ class Update(Book):
         if any(spec.get(key) is not None for key in ("doors", "windows", "half_walls")):
             low = {wall["id"]: wall["top"] for wall in room["walls"] if is_low(room, wall)}
             for door in room["doors"]:
-                if door.get("top", DOOR_HIGH) > low.get(door["wall"], HIGHEST):
+                # An opening without a height of its own ends where its wall does.
+                if door.get("top", 0 if door.get("open") else DOOR_HIGH) > low.get(door["wall"], HIGHEST):
                     self.warn(where, "A door or window in %s reaches %d inches, above its half wall of %d. Check it." % (room["name"], door.get("top", DOOR_HIGH), low[door["wall"]]))
         tops = [item["top"] for item in room["doors"] + room["counters"] if item.get("top")]
         if max(tops, default=0) > room.get("ceiling", CEILING) and any(spec.get(key) is not None for key in ("doors", "windows", "counters", "ceiling")):
@@ -2658,10 +2659,10 @@ A door's `type` is `single`, `double`, `sliding` (any door that doesn't swing: s
 from 48 inches. Any width up to the whole wall works. Draw a door in each of the two rooms it connects; the floor shows it once.
 Windows only need a wall, a place and a width, and are blue in the pictures.
 Heights are optional, in inches from the floor. Send one only when it was measured or clearly isn't the usual: a window's `top` (80) and `bottom` (36),
-the `height` of the top of a door or opening (80), a counter's `height` (36; a fridge or a tall cabinet is a counter of about 70 to 84), and the room's `ceiling` (96).
+the `height` of the top of a door (80) or an opening (up to the ceiling, so send one if there is wall above it), a counter's `height` (36; a fridge or a tall cabinet is a counter of about 70 to 84), and the room's `ceiling` (96).
 Without them Panelbook shows the usual height. If you send a list again without heights, what is still in the same place keeps its own. `null` goes back to the usual one.
 Every wall goes up to the ceiling, except those in `half_walls`: `[{"wall": 5, "height": 42}]` is a half wall, a banister or a railing with its top at 42 inches. `wall` is the
-same as for a door. The list replaces the one before, so `[]` makes every wall full again. A half wall between two rooms belongs to both, so send it for each. If only a part
+same as for a door. The list replaces the one before, so `[]` makes every wall full again. What two rooms share, such as a door, an opening or a half wall between them, belongs to both, so send it for each. In the app, a change on one side changes both, but not here. If only a part
 of a wall is lower, make it a wall of its own: put a corner in the `outline` where the height changes. Half walls are hollow in the pictures.
 Hallways, closets, stairs, bathrooms and the garage are rooms too. So is a shed or another outbuilding: give it the same `floor`, and
 the `x` and `y` where it stands from the house. Rooms more than 10 inches apart stay apart.

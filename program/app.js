@@ -1646,7 +1646,8 @@
   // What someone can do with a breaker, the most likely first. The card and the full sheet share these.
   function breakerActions(c, key, card=false) {
     const readonly = home().role==="viewer", unused = key && unusedAt(key), count = c?pointsOn(c.id).length:0, list = [];
-    if (count) list.push(["seeOutlets","outlet",outletCount(count)]);
+    // Where its outlets are, or a list of them while none are on the plan of the house.
+    if (count) list.push(["seeOutlets",...bestFloor({panel:state.id,circuit:c.id})?["map","Show on map"]:["table","Show in table"]]);
     if (!readonly && key) {
       if (c) {
         if (!count) list.push(["assignOutlets","plus","Add outlets"]);
@@ -1674,15 +1675,14 @@
   const linkRow = (act, words) => `<button class="sheet-row act" type="button" data-do="${act}"><span class="row-words">${words}</span>${icon("go")}</button>`;
   let cardButtons = "";
   function renderInspector() {
-    const key = selectedKey, c = circuitAt(key), card = el("breakerCard"), actions = breakerActions(c,key,true);
+    const key = selectedKey, c = circuitAt(key), card = el("breakerCard"), actions = breakerActions(c,key,true), points = c?pointsOn(c.id):[];
     card.hidden = !picked;
     card.dataset.color = colorOf(c);
     document.body.classList.toggle("picked",picked);
-    el("selectionInfo").innerHTML = `<span class="look-icon">${icon(lookSymbol(c,key))}</span><span class="card-words"><span id="selectionTitle">${placeWords(key)}</span><strong>${escapeHTML(c?c.name||"Unnamed circuit":emptyWord(key))}</strong><small>${escapeHTML(factWords(c,key))}</small></span>`;
+    el("selectionInfo").innerHTML = `<span class="look-icon">${icon(lookSymbol(c,key))}</span><span class="card-words"><span id="selectionTitle">${placeWords(key)}</span><strong>${escapeHTML(c?c.name||"Unnamed circuit":emptyWord(key))}</strong><small>${escapeHTML([factWords(c,key),points.length&&outletCount(points.length).replace(" ","\u00a0")].filter(Boolean).join(" · "))}</small></span>`;
     // Left alone unless something changed, so a press that also ends an edit still lands on its button.
     if (cardButtons!==actions) el("cardActions").innerHTML = cardButtons = actions;
     el("linkedPanels").innerHTML = (c?feederChildren(state.id,c.id):[]).map(p=>`<button class="detail-link" type="button" data-open-panel="${p.id}">Feeds ${escapeHTML(p.name || "Untitled subpanel")} →</button>`).join("");
-    const points = c?pointsOn(c.id):[];
     el("connected").innerHTML = points.length ? `<h3>On this breaker</h3><div class="sheet-list">${pointList(c)}${home().role==="viewer"?"":linkRow("assignOutlets","Add or remove outlets")}</div>` : "";
   }
   const homeTitle = h => (h.name||"Untitled home")+(h.sharedBy?` · ${h.sharedBy}`:"");
@@ -1874,6 +1874,7 @@
     bolt:"M14 2 4 14h7l-1 8 10-12h-7z",
     ai:"M10 4l2.3 5.7L18 12l-5.7 2.3L10 20l-2.3-5.7L2 12l5.7-2.3zM18.5 3v4.4M16.3 5.2h4.4M18.5 17v3.6M16.7 18.8h3.6",
     room:"M4 21h16M6 21V3h12v18M14 12h.1",
+    map:"M9 4 3.5 6.5V20L9 17.5l6 2.5 5.5-2.5V4L15 6.5zM9 4v13.5M15 6.5V20",table:"M3.5 5h17v14h-17zM3.5 9.7h17M3.5 14.3h17M9.5 9.7V19",
     house:"M3 11 12 3l9 8M5 10v11h14V10M10 21v-6h4v6",
     plan:"M3 3h18v18h-7M10 21H3V3M3 12h7M14 12h7M14 21a7 7 0 0 0-4-6",
     "ev-charger":"M4 21V5a2 2 0 0 1 2-2h6a2 2 0 0 1 2 2v16M2.5 21h13M9.6 6.8 7 12h4l-2.6 5M14 12.5h1.5a2 2 0 0 1 2 2V16a1.8 1.8 0 0 0 3.6 0V9l-3-3.5",
@@ -2618,9 +2619,10 @@
   // A wall goes up to the ceiling, unless it is a half wall or a banister.
   const isLow = (room,wall) => wall.top<ceilingOf(room);
   const wallTop = (room,wall) => isLow(room,wall)?wall.top:ceilingOf(room);
-  function spanOf(d) {
+  // An opening without a door goes all the way up, until someone enters a height.
+  function spanOf(d,high=CEILING) {
     const bottom=doorKind(d)==="window"?d.bottom??SILL:0;
-    return {bottom,top:Math.max(d.top||DOOR_HIGH,bottom+6)};
+    return {bottom,top:Math.max(d.top||(d.open?high:DOOR_HIGH),bottom+6)};
   }
   const members = e => e.rows?e.rows.flat():[e];
   const flush = (a,b) => a.wall===b.wall&&(!a.n||a.n.x*b.n.x+a.n.y*b.n.y>0);
@@ -3656,12 +3658,20 @@
     box.x=spot.x-box.w/2;box.y=spot.y-box.h/2;
     return true;
   }
-  function planSnapshot(name=planView.name) {
-    return {name,room:copy(roomPlan(name)),floors:copy(home().floors||[]),spots:roomEntries(name).map(e=>[e.key,copy(Object.fromEntries(PLACING.filter(field=>e.p[field]).map(field=>[field,e.p[field]])))])};
+  const roomState = name => ({name,room:copy(roomPlan(name)),spots:roomEntries(name).map(e=>[e.key,copy(Object.fromEntries(PLACING.filter(field=>e.p[field]).map(field=>[field,e.p[field]])))])});
+  const planSnapshot = (name=planView.name) => ({...roomState(name),floors:copy(home().floors||[])});
+  // A plan becomes exactly this, without what it had besides.
+  function become(plan,fields) {
+    for(const key of Object.keys(plan))if(!(key in fields))delete plan[key];
+    Object.assign(plan,fields);
   }
-  function restorePlan({name,room,floors,spots}) {
+  // The others are rooms that changed along with this one.
+  function restorePlan({floors,others=[],...own}) {
     home().floors=copy(floors);
-    Object.assign(roomPlan(name),copy(room));
+    for(const state of [...others,own])putBack(state);
+  }
+  function putBack({name,room,spots}) {
+    become(roomPlan(name),copy(room));
     const places=new Map(spots);
     for(const {key,p} of roomEntries(name)){
       if(!places.has(key))continue;
@@ -3669,11 +3679,19 @@
       Object.assign(p,copy(places.get(key)));
     }
   }
-  function keepPlan(before) {
+  function keepPlan(before,choice="") {
     pruneFloors();
     if(JSON.stringify(before)===JSON.stringify(planSnapshot()))return;
-    remember(before);
+    const {others,say,ok,trouble}=follow(before,choice);
+    if(trouble){
+      const after=planSnapshot();
+      restorePlan(before);
+      askMatch(trouble,before.name,choice=>{restorePlan(after);keepPlan(before,choice);renderPlan();});
+      return;
+    }
+    remember({...before,others});
     save();
+    if(say)notify(say,ok);
   }
   // Undo goes back through changes to the room and to its outlets in the order they were made.
   const remember = before => planView.history.push({...before,edit:planView.edit});
@@ -3755,7 +3773,7 @@
     if(tool==="door"||tool==="window")return `<p>Tap a wall to add a ${tool}, then slide it into place.</p>`;
     if(tool==="counter")return "<p>Drag out a rectangle for a counter, island or cabinet.</p>";
     const front='<button class="button" data-plan-act="wall">See this wall</button>',higher="Its height is under See this wall.";
-    if(pick?.kind==="wall"&&item)return `<h3>Wall</h3><div class="plan-fields">${feetFields("Length","length",Math.round(wallLength(item)))}${front}${wallLength(item)>=24?'<button class="button" data-plan-act="split">Split wall</button>':""}${remove()}</div><p>Drag the wall to move it, or an end to stretch it. ${isLow(room,item)?`It is ${item.top}″ high. You can change that under See this wall.`:"To make it a half wall, choose See this wall."}</p>`;
+    if(pick?.kind==="wall"&&item)return `<h3>Wall</h3><div class="plan-fields">${feetFields("Length","length",Math.round(wallLength(item)))}${front}${wallLength(item)>=24?'<button class="button" data-plan-act="split">Split wall</button>':""}${remove()}</div><p>Drag the wall to move it, or an end to stretch it. ${isLow(room,item)?`It is ${item.top}″ high. You can change that under See this wall.`:"To make it a half wall, choose See this wall."}${sharedNote(room,item)}</p>`;
     if(pick?.kind==="door"&&item){
       const kind=doorKind(item);
       return `<h3>${{open:"Opening",window:"Window"}[kind]||"Door"}</h3><div class="plan-fields">${kind==="window"?"":`<label class="plan-select">Type<select data-plan-field="kind">${Object.entries(DOOR_KINDS).map(([value,label])=>
@@ -3773,6 +3791,11 @@
         `<button data-add="${e.key}" aria-label="Put ${escapeHTML(pointName(e.p,true))} on the plan"><b class="plus"></b>${plateIcon(e)}${escapeHTML(pointName(e.p,true))}${e.c?.assignment?breakerTag(e.c):""}</button>`).join("")}</div>`:""}`;
     }
     return `<div class="plan-fields"><label class="plan-select room-name">Room name<input data-plan-field="name" maxlength="80" value="${escapeHTML(name)}" autocomplete="off"></label></div><p>${room.walls.length?"Tap a wall, door, window or counter to select it, then drag it or type its size.":"Choose Wall, then drag to draw your first wall."}</p><button class="quiet-danger" data-plan-act="erase">Delete this plan</button>`;
+  }
+  // A wall that is matched is the same wall in the other room.
+  function sharedNote(room,wall) {
+    const names=[...new Set(sharedWalls(room.id).filter(s=>s.parts.some(p=>p.id===wall.id&&Math.min(p.b,s.to)-Math.max(p.a,s.from)>=6)).map(s=>s.plan.name))];
+    return names.length?` It is shared with ${escapeHTML(listNames(names))}, so what you change here changes there too.`:"";
   }
   // The wall a counter is along, on its longer side if it can.
   function wallBehind(room,c) {
@@ -4338,16 +4361,6 @@
     const others=[...next.values()].sort((a,b)=>b.shared-a.shared).slice(0,3),out={...one,away:true,label:"Outside"};
     return [{...one,away:false,label:name},...others,...(!others.length||onSide(plan,wall,true,roomEntries(name),run).length?[out]:[])];
   }
-  // On a house plan, two rooms can each have the same wall. It has one height.
-  function twinsOf(name,wall) {
-    const plan=roomPlan(name),floor=houseFloors().find(f=>f.rooms.some(r=>r.room===plan.id));
-    if(!floor||wallSides(plan,wall).both)return [];
-    const {rooms}=layoutFloor(floor),room=rooms.find(r=>r.id===plan.id).room,mine=room.walls.find(w=>w.id===wall.id),{n,length,u}=wallFrame(room,mine,false);
-    return rooms.filter(o=>o.id!==plan.id).flatMap(o=>o.room.walls.filter(w=>{
-      const ends=wallEnds(w),[from,to]=ends.map(u).sort((a,b)=>a-b);
-      return Math.abs(from)<=14&&Math.abs(to-length)<=14&&ends.every(p=>Math.abs((p.x-mine.x1)*n.x+(p.y-mine.y1)*n.y)<=14);
-    }).map(w=>({name:o.plan.name,room:o.plan,wall:o.plan.walls.find(own=>own.id===w.id),back:opposed(wallEnds(mine),wallEnds(w))})));
-  }
   const sameSide = (a,b) => normalizedName(a.name)===normalizedName(b.name)&&a.wall===b.wall&&!a.away===!b.away;
   // Like the map, it changes either the outlets or the room itself. Of the room, only heights can be changed here.
   function openWall(name,wall,away=false,key="",part) {
@@ -4364,7 +4377,7 @@
     const frame=wallFrame(room,wall,wallView.away),{length}=frame,parts=[];
     for(const d of room.doors.filter(d=>run.some(w=>w.id===d.wall))){
       const [a,b]=doorEnds(room,d).map(frame.u).sort((a,b)=>a-b);
-      parts.push({kind:"door",item:d,a,b,...spanOf(d)});
+      parts.push({kind:"door",item:d,a,b,...spanOf(d,wallTop(room,run.find(w=>w.id===d.wall)))});
     }
     for(const c of room.counters){
       const corners=boxCorners(c),off=corners.map(p=>(p.x-wall.x1)*frame.n.x+(p.y-wall.y1)*frame.n.y),us=corners.map(frame.u),a=Math.max(0,Math.min(...us)),b=Math.min(length,Math.max(...us));
@@ -4376,6 +4389,16 @@
   function wallPieces({room,wall,run}) {
     const {u}=wallFrame(room,wall,wallView.away);
     return run.map(item=>{const [a,b]=wallEnds(item).map(u).sort((a,b)=>a-b);return {kind:"wall",item,a,b,bottom:0,top:wallTop(room,item)};}).sort((p,q)=>p.a-q.a);
+  }
+  const isGap = ({room,run},{kind,item,top}) => kind==="door"&&!!item.open&&top>=wallTop(room,run.find(w=>w.id===item.wall));
+  // The handle for the height of a part is in the middle of its widest stretch of wall. There is none if all of it is open.
+  function handleAt(now,{a,b,item}) {
+    let from=a,wide=3,at=null;
+    for(const gap of [...wallParts(now).filter(p=>isGap(now,p)&&p.item.wall===item.id).sort((p,q)=>p.a-q.a),{a:b,b}]){
+      if(gap.a-from>wide){wide=gap.a-from;at=(from+gap.a)/2;}
+      from=Math.max(from,gap.b);
+    }
+    return at;
   }
   const pieceAt = (now,u) => {const pieces=wallPieces(now);return pieces.find(p=>u<=p.b)||pieces.at(-1);};
   const wallPart = (now=wallNow()) => {const {part,mode}=wallView;return mode==="room"&&part&&[...wallParts(now),...wallPieces(now)].find(p=>p.kind===part.kind&&p.item.id===part.id)||null;};
@@ -4422,12 +4445,12 @@
     if(beside!==undefined)wallView.cut=beside;
   }
   function splitWall() {
-    const now=wallNow(),{room,wall}=now,{item}=pieceAt(now,wallView.cut),share=onWall(item,wallFrame(room,wall,wallView.away).place(wallView.cut)).at/wallLength(item);
-    const all=[{room,wall:item,share},...twinsOf(room.name,item).map(t=>({...t,share:t.back?1-share:share}))].map(t=>({...t,at:t.share*wallLength(t.wall)}));
-    const door=all.flatMap(({room,wall,at})=>room.doors.filter(d=>d.wall===wall.id&&Math.abs(d.at-at)<d.width/2-.5).map(d=>partName({kind:"door",item:d}).toLowerCase()+(room===all[0].room?"":" in "+room.name)))[0];
-    if(door){notify(`The ${door} is there. Move the line beside it.`);return;}
-    const before={...wallState(),others:all.slice(1).map(({name,room})=>({name,room:copy(room)}))};
-    for(const {room,wall,at} of all)cutWall(room,wall,at);
+    const now=wallNow(),{room,wall}=now,{item}=pieceAt(now,wallView.cut),spot=wallFrame(room,wall,wallView.away).place(wallView.cut),before=wallState();
+    for(const s of sharedWalls(room.id).filter(s=>s.run.includes(item.id))){
+      const v=s.v(s.into(spot)),door=otherSide(s).doors.find(o=>Math.min(v-o.a,o.b-v)>6);
+      if(door){notify(`The ${partName({kind:"door",item:door.item}).toLowerCase()} in ${s.plan.name} is there. Move the line beside it.`);return;}
+    }
+    cutWall(room,item,onWall(item,spot).at);
     wallView.cut=null;
     keepWall(before);
     renderWall();
@@ -4436,24 +4459,15 @@
   function unsplitWall(by) {
     const now=wallNow(),{room}=now,pieces=wallPieces(now),part=wallPart(now),i=pieces.findIndex(p=>p.item===part?.item),other=pieces[i+by];
     if(i<0||!other)return;
-    const next=twinsOf(room.name,other.item),pairs=twinsOf(room.name,part.item).flatMap(t=>next.filter(o=>o.room===t.room&&o.wall!==t.wall&&wallRun(t.room,t.wall).run.includes(o.wall)).map(o=>[t.room,t.wall,o.wall]));
-    const before={...wallState(),others:pairs.map(([room])=>({name:room.name,room:copy(room)}))};
+    const before=wallState();
     if(other.item.id===wallView.wall)Object.assign(wallView,{wall:part.item.id,from:{name:room.name,wall:part.item.id}});
-    for(const [plan,wall,gone] of [[room,part.item,other.item],...pairs])mergeWalls(plan,wall,gone);
+    mergeWalls(room,part.item,other.item);
     const why=setWallTop({room},part.item,part.item.top??Infinity);
     keepWall(before);
     renderWall();
     if(why)notify(why);
   }
-  const wallState = () => ({...planSnapshot(wallView.name),twins:wallNow().run.flatMap(w=>twinsOf(wallView.name,w)).map(({name,wall})=>({name,id:wall.id,top:wall.top})),view:{name:wallView.name,wall:wallView.wall,away:wallView.away,from:wallView.from,pick:wallView.pick,mode:wallView.mode,part:wallView.part}});
-  function restoreWall(before) {
-    restorePlan(before);
-    for(const {name,room} of before.others||[])Object.assign(roomPlan(name),copy(room));
-    for(const {name,id,top} of before.twins||[]){
-      const wall=roomPlan(name)?.walls.find(w=>w.id===id);
-      if(wall&&top)wall.top=top;else if(wall)delete wall.top;
-    }
-  }
+  const wallState = () => ({...planSnapshot(wallView.name),view:{name:wallView.name,wall:wallView.wall,away:wallView.away,from:wallView.from,pick:wallView.pick,mode:wallView.mode,part:wallView.part}});
   function changeWall(change) {
     if(home().role==="viewer")return;
     const before=wallState();
@@ -4462,17 +4476,31 @@
     renderWall();
   }
   function keepWall(before) {
-    const {view,twins,others,...was}=before;
+    const {view,...was}=before;
     if(JSON.stringify(was)===JSON.stringify(planSnapshot(was.name)))return;
+    const {others,say,ok}=follow(was,"stretch");
+    logWall({...before,others});
+    if(say)notify(say,ok);
+  }
+  function logWall(before) {
     wallView.history.push(before);
     // The map's own undo would take this back without showing it.
     if(planView)planView.history=[];
     save();
   }
+  // Makes the side of the other room the same as this one, for rooms that were different before they were matched.
+  function matchSide(id) {
+    const {room,run}=wallNow(),other=planById(id);
+    if(!other||!run.length||home().role==="viewer")return;
+    const before={...wallState(),others:[roomState(other.name)]},failed=carryOver(room,null,[],s=>s.plan===other&&s.run.includes(run[0].id));
+    if(JSON.stringify(before.others[0].room)!==JSON.stringify(other))logWall(before);
+    notify(failed.size?`Not everything on the ${other.name} side could be made the same. A door, a window or a measured outlet is in the way.`:`${other.name} changed to match.`,!failed.size);
+    renderWall();
+  }
   function undoWall() {
     const last=wallView.history.pop();
     if(!last)return;
-    restoreWall(last);
+    restorePlan(last);
     const made=undoAdding(last);
     Object.assign(wallView,copy(last.view),{cut:null});
     if(made)renderAll();else{save();renderWall();}
@@ -4494,15 +4522,22 @@
       if(last?.high===high)last.b=b;else spans.push({a:last?last.b:0,b,high});
     }
     spans.at(-1).b=length;
-    out.push(`<rect class="around" width="${v(w)}" height="${h}"/>`,...spans.flatMap(({a,b,high})=>[high<s.ceiling?rect("beyond",a,b,high,s.ceiling):"",rect("front"+(outside?" outside":""),a,b,0,high)]),`<rect class="ground${outside?" outside":""}" y="${floor}" width="${v(w)}" height="${h-floor}"/>`);
+    // An opening that goes all the way up is a place without a wall.
+    const parts=wallParts(now),gaps=parts.filter(p=>isGap(now,p));
+    for(const {a,b} of gaps){
+      const i=spans.findIndex(s=>(a+b)/2>s.a&&(a+b)/2<s.b),{a:from,b:to,high}=spans[i];
+      spans.splice(i,1,...[{a:from,b:a,high},{a,b,high:0},{a:b,b:to,high}].filter(s=>s.b-s.a>.5));
+    }
+    for(let i=spans.length-1;i>0;i--)if(!spans[i].high&&!spans[i-1].high)spans[i-1].b=spans.splice(i,1)[0].b;
+    out.push(`<rect class="around" width="${v(w)}" height="${h}"/>`,...spans.flatMap(({a,b,high})=>[high<s.ceiling?rect("beyond",a,b,high,s.ceiling):"",high?rect("front"+(outside?" outside":""),a,b,0,high):""]),`<rect class="ground${outside?" outside":""}" y="${floor}" width="${v(w)}" height="${h-floor}"/>`);
     // Another wall that meets this one partway along.
     for(const end of room.walls.filter(w=>!run.includes(w)).flatMap(wallEnds).filter(end=>onWall(wall,end).distance<1)){
       const u=frame.u(end),other=room.walls.find(o=>!run.includes(o)&&wallEnds(o).some(p=>samePlace(p,end)));
       const toward=other&&wallEnds(other).some(p=>(p.x-end.x)*frame.n.x+(p.y-end.y)*frame.n.y>3);
       if(toward&&u>4&&u<length-4)out.push(rect("post",u-2.5,u+2.5,0,isLow(room,other)?other.top:s.ceiling));
     }
-    const parts=wallParts(now),chosen=wallPart(now);
-    for(const {item:d,a,b,top,bottom} of parts.filter(p=>p.kind==="door")){
+    const chosen=wallPart(now);
+    for(const {item:d,a,b,top,bottom} of parts.filter(p=>p.kind==="door"&&!gaps.includes(p))){
       const kind=doorKind(d),mid=x+(a+b)/2*k;
       if(kind==="window")out.push(rect("glass",a,b,bottom,top),b-a>20?`<path class="pane" d="M${v(mid)} ${v(floor-top*k)}V${v(floor-bottom*k)}"/>`:"");
       else{
@@ -4513,7 +4548,7 @@
       }
     }
     for(const {a,b,top} of parts.filter(p=>p.kind==="counter"))out.push(rect("cabinet",a,b,0,top),rect("worktop",a,b,top-1.6,top));
-    for(const {a,b,high} of spans)if(high<s.ceiling)out.push(rect("cap",a,b,high-2,high),`<path class="line air" d="M${v(x+a*k)} ${v(ceilingAt)}H${v(x+b*k)}"/>`);
+    for(const {a,b,high} of spans)if(high<s.ceiling)out.push(high?rect("cap",a,b,high-2,high):"",`<path class="line air" d="M${v(x+a*k)} ${v(ceilingAt)}H${v(x+b*k)}"/>`);
     out.push(line(`M${v(x)} ${floor}${spans.map(({b,high})=>`V${v(floor-high*k)}H${v(x+b*k)}`).join("")}V${floor}`));
     if(mode==="room")for(const {a} of pieces.slice(1))out.push(`<path class="seam" d="M${v(x+a*k)} ${floor}V${v(ceilingAt)}"/>`);
     // A light on the wall is on its own, and looks like a light here too.
@@ -4539,13 +4574,14 @@
       }
     }
     const y=high=>v(floor-high*k),hold=(mid,high)=>readonly?"":`<circle class="hold" cx="${mid}" cy="${y(high)}" r="9"/><path class="hold-arrow" d="M${mid-3} ${y(high)-1.6}l3-3 3 3M${mid-3} ${y(high)+1.6}l3 3 3-3"/>`;
-    if(mode==="room"&&!chosen&&wallView.cut===null)for(const {a,b,top,item} of pieces){
-      const mid=v(x+(a+b)/2*k),moving=drag?.moved&&drag.piece===item.id;
+    if(mode==="room"&&!chosen&&wallView.cut===null)for(const piece of pieces){
+      const {top,item}=piece,at=handleAt(now,piece),mid=v(x+at*k),moving=drag?.moved&&drag.piece===item.id;
+      if(at===null)continue;
       if(moving)out.push(`<path class="guide" d="M${v(x)} ${y(top)}H${v(x+length*k)}"/>`,`<g class="tall" transform="translate(${mid+38} ${y(top)})"><rect x="-22" y="-11" width="44" height="22" rx="7"/><text>${top}″</text></g>`);
       out.push(hold(mid,top));
     }
     if(chosen){
-      const {a,b,top,bottom,item}=chosen,mid=v(x+(a+b)/2*k),windowed=chosen.kind==="door"&&doorKind(item)==="window";
+      const {a,b,top,bottom,item}=chosen,mid=v(x+((chosen.kind==="wall"?handleAt(now,chosen):null)??(a+b)/2)*k),windowed=chosen.kind==="door"&&doorKind(item)==="window";
       out.push(`<rect class="chosen" x="${v(x+a*k)}" y="${y(top)}" width="${v((b-a)*k)}" height="${v((top-bottom)*k)}"/>`);
       const side=x+b*k+52>x+length*k&&x+a*k-52>x?-1:1,edge=x+(side>0?b:a)*k;
       for(const [name,high,set] of [["top",top,item.top],...(windowed?[["bottom",bottom,item.bottom]]:[])]){
@@ -4591,6 +4627,10 @@
     return heightRow("Wall","wall",top,low,'data-part-field="wall"',"Height of the wall in inches from the floor","Up to the ceiling")+
       `<div class="wall-row">${WALL_HEIGHTS.map(([name,high])=>`<button class="button" data-wall-set="${high}" aria-pressed="${high?low&&top===high:!low}">${name}</button>`).join("")}</div>`+(more?`<div class="wall-row">${more}</div>`:"");
   }
+  // Where the room on the other side has this wall differently.
+  function unlikeRows({room,run}) {
+    return home().role==="viewer"||!run.length?"":unlike(room,run).map(o=>`<div class="wall-unlike"><p><b>${escapeHTML(o.name)}</b> has the other side of this wall, and it isn’t the same there.</p><button class="button" data-wall-match="${o.id}">Make ${escapeHTML(o.name)} match this side</button></div>`).join("");
+  }
   // Heights of the room itself: of a window, door or counter, of the wall, or of the ceiling.
   function partSheet() {
     const now=wallNow(),part=wallPart(now),{room}=now,pieces=wallPieces(now),i=pieces.findIndex(p=>p.item===part?.item);
@@ -4598,13 +4638,13 @@
       ${heightRow("From the left","cut",wallView.cut,true,'data-part-field="cut"',"Inches from the left end of the wall")}
       <div class="wall-row"><button class="button primary" data-wall-act="split">Split here</button><button class="button" data-wall-act="uncut">Cancel</button></div>`;
     const cut=(part?part.b-part.a:Math.max(...pieces.map(p=>p.b-p.a)))>=24?'<button class="button" data-wall-act="cut">Split wall</button>':"";
-    const field=(label,name,value,set)=>heightRow(label,name,value,set!==undefined,`data-part-field="${name}"`,`${label} in inches from the floor`);
-    if(!part)return `<p>${wallParts(now).length?"Tap a window, door or counter to change its height. ":""}${pieces.length>1?"Tap a part of the wall to change that part, for a half wall or a banister.":"Drag the top of the wall down for a half wall or a banister. If only a part of it is lower, split it first."}</p>${pieces.length>1?"":wallRows(pieces[0],cut)}${field("Ceiling","ceiling",ceilingOf(room),room.ceiling)}`;
+    const field=(label,name,value,set,usual)=>heightRow(label,name,value,set!==undefined,`data-part-field="${name}"`,`${label} in inches from the floor`,usual);
+    if(!part)return `${unlikeRows(now)}<p>${wallParts(now).length?"Tap a window, door or counter to change its height. ":""}${pieces.length>1?"Tap a part of the wall to change that part, for a half wall or a banister.":"Drag the top of the wall down for a half wall or a banister. If only a part of it is lower, split it first."}</p>${pieces.length>1?"":wallRows(pieces[0],cut)}${field("Ceiling","ceiling",ceilingOf(room),room.ceiling)}`;
     if(part.kind==="wall")return `<div class="plan-chosen"><div><h3>This part of the wall</h3><p>${feet(Math.round(wallLength(part.item)))} long. Drag its top edge, or enter the height.</p></div><button class="button" data-wall-act="unpick">Done</button></div>${wallRows(part,cut+(pieces[i-1]?'<button class="button" data-wall-act="merge-left">Join with the left part</button>':"")+(pieces[i+1]?'<button class="button" data-wall-act="merge-right">Join with the right part</button>':""))}`;
-    const {item,top,bottom,a,b}=part,name=partName(part),windowed=name==="Window",set=item.top!==undefined||item.bottom!==undefined;
+    const {item,top,bottom,a,b}=part,name=partName(part),windowed=name==="Window",set=item.top!==undefined||item.bottom!==undefined,whole=item.open?isLow(room,room.walls.find(w=>w.id===item.wall))?"Up to the top of the wall":"Up to the ceiling":undefined;
     return `<div class="plan-chosen"><div><h3>${name}</h3><p>${Math.round(b-a)}″ wide. Drag ${windowed?"its top or bottom edge":"its top edge"}, or enter the height.</p></div><button class="button" data-wall-act="unpick">Done</button></div>
-      ${field(windowed?"Top":"Height","top",top,item.top)}${windowed?field("Bottom","bottom",bottom,item.bottom):""}
-      ${set?'<div class="wall-row"><button class="button" data-wall-act="usual">Use the usual height</button></div>':""}`;
+      ${field(windowed?"Top":"Height","top",top,item.top,whole)}${windowed?field("Bottom","bottom",bottom,item.bottom):""}
+      ${set?'<div class="wall-row"><button class="button" data-wall-act="usual">${whole||"Use the usual height"}</button></div>':""}`;
   }
   // Keep it on the wall, with its top above its bottom.
   const partLimit = ({room,run},{kind,item}) => kind==="door"?wallTop(room,run.find(w=>w.id===item.wall)):ceilingOf(room);
@@ -4612,19 +4652,25 @@
     const {item}=part,windowed=partName(part)==="Window",whole=(v,low,high)=>Math.round(Math.max(low,Math.min(Math.max(low,high),v)));
     if(edge==="bottom")item.bottom=whole(value,0,part.top-6);
     else item.top=whole(value,windowed?part.bottom+6:6,ceiling);
+    if(item.open&&item.top>=ceiling)delete item.top;
   }
-  // A wall is at least as high as its doors, its windows and what was measured on it, on both sides. Says what is in the way.
+  // What a wall can't be lower than: its doors and windows, and what was measured on it.
+  function needsOf(plan,wall,on=()=>true) {
+    const doors=plan.doors.filter(d=>d.wall===wall.id&&!(d.open&&!(d.top<ceilingOf(plan)))&&on(alongWall(wall,d.at))).map(d=>{const {top}=spanOf(d);return {high:top,why:`The ${partName({kind:"door",item:d}).toLowerCase()} in this wall reaches ${top}″, so the wall can’t be lower.`};});
+    const measured=[false,true].flatMap(away=>onSide(plan,wall,away,roomEntries(plan.name))).filter(({row,at})=>isSet(row)&&on(at));
+    return [...doors,...measured.map(({row,height})=>({high:height+2,why:`${pointName(row[0].p,true)} is ${height}″ high on this wall. Lower it first.`}))];
+  }
+  // The same goes for the other side, in the room it shares this wall with. Says what is in the way.
   function setWallTop({room},wall,value,strict=false) {
-    const same=[{name:room.name,room,wall},...twinsOf(room.name,wall)],needs=[{high:12}];
-    for(const {name,room,wall} of same){
-      for(const d of room.doors)if(d.wall===wall.id)needs.push({high:spanOf(d).top,why:`The ${partName({kind:"door",item:d}).toLowerCase()} in this wall reaches ${spanOf(d).top}″, so the wall can’t be lower.`});
-      for(const away of [false,true])for(const {row,height} of onSide(room,wall,away,roomEntries(name)))
-        if(isSet(row))needs.push({high:height+2,why:`${pointName(row[0].p,true)} is ${height}″ high on this wall. Lower it first.`});
+    const needs=[{high:12},...needsOf(room,wall)];
+    for(const s of sharedWalls(room.id)){
+      const part=s.parts.find(p=>p.id===wall.id);
+      if(part)for(const other of otherSide(s).parts)needs.push(...needsOf(s.plan,other.wall,p=>s.v(p)>part.a&&s.v(p)<part.b));
     }
     const least=needs.sort((a,b)=>b.high-a.high)[0],top=Math.round(Math.max(least.high,value));
     // A finger stops there. A height that was entered or chosen is refused.
     if(strict&&value<least.high&&least.why)return least.why;
-    for(const {room,wall} of same)if(top<ceilingOf(room))wall.top=top;else delete wall.top;
+    if(top<ceilingOf(room))wall.top=top;else delete wall.top;
     return value<least.high?least.why||"":"";
   }
   function changePart(field,read) {
@@ -4634,7 +4680,7 @@
       if(field==="wall"){
         if(piece)why=setWallTop(now,piece.item,read(piece.top)??Infinity,true);
       }else if(field==="ceiling"){
-        const least=Math.max(48,...wallParts(now).map(p=>p.top)),next=read(ceilingOf(room));
+        const least=Math.max(48,...wallParts(now).filter(p=>p.item.top||!p.item.open).map(p=>p.top)),next=read(ceilingOf(room));
         if(next===undefined)delete room.ceiling;else room.ceiling=Math.round(Math.max(least,Math.min(HIGHEST,next)));
       }else if(part){
         const next=read(part[field]);
@@ -4644,11 +4690,11 @@
     if(why)notify(why);
   }
   function wallSheet() {
-    const readonly=home().role==="viewer",item=wallItem(),{room,entries,boxes}=wallNow();
+    const readonly=home().role==="viewer",item=wallItem(),{room,run,entries,boxes}=wallNow();
     if(wallView.mode==="room")return partSheet();
     if(!item){
       const waiting=entries.filter(e=>!e.p.spot);
-      return `<p>${readonly?boxes.length?"Tap one to see what it is.":"Nothing on this side yet.":boxes.length?"Tap one to set its height. Drag to move it, and drop it on a neighbor to share a box.":"Nothing on this side yet. Add something, then drag it into place."}</p>${readonly?"":`<div class="plan-tools wall-add" role="group" aria-label="Add to this wall">${el("planTools").querySelectorAll?[...el("planTools").querySelectorAll("[data-add]")].map(b=>b.outerHTML.replace(" hidden=\"\"","")).join(""):""}</div>
+      return `${unlikeRows({room,run})}<p>${readonly?boxes.length?"Tap one to see what it is.":"Nothing on this side yet.":boxes.length?"Tap one to set its height. Drag to move it, and drop it on a neighbor to share a box.":"Nothing on this side yet. Add something, then drag it into place."}</p>${readonly?"":`<div class="plan-tools wall-add" role="group" aria-label="Add to this wall">${el("planTools").querySelectorAll?[...el("planTools").querySelectorAll("[data-add]")].map(b=>b.outerHTML.replace(" hidden=\"\"","")).join(""):""}</div>
         ${waiting.length?`<h3>Not on the plan yet</h3><div class="plan-tray">${waiting.map(e=>`<button data-add="${e.key}" aria-label="Put ${escapeHTML(pointName(e.p,true))} on this wall"><b class="plus"></b>${plateIcon(e)}${escapeHTML(pointName(e.p,true))}${e.c?.assignment?breakerTag(e.c):""}</button>`).join("")}</div>`:""}`}`;
     }
     const {e,row,height}=item,many=row.length>1,set=isSet(row),most=boxLimit(item),i=row.indexOf(e),near=neighborOf(room,row,entries,1/wallScreen(wallNow()).k),light=kindOf(e.p)==="light";
@@ -4698,7 +4744,7 @@
       if(windowed&&on(own,0))return {part:own,edge:"both"};
     }
     // The top of the wall itself, by its handle.
-    const pieces=wallPieces(now),top=(!own||own.kind==="wall")&&home().role!=="viewer"&&pieces.find(({a,b,top})=>Math.hypot(p.x-x-(a+b)/2*k,p.y-floor+top*k)<=20);
+    const pieces=wallPieces(now),top=(!own||own.kind==="wall")&&home().role!=="viewer"&&pieces.find(piece=>{const at=handleAt(now,piece);return at!==null&&Math.hypot(p.x-x-at*k,p.y-floor+piece.top*k)<=20;});
     if(top)return {part:top,edge:"top"};
     const part=partUnder(p);
     return part?{part}:null;
@@ -4742,7 +4788,7 @@
     const {drag}=wallView,{k}=wallView.at,by=(drag.at.y-p.y)/k;
     if(!drag.moved&&Math.abs(p.y-drag.at.y)<4)return;
     drag.moved=true;
-    restoreWall(drag.before);
+    restorePlan(drag.before);
     const now=wallNow(),close=(value,levels)=>levels.find(v=>Math.abs(v-value)*k<5)??Math.round(value);
     if(drag.piece){
       const {room}=now,own=room.walls.find(w=>w.id===drag.piece),value=close(drag.top+by,[drag.top,ceilingOf(room),...room.walls.filter(w=>w!==own&&isLow(room,w)).map(w=>w.top),...wallParts(now).map(o=>o.top),...WALL_HEIGHTS.map(([,high])=>high)]);
@@ -4773,7 +4819,7 @@
     drag.moved=true;
     // At the edge of the screen, a long wall moves along.
     if(seen<34)stage.scrollLeft-=9;else if(seen>stage.clientWidth-34)stage.scrollLeft+=9;
-    restoreWall(drag.before);
+    restorePlan(drag.before);
     const now=wallNow(),{room,wall,entries}=now,{k,length,ceiling}=wallScreen(now),{row}=wallItem(),frame=wallFrame(room,wall,wallView.away),rest=now.boxes.filter(b=>!b.row.includes(b.row.find(e=>row.some(o=>o.key===e.key))));
     let u=drag.u+(p.x-drag.at.x)/k,height=drag.height-(p.y-drag.at.y)/k;
     const wide=halfBox(row),onto=rest.filter(b=>canShare(row,b.row)&&Math.abs(b.u-u)*k<halfBox(b.row)+4&&Math.abs(b.height-height)*k<24).sort((a,b)=>Math.abs(a.u-u)-Math.abs(b.u-u))[0];
@@ -4824,7 +4870,7 @@
     if(!drag)return;
     wallView.drag=null;
     if(drag.edge==="cut")wallView.cut=drag.from;
-    if(drag.moved)restoreWall(drag.before);
+    if(drag.moved)restorePlan(drag.before);
     renderWall();
   }
   // Somewhere free on this wall, as near its middle as possible, and not in a doorway.
@@ -4885,8 +4931,9 @@
     el("wallRight").onclick=()=>turnWall(1);
     el("wallSides").onclick=e=>{const side=e.target.closest("[data-side]")?.dataset.side;if(side)lookAt(wallView.sides[side]);};
     el("wallPanel").onclick=e=>{
-      const {add,wallAct,wallBy,wallTo,wallSet,of}=e.target.closest("button")?.dataset||{};
+      const {add,wallAct,wallBy,wallTo,wallSet,wallMatch,of}=e.target.closest("button")?.dataset||{};
       if(add)addToWall(add);
+      else if(wallMatch)matchSide(Number(wallMatch));
       else if(of==="cut"){moveCut(wallView.cut+Number(wallBy));renderWall();}
       else if(of)changePart(of,value=>value+Number(wallBy));
       else if(wallSet)changePart("wall",()=>Number(wallSet)||undefined);
@@ -5138,6 +5185,253 @@
       }).map(({id,kind,a,aw,ae,b,bw,be})=>({id,kind,a,aw,ae,b,bw,be}));
       return {id:f.id,name,rooms:placed,joins};
     });
+  }
+  // Matched rooms have walls in common. What changes on one side of such a wall changes on the other side too. The rooms around it
+  // make up for a new size, and if they can't, whoever made the change decides.
+  const floorOf = id => houseFloors().find(f=>f.rooms.some(r=>r.room===id));
+  const inOrder = (a,b) => a-b;
+  function fromFloor(fit,p) {
+    const back=axis=>fit[axis].mid+(p[axis]-fit[axis].at)/fit[axis].scale;
+    return turned({x:back("x"),y:back("y")},-fit.turn);
+  }
+  // The stretches of wall this room shares with others. Everything along them is in inches of the other room's own wall.
+  function sharedWalls(id) {
+    const floor=floorOf(id),group=floor&&linkedRooms(floor,id);
+    if(!(group?.size>1))return [];
+    const {rooms}=layoutFloor(floor),me=rooms.find(r=>r.id===id),found=[];
+    const runsOf=({room})=>{
+      const seen=new Set();
+      return room.walls.flatMap(w=>{
+        if(seen.has(w.id))return [];
+        const {wall,run}=wallRun(room,w),{n,both}=wallSides(room,wall);
+        for(const part of run)seen.add(part.id);
+        return both?[]:[{wall,n,ids:run.map(part=>part.id)}];
+      });
+    };
+    const mine=runsOf(me);
+    for(const it of rooms)if(it!==me&&group.has(it.id))for(const {wall,n} of runsOf(it)){
+      const [p,q]=wallEnds(wall).map(end=>fromFloor(it.fit,end)),long=Math.hypot(q.x-p.x,q.y-p.y)||1,way=q.x-p.x>.01||Math.abs(q.x-p.x)<=.01&&q.y>p.y?1:-1,d={x:way*(q.x-p.x)/long,y:way*(q.y-p.y)/long};
+      const v=p=>p.x*d.x+p.y*d.y,line=p.y*d.x-p.x*d.y,into=p=>fromFloor(it.fit,toFloor(me.fit,p)),[low,high]=[p,q].map(v).sort(inOrder);
+      for(const own of mine){
+        const {x1,y1}=own.wall;
+        if(own.n.x*n.x+own.n.y*n.y>-.98||wallEnds(wall).some(p=>Math.abs((p.x-x1)*own.n.x+(p.y-y1)*own.n.y)>14))continue;
+        const ends=wallEnds(own.wall).map(p=>v(fromFloor(it.fit,p))).sort(inOrder),from=Math.max(low,ends[0]),to=Math.min(high,ends[1]);
+        if(to-from<6)continue;
+        const across=points=>{const [a,b]=points.map(p=>v(into(p))).sort(inOrder);return {a,b,v:(a+b)/2};};
+        found.push({plan:it.plan,d,line,from,to,run:own.ids,v,into,point:v=>({x:d.x*v-d.y*line,y:d.y*v+d.x*line}),
+          parts:me.plan.walls.filter(w=>own.ids.includes(w.id)).map(w=>({id:w.id,...across(wallEnds(w)),top:isLow(me.plan,w)?w.top:0})).sort((p,q)=>p.a-q.a),
+          doors:me.plan.doors.filter(d=>own.ids.includes(d.wall)).map(d=>({...d,...across(doorEnds(me.plan,d))}))});
+      }
+    }
+    return found;
+  }
+  // The other room's side of a shared stretch, as it is right now.
+  function otherSide({plan,d,line,from,to,v}) {
+    const across=points=>{const [a,b]=points.map(v).sort(inOrder);return {a,b,v:(a+b)/2};};
+    const parts=plan.walls.filter(w=>wallEnds(w).every(p=>Math.abs(p.y*d.x-p.x*d.y-line)<1.5)).map(wall=>({wall,...across(wallEnds(wall)),top:isLow(plan,wall)?wall.top:0})).filter(p=>p.b>from+1&&p.a<to-1).sort((p,q)=>p.a-q.a);
+    return {parts,doors:plan.doors.filter(o=>parts.some(p=>p.wall.id===o.wall)).map(item=>({item,...across(doorEnds(plan,item))}))};
+  }
+  const sameWall = (a,b) => a.plan===b.plan&&Math.abs(a.line-b.line)<1.5&&a.d.x*b.d.x+a.d.y*b.d.y>.99&&a.to>b.from&&a.from<b.to;
+  const glassy = d => doorKind(d)==="window";
+  const within = ({from,to},{v}) => v>from-1&&v<to+1;
+  // Which door of one side is which on the other.
+  function pairDoors(s,{doors}=otherSide(s)) {
+    const pairs=new Map(),used=new Set(),close=s.doors.flatMap(own=>doors.map(o=>({own:own.id,other:o.item.id,gap:glassy(own)===glassy(o.item)?Math.abs(own.v-o.v):Infinity}))).filter(p=>p.gap<=18).sort((a,b)=>a.gap-b.gap);
+    for(const {own,other} of close)if(!pairs.has(own)&&!used.has(other)){pairs.set(own,other);used.add(other);}
+    return pairs;
+  }
+  // The same door seen from the other room swings the same way.
+  function flipLike(s,plan,d,door) {
+    if(glassy(d)||d.open)return door.flip||0;
+    const own=doorLeaves(plan,d).map(l=>[l.hinge,l.tip].map(s.into)),apart=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y);
+    const off=flip=>doorLeaves(s.plan,{...door,flip}).reduce((t,l)=>t+Math.min(...own.map(([hinge,tip])=>apart(l.hinge,hinge)+apart(l.tip,tip))),0);
+    return [0,1,2,3].sort((a,b)=>off(a)-off(b))[0];
+  }
+  const DOOR_FIELDS = ["wall","at","width","flip","open","kind","top","bottom"], seamsOf = parts => parts.slice(1).map(p=>p.a), isNear = (list,v,reach) => list.some(o=>Math.abs(o-v)<reach);
+  // Splits the other side at this place, unless a door is in the way. Close to a corner or to where it is split already, there is nothing to do.
+  function cutThere(s,v) {
+    const {parts,doors}=otherSide(s),part=parts.find(p=>v>=p.a+6&&v<=p.b-6),door=part&&doors.find(o=>v>o.a+.5&&v<o.b-.5),at=door?[door.a,door.b].find(e=>Math.abs(e-v)<=6):v;
+    if(part&&at!==undefined)cutWall(s.plan,part.wall,onWall(part.wall,s.point(at)).at);
+    return !part||at!==undefined;
+  }
+  // Gives a stretch of the other side this height. Where that wall goes on past it, it keeps its own.
+  function levelThere(s,a,b,top) {
+    const open=[a,b].every(v=>{const part=otherSide(s).parts.find(p=>v>p.a+1&&v<p.b-1);return !part||part.top===top||cutThere(s,v);}),walls=open?otherSide(s).parts.filter(p=>p.v>a&&p.v<b).map(p=>p.wall):[];
+    if(!open||top&&walls.some(wall=>needsOf(s.plan,wall).some(n=>n.high>top)))return false;
+    for(const wall of walls)if(top&&top<ceilingOf(s.plan))wall.top=top;else delete wall.top;
+    return true;
+  }
+  // Brings what changed to the other sides: was has the shared walls from before, and old the doors. Without them, the other side becomes the same as this one in every way.
+  // Returns the names of the rooms where something was in the way.
+  function carryOver(plan,was,old=[],only=()=>true) {
+    const failed=new Set(),joined=new Set(),keyOf=s=>s.plan.id+":"+Math.round(s.line),read=()=>sharedWalls(plan.id).filter(only);
+    for(const s of read()){
+      const before=was?.find(w=>sameWall(w,s)),own=seamsOf(s.parts);
+      if(was&&!before)continue;
+      for(const v of was?seamsOf(before.parts).filter(v=>!isNear(own,v,1)):seamsOf(otherSide(s).parts).filter(v=>!isNear(own,v,6))){
+        const seam=()=>{const {parts}=otherSide(s),i=parts.findIndex((p,i)=>i&&Math.abs(p.a-v)<6);return i>0?[parts[i-1],parts[i]]:null;},beside=v>s.from+1&&v<s.to-1&&seam();
+        if(!beside)continue;
+        if(!levelThere(s,Math.max(s.from,beside[0].a),Math.min(s.to,beside[1].b),s.parts.find(p=>v>=p.a&&v<=p.b).top)){failed.add(s.plan.name);continue;}
+        mergeWalls(s.plan,...seam().map(p=>p.wall));
+        joined.add(keyOf(s));
+      }
+    }
+    const now=read(),before=was||now.map(s=>({...s,pairs:pairDoors(s)}));
+    for(const id of new Set([...old,...now.flatMap(s=>s.doors)].map(d=>d.id))){
+      const d=plan.doors.find(o=>o.id===id),o=old.find(o=>o.id===id),on=all=>all.flatMap(s=>s.doors.filter(p=>p.id===id&&within(s,p)).map(p=>({s,p})));
+      // A door that went along with its wall says nothing about the wall on the other side.
+      if(!d&&!plan.walls.some(w=>w.id===o.wall))continue;
+      const here=on(now),there=on(before),mates=before.filter(s=>s.pairs.has(id)).map(s=>({plan:s.plan,door:s.pairs.get(id)}));
+      if(was&&d&&o&&DOOR_FIELDS.every(f=>f==="wall"||f==="at"||d[f]===o[f])&&here.length===there.length&&here.every(h=>there.some(t=>t.s.plan===h.s.plan&&Math.abs(t.p.v-h.p.v)<1)))continue;
+      for(const m of mates)if(!here.some(h=>h.s.plan===m.plan))m.plan.doors=m.plan.doors.filter(x=>x.id!==m.door);
+      for(const {s,p} of here){
+        const {parts,doors}=otherSide(s),mate=mates.find(m=>m.plan===s.plan),item=mate&&s.plan.doors.find(x=>x.id===mate.door),part=parts.find(w=>p.v>=w.a&&p.v<=w.b);
+        const a=Math.max(p.a,part?.a),b=Math.min(p.b,part?.b),fits=part&&p.a>=part.a-2&&p.b<=part.b+2,width=Math.min(d.width,Math.floor(part?fits?wallLength(part.wall):b-a:0));
+        if(!(width>=d.width-6)||doors.some(x=>x.item!==item&&Math.min(x.b,b)-Math.max(x.a,a)>3)){failed.add(s.plan.name);continue;}
+        const door=item||{id:nextPlanId(s.plan.doors),flip:0};
+        Object.assign(door,{wall:part.wall.id,width});
+        door.at=fitDoor(part.wall,{...door,at:onWall(part.wall,s.point(fits?p.v:(a+b)/2)).at});
+        for(const field of ["open","kind","top","bottom"])if(d[field]===undefined)delete door[field];else door[field]=d[field];
+        door.flip=flipLike(s,plan,d,door);
+        if(!item)s.plan.doors.push(door);
+      }
+    }
+    if(!was)for(const s of now){
+      const kept=new Set(pairDoors(s).values()),extra=otherSide(s).doors.filter(o=>within(s,o)&&!kept.has(o.item.id)).map(o=>o.item);
+      s.plan.doors=s.plan.doors.filter(o=>!extra.includes(o));
+    }
+    for(const s of read()){
+      const before=was?.find(w=>sameWall(w,s)),all=!was||joined.has(keyOf(s)),topAt=v=>before?.parts.find(p=>v>=p.a&&v<=p.b)?.top;
+      if(was&&!before)continue;
+      const own=s.parts.map(p=>({...p,a:Math.max(p.a,s.from),b:Math.min(p.b,s.to)})).filter(p=>p.b-p.a>=6),old=before?seamsOf(before.parts):[];
+      for(const v of seamsOf(own))if((all||!isNear(old,v,1))&&!cutThere(s,v))failed.add(s.plan.name);
+      for(const {a,b,top} of own){
+        const steps=[a,...(before?.parts||[]).flatMap(p=>[p.a,p.b]).filter(v=>v>a+1&&v<b-1).sort(inOrder),b];
+        if(!all&&!steps.slice(1).some((v,i)=>{const was=topAt((v+steps[i])/2);return was!==undefined&&was!==top;}))continue;
+        if(!levelThere(s,a,b,top))failed.add(s.plan.name);
+      }
+    }
+    return failed;
+  }
+  // The other rooms whose side of this wall is not the same as this one.
+  function unlike(plan,run) {
+    const high=(d,own)=>d.open&&!(d.top<ceilingOf(own))?"":JSON.stringify(spanOf(d));
+    return [...new Set(sharedWalls(plan.id).filter(s=>s.run.includes(run[0].id)&&(()=>{
+      const other=otherSide(s),pairs=pairDoors(s,other),used=new Set(pairs.values()),deep=o=>o.v>s.from&&o.v<s.to;
+      if(s.doors.some(o=>deep(o)&&!pairs.has(o.id))||other.doors.some(o=>deep(o)&&!used.has(o.item.id)))return true;
+      if(s.doors.some(o=>{const {item}=other.doors.find(x=>x.item.id===pairs.get(o.id))||{};return item&&deep(o)&&(Math.abs(item.width-o.width)>6||high(item,s.plan)!==high(o,plan));}))return true;
+      const steps=[s.from,...[...s.parts,...other.parts].flatMap(p=>[p.a,p.b]).filter(v=>v>s.from&&v<s.to).sort(inOrder),s.to],topAt=(parts,v)=>parts.find(p=>v>=p.a&&v<=p.b)?.top;
+      return steps.slice(1).some((v,i)=>v-steps[i]>6&&topAt(s.parts,(v+steps[i])/2)!==topAt(other.parts,(v+steps[i])/2));
+    })()).map(s=>s.plan))];
+  }
+  // A room is kept on its floor by its middle. When its size changes, everything that didn't move stays where it was.
+  function anchorRoom(id,walls) {
+    const spot=floorOf(id)?.rooms.find(r=>r.room===id),now=planById(id).walls;
+    if(!spot||!walls.length||!now.length)return;
+    const [a,b]=[walls,now].map(walls=>boundsOf(walls.flatMap(wallEnds).map(p=>turned(p,spot.turn)))),mid=(at,size)=>Math.floor(at+size/2);
+    spot.x+=mid(b.x,b.w)-mid(a.x,a.w);spot.y+=mid(b.y,b.h)-mid(a.y,a.h);
+  }
+  // How far, in inches, each room of a floor has to stretch, and how far apart what is matched ends up.
+  function strainOf(floor) {
+    const fits=fitFloor(floor),out=new Map(),add=(key,by)=>out.set(key,Math.max(by,out.get(key)||0));
+    for(const [id,{x,y,box}] of fits){add("x"+id,Math.abs(x.scale-1)*box.w);add("y"+id,Math.abs(y.scale-1)*box.h);}
+    for(const j of floor.joins){
+      const [[a,b],[c,d]]=joinEnds(floor,j),tilt=Math.abs((b.x-a.x)*(d.y-c.y)-(b.y-a.y)*(d.x-c.x))/(Math.hypot(b.x-a.x,b.y-a.y)*Math.hypot(d.x-c.x,d.y-c.y)||1);
+      add([j.a,j.b].sort(inOrder).join("+"),j.kind!=="corner"&&tilt>.03?999:joinGap(floor,fits,j));
+    }
+    return out;
+  }
+  const strainMore = (was,now) => Math.max(0,...[...now].map(([key,by])=>by-(was.get(key)||0)));
+  // Every room around the one that changed follows what it shares with it, and so on. With all off, a room may also move as a whole, so only a new size counts.
+  function pullAlong(id,walls,all) {
+    const floor=floorOf(id),old=new Map([[id,walls]]),turnOf=id=>floor.rooms.find(r=>r.room===id).turn,wallOf=(id,wall)=>planById(id).walls.find(w=>w.id===wall);
+    for(const [from] of old)for(const to of linkedRooms(floor,from)){
+      if(old.has(to))continue;
+      const plan=planById(to),pulls=[];
+      for(const j of floor.joins){
+        const [me,it]=j.a===from&&j.b===to?["a","b"]:j.b===from&&j.a===to?["b","a"]:[],was=me&&old.get(from).find(w=>w.id===j[me+"w"]);
+        if(!was)continue;
+        const now=wallOf(from,was.id),wall=wallOf(to,j[it+"w"]),back=opposed(...joinEnds(floor,j)),flat=wall.y1===wall.y2,line=j.kind==="line";
+        for(const e of j.kind==="corner"?[j[me+"e"]]:[0,1]){
+          const [p,q]=[now,was].map(w=>wallEnds(w)[e]),by=turned({x:p.x-q.x,y:p.y-q.y},turnOf(from)-turnOf(to)),end=j.kind==="corner"?j[it+"e"]:back?1-e:e;
+          pulls.push({wall,end,at:wallEnds(wall)[end],x:line&&flat?null:by.x,y:line&&!flat?null:by.y});
+        }
+      }
+      if(!all)for(const axis of ["x","y"]){
+        const by=pulls.filter(p=>p[axis]!==null),least=by.map(p=>p[axis]).sort((a,b)=>Math.abs(a)-Math.abs(b))[0];
+        for(const p of by)p[axis]-=least;
+      }
+      if(pulls.every(p=>!p.x&&!p.y))continue;
+      const before=copy(plan.walls),done=reshape(plan,roomEntries(plan.name).map(e=>e.p),()=>{
+        for(const {wall,end,at,x,y} of pulls){
+          const left=()=>{const now=wallEnds(wall)[end];return {now,dx:x===null?0:at.x+x-now.x,dy:y===null?0:at.y+y-now.y};},{dx,dy}=left();
+          if(wall.y1===wall.y2&&dy)moveWall(plan,wall,0,dy);
+          else if(wall.x1===wall.x2&&dx)moveWall(plan,wall,dx,0);
+          const {now,dx:rx,dy:ry}=left();
+          if(rx||ry)moveCorner(plan,wall,end,{x:now.x+rx,y:now.y+ry});
+        }
+      });
+      if(!done)return false;
+      old.set(to,before);
+      anchorRoom(to,before);
+    }
+    return true;
+  }
+  // Looks at something the way it was before a change to a room.
+  function asBefore({room,floors},read) {
+    const plan=planById(room.id),now={...plan},kept=home().floors;
+    become(plan,copy(room));home().floors=copy(floors);
+    try{return read();}finally{become(plan,now);home().floors=kept;}
+  }
+  const listNames = names => names.length>1?names.slice(0,-1).join(", ")+" and "+names.at(-1):names[0]||"";
+  // After a change to a room, with how it was before. Either the rooms around it follow, or it says what is in trouble. Choice is what someone answered to that.
+  function follow(before,choice="") {
+    const {room}=before,plan=planById(room.id),same=field=>JSON.stringify(room[field])===JSON.stringify(plan[field]),nothing={others:[],say:"",trouble:null};
+    if(same("walls")&&same("doors"))return nothing;
+    anchorRoom(plan.id,room.walls);
+    const [was,strain,around]=asBefore(before,()=>{
+      const floor=floorOf(room.id);
+      return [sharedWalls(room.id).map(s=>({...s,pairs:pairDoors(s)})),floor&&strainOf(floor),floor?[...linkedRooms(floor,room.id)].filter(id=>id!==room.id):[]];
+    });
+    if(!around.length)return nothing;
+    if(!choice){
+      const gone=room.walls.filter(w=>!plan.walls.some(o=>o.id===w.id)&&!nearestWall(plan,alongWall(w,wallLength(w)/2),1.5)).map(w=>w.id);
+      const names=[...new Set(was.filter(s=>s.parts.some(p=>gone.includes(p.id)&&Math.min(p.b,s.to)-Math.max(p.a,s.from)>=6)).map(s=>s.plan.name))];
+      if(names.length)return {...nothing,trouble:{names,gone:true}};
+    }
+    const others=around.map(id=>roomState(planById(id).name)),start=copy(home().floors),reset=()=>{home().floors=copy(start);others.forEach(putBack);},over=()=>strainMore(strain,strainOf(floorOf(plan.id)));
+    if(choice==="unmatch"){
+      const rooms=unfit(plan.id,strain),floor=floorOf(plan.id);
+      floor.joins=floor.joins.filter(j=>![[j.a,j.b],[j.b,j.a]].some(([a,b])=>a===plan.id&&rooms.includes(b)));
+    }else{
+      // The house makes room for it by itself, or else the rooms around it change size with it.
+      const ways=choice?[]:[()=>true,()=>pullAlong(plan.id,room.walls,false),()=>pullAlong(plan.id,room.walls,true)];
+      if(ways.length&&!ways.some((way,i)=>{if(i)reset();return way()&&over()<=.3;})){
+        reset();
+        const by=over(),bends=[...fitFloor(floorOf(plan.id)).values()].every(f=>[f.x.scale,f.y.scale].every(k=>k>.5&&k<2));
+        if(by>2)return {...nothing,trouble:{names:unfit(plan.id,strain).map(id=>planById(id).name),gone:false,stretch:bends&&by<900}};
+      }
+    }
+    const failed=carryOver(plan,was,room.doors),changed=others.filter(s=>JSON.stringify(s.room)!==JSON.stringify(planById(s.room.id)));
+    const say=[changed.length&&`${listNames(changed.map(s=>s.name))} changed to match.`,failed.size&&`The other side in ${listNames([...failed])} couldn’t be made the same. See this wall to compare them.`].filter(Boolean).join(" ");
+    return {others:changed,say,ok:!failed.size,trouble:null};
+  }
+  // The fewest matches of a room to take away so the rest fits again.
+  function unfit(id,strain) {
+    const floor=floorOf(id),others=[...new Set(floor.joins.flatMap(j=>j.a===id?[j.b]:j.b===id?[j.a]:[]))],ties=other=>floor.joins.filter(j=>j.a===other&&j.b===id||j.a===id&&j.b===other);
+    const one=others.sort((a,b)=>ties(a).length-ties(b).length).find(other=>strainMore(strain,strainOf({...floor,joins:floor.joins.filter(j=>!ties(other).includes(j))}))<=2);
+    return one?[one]:others;
+  }
+  // Nothing has changed yet while this is open.
+  function askMatch({names,gone,stretch},name,answer) {
+    const all=escapeHTML(listNames(names)),dialog=el("matchDialog");
+    el("matchTitle").textContent=gone?"Delete a wall two rooms share?":"This breaks a match";
+    el("matchText").innerHTML=gone?`<b>${all}</b> ${names.length>1?"have":"has"} the other side of this wall. It stays there, but the two sides are no longer matched.`:
+      `<b>${escapeHTML(name)}</b> can’t change like this and still line up with <b>${all}</b>, even if the rooms around it change along.`;
+    el("matchStretch").hidden=!stretch;
+    el("matchBreak").textContent=gone?"Delete wall":`Unmatch ${names.length>1?"these rooms":names[0]}`;
+    for(const [id,choice] of [["matchStretch","stretch"],["matchBreak",gone?"stretch":"unmatch"]])el(id).onclick=()=>{dialog.close();answer(choice);};
+    dialog.showModal();
   }
   function pruneFloors() { if(home().floors)home().floors=assertFloors(home().floors,home().rooms||[]); }
 

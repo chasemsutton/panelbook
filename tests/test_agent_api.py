@@ -466,6 +466,9 @@ class DocumentTests(unittest.TestCase):
             self.assertIn(words, refusal(home, {"rooms": [{"name": "Den", "half_walls": [item]}]}).problems[0]["message"])
         self.assertIn("in the list twice", refusal(home, {"rooms": [{"name": "Den", "half_walls": [{"wall": 5, "height": 42}] * 2}]}).problems[0]["message"])
         self.assertIn("above its half wall of 42", apply(home, {"rooms": [{"name": "Den", "half_walls": [{"wall": "east", "height": 42}]}]})[1]["warnings"][0]["message"])
+        gap = lambda **more: {"rooms": [{"name": "Den", "half_walls": [{"wall": "east", "height": 42}], "doors": [{"wall": "east", "at": 40, "width": 36, "type": "opening", **more}]}]}
+        self.assertFalse(any("half wall" in warning["message"] for warning in apply(home, gap())[1]["warnings"]), "an opening ends where its wall does")
+        self.assertTrue(any("above its half wall" in warning["message"] for warning in apply(home, gap(height=80))[1]["warnings"]))
         # One side of a room in two parts, of which one is lower.
         split, _ = apply(empty_home(), {"rooms": [{"name": "Hall", "outline": [[0, 0], [60, 0], [120, 0], [120, 96], [0, 96]], "half_walls": [{"wall": 2, "height": 42}]}]})
         self.assertEqual([(wall["x1"], wall["x2"], wall.get("top")) for wall in split["rooms"][0]["walls"][:2]], [(0, 60, None), (60, 120, 42)])

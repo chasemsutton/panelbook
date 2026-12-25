@@ -349,6 +349,7 @@ body[data-mobile-view="points"] [data-mobile]:not([data-mobile~="points"]) { dis
 @media (hover:hover) { .round:hover { background:#ffffff45 } }
 .breaker-actions { display:grid; grid-auto-flow:column; grid-auto-columns:minmax(0,1fr); gap:8px; padding:14px 14px 0 }
 .breaker-actions button { display:grid; justify-items:center; align-content:start; gap:5px; padding:11px 3px 10px; border-radius:15px; background:var(--paper); font-size:12.5px; font-weight:600; line-height:1.2; text-align:center; transition:transform .12s,background-color .15s }
+.breaker-actions:has([data-do=seeOutlets]) { grid-template-columns:minmax(0,1.25fr) }
 .breaker-actions button:first-child { background:var(--soft); color:var(--k) }
 .breaker-actions button:active { transform:scale(.95) }
 @media (hover:hover) { .breaker-actions button:hover { background:#e9e7e4 } .breaker-actions button:first-child:hover { background:var(--soft); filter:brightness(.97) } }
@@ -983,6 +984,8 @@ dialog:focus { outline:none }
   .breaker-sheet>header { padding-block:18px 16px }
   .field :is(input,select) { font-size:16px }
   .dialog-actions .button { flex:1; min-height:46px; font-size:14px }
+  #matchDialog .dialog-actions { flex-direction:column-reverse }
+  #matchDialog .dialog-actions .button { flex:none }
   .dialog-field input,.dialog-field select { height:46px }
   /* Searching fills the screen. The field stays in place at the top, and the list can scroll clear of a keyboard. */
   :is(#finder,#existing) { height:100dvh; max-height:none; margin:0; border-radius:0; padding:calc(12px + env(safe-area-inset-top)) 14px 0 }
@@ -1068,6 +1071,7 @@ dialog:focus { outline:none }
 .plan-message { position:absolute; top:10px; left:50%; transform:translateX(-50%); width:max-content; max-width:92%; background:var(--ink); color:white; border-radius:9px; padding:9px 14px; font-size:13px; pointer-events:none }
 .plan-dialog .plan-message { color:white }
 .plan-message:empty { display:none }
+#wallMessage { top:auto; bottom:10px }
 .plan-tools { grid-area:3/1; display:grid; grid-auto-flow:column; grid-auto-columns:1fr; gap:4px; padding:7px; border-top:1px solid var(--line) }
 .plan-tools button { display:grid; justify-items:center; gap:3px; padding:7px 2px; border:1px solid transparent; border-radius:11px; font-size:12px; font-weight:600; color:var(--muted) }
 .plan-tools svg { width:21px; height:21px }
@@ -1235,7 +1239,7 @@ dialog:focus { outline:none }
 .plan-size.picked { fill:var(--focus) }
 /* One wall, seen from the front. */
 #wallTitle { flex:1; min-width:0; margin:0; padding-left:4px; font-size:19px; font-weight:700; letter-spacing:-.03em; line-height:1.15 }
-#wallTitle small { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--muted); font-size:12.5px; font-weight:500; letter-spacing:0 }
+#wallTitle small { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--muted); font-size:12.5px; font-weight:500; letter-spacing:0; line-height:1.4 }
 #wallSides { flex:0 1 auto; min-width:0 }
 #wallSides button { flex:1 1 auto; min-width:0; min-height:34px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
 #wallScroll { position:absolute; inset:0; overflow:auto hidden; overscroll-behavior:contain; touch-action:pan-x }
@@ -1273,6 +1277,8 @@ dialog:focus { outline:none }
 #wallWhere .walls { fill:none; stroke:#a9a2c0; stroke-linecap:square }
 #wallWhere .here { fill:none; stroke:var(--focus) }
 #wallWhere .you { fill:var(--focus); stroke:none }
+.wall-unlike { display:flex; flex-wrap:wrap; align-items:center; gap:9px 12px; margin-bottom:12px; padding:11px 13px; border-radius:13px; background:#fff5e2 }
+#wallPanel .wall-unlike p { flex:1 1 190px; margin:0; color:#6b4a12 }
 .wall-row { display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin-top:11px }
 .wall-row>span { min-width:86px; color:var(--muted); font-size:13px; font-weight:600 }
 .wall-row small { color:var(--muted); font-size:12.5px }

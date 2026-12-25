@@ -1,3 +1,34 @@
+# Panelbook 0.6.0-beta.20
+
+**Rooms and maps**
+
+- A wall that two matched rooms share is now one wall. Doors, windows, openings, half walls and
+  splits you change on one side change on the other side too, also where a long wall runs past
+  several rooms. A message names the room that changed, and one **Undo** takes back both.
+- When you resize a room, the rooms matched to it shift or change size to keep every match. If
+  that isn't possible, Panelbook asks first: cancel, remove that match or, when it can work,
+  stretch the rooms to fit. It also asks before you delete a wall another room shares.
+- If the two sides of a wall were already different, the wall view says so. **Make … match this
+  side** copies the side you are looking at to the other room.
+- An opening goes up to the ceiling, or to the top of a half wall, unless you enter a height. It
+  was drawn 80 inches high, like a door, with a strip of wall above it.
+
+**Breakers**
+
+- The button on a breaker's card that shows its outlets now says **Show on map**, or **Show in
+  table** when none of them are on the plan of the house.
+- The search in **Existing**, **Assign outlets** and **Set rooms** says what it finds: outlets,
+  switches and lights.
+
+**AI access**
+
+- The API doesn't link the two sides of a wall by itself. Its guide now tells agents to send
+  doors, openings and half walls for both rooms.
+
+Hosted beta image: `ghcr.io/chasemsutton/panelbook:beta`. Redeploy to update.
+
+---
+
 # Panelbook 0.6.0-beta.19
 
 **Find anything**

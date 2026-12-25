@@ -46,7 +46,7 @@ function app(runtime = {}) {
       },
       connect, disconnect, linkPoint, linkHalf, entryOf, allEntries, entryAt, setups, setupsOf, setupPick, matesOf, pointsOn, nameOn, freshLinks, joinUp, wiresMarkup, spanOf, ceilingOf, counterTop, seenWith, toggleShown, wiresOf, readShown, onBreaker, thingsOn, bestFloor, countKinds, showOnly, checkOnly,
       hide(...kinds) { mapShows.off=new Set(kinds); }, lines(on) { mapShows.lines=on; }, noRedraw() { renderHouse=renderPlan=()=>{}; },
-      whyNotMove, withDots, fillSlots, gather, share, takeOut, joinNear, neighborOf, boxesOf, heightOf, boxmates, shapeOf, cellAt, onSide, wallFrame, wallName, wallOrder, wallChoices, wallRun, wallTop, setWallTop, cutWall, mergeWalls, twinsOf, setUnused, unusedAt, makeBlank, printedLabel, joinPins, panel:()=>state, planSnapshot, restorePlan, roomEntries, typeIn:field=>{typingIn=field;},
+      whyNotMove, withDots, fillSlots, gather, share, takeOut, joinNear, neighborOf, boxesOf, heightOf, boxmates, shapeOf, cellAt, onSide, wallFrame, wallName, wallOrder, wallChoices, wallRun, wallTop, setWallTop, cutWall, mergeWalls, doorLeaves, planSnapshot, restorePlan, follow, sharedWalls, unlike, prune:()=>pruneFloors(), homeFloors:()=>workbook.homes[0].floors, carryOver, strainOf, wallsOf:name=>roomPlan(name).walls, setUnused, unusedAt, makeBlank, printedLabel, joinPins, panel:()=>state, planSnapshot, restorePlan, roomEntries, typeIn:field=>{typingIn=field;},
       testDrag(grid,onMove,onSelect=()=>{},onPreview=()=>{}) {
         selectKey=onSelect; moveTo=onMove; showMovePreview=onPreview; hideMovePreview=()=>onPreview(); wireDrag(grid);
       },
@@ -1045,6 +1045,7 @@ test("windows, doors, counters and ceilings have the usual height until someone 
   const a = app(), walls = [{ id: 1, x1: 0, y1: 0, x2: 144, y2: 0 }], door = { id: 1, wall: 1, at: 40, width: 30, flip: 0 }, window = { ...door, kind: "window" };
   assert.deepEqual(plain([a.spanOf(door), a.spanOf(window), a.ceilingOf({}), a.counterTop({})]), [{ bottom: 0, top: 80 }, { bottom: 36, top: 80 }, 96, 36]);
   assert.deepEqual(plain([a.spanOf({ ...door, top: 84 }), a.spanOf({ ...window, bottom: 0, top: 90 }), a.spanOf({ ...window, bottom: 78 })]), [{ bottom: 0, top: 84 }, { bottom: 0, top: 90 }, { bottom: 78, top: 84 }]);
+  assert.deepEqual(plain([a.spanOf({ ...door, open: true }), a.spanOf({ ...door, open: true }, 48), a.spanOf({ ...door, open: true, top: 84 })]).map(s => s.top), [96, 48, 84], "an opening goes all the way up");
   const room = { id: 1, name: "Den", walls, doors: [{ ...window, top: 90, bottom: 0 }], counters: [{ id: 1, x: 60, y: 0, w: 84, h: 25, top: 42 }], ceiling: 120 };
   assert.deepEqual(plain(a.assertRooms([{ ...room, junk: 1 }])), [room]);
   for (const bad of [{ ceiling: 0 }, { ceiling: 300 }, { doors: [{ ...window, bottom: -1 }] }, { doors: [{ ...door, top: 1.5 }] }, { counters: [{ ...room.counters[0], top: "36" }] }])
@@ -1077,17 +1078,16 @@ test("a wall can be split and joined again without moving anything on it", () =>
   Object.assign(den, { name: "Den", doors: [door(1, 30), door(2, 110)], counters: [] });
   const floor = { id: 1, name: "1st floor", rooms: [{ room: 1, x: 0, y: 0, turn: 0 }, { room: 2, x: 0, y: -110, turn: 0 }], joins: [{ id: 1, kind: "wall", a: 1, aw: 1, ae: 0, b: 2, bw: 3, be: 0 }] };
   a.plans([den, porch], [floor]);
-  const before = plain([den, porch, floor]), fits = plain([...a.fitFloor(floor)]), north = den.walls[0], [twin] = a.twinsOf("Den", north);
-  assert.deepEqual([twin.name, twin.wall.id, twin.back], ["Porch", 3, true]);
-  const added = a.cutWall(den, north, 60), lower = a.cutWall(porch, twin.wall, 84);
+  const before = plain([den, porch, floor]), fits = plain([...a.fitFloor(floor)]), north = den.walls[0], south = porch.walls[2];
+  const added = a.cutWall(den, north, 60), lower = a.cutWall(porch, south, 84);
   assert.deepEqual(plain(den.walls.map(w => [w.id, w.x1, w.x2])).slice(0, 2), [[1, 0, 60], [5, 60, 144]]);
   assert.deepEqual(plain(den.doors.map(d => [d.wall, d.at])), [[1, 30], [5, 50]]);
   assert.deepEqual([a.floorOutline(den).length, a.wallOrder(den).length], [6, 4], "still one closed room, seen as four walls");
   assert.deepEqual(plain([...a.fitFloor(floor)]), fits, "the rooms stay where they were");
   // Each part has its own height, in both rooms.
   a.setWallTop({ room: porch }, lower, 42);
-  assert.deepEqual([north.top, added.top, twin.wall.top], [80, undefined, undefined], "only as low as the door in that part");
-  delete north.top; delete lower.top;
+  assert.deepEqual([lower.top, south.top], [80, undefined], "only as low as the door in that part of the other room");
+  delete lower.top;
   // The parts move together, and the place where they meet slides along the wall.
   a.reshape(den, [], () => a.moveWall(den, added, 3, 12));
   assert.deepEqual(plain(den.walls.slice(0, 2).map(w => [w.y1, w.y2])), [[12, 12], [12, 12]]);
@@ -1095,7 +1095,7 @@ test("a wall can be split and joined again without moving anything on it", () =>
   a.reshape(den, [], () => a.moveCorner(den, north, 1, { x: 72, y: 5 }));
   assert.deepEqual([north.x2, added.x1, north.y2], [72, 72, 0]);
   a.reshape(den, [], () => a.moveCorner(den, added, 0, { x: 60, y: 0 }));
-  a.mergeWalls(den, added, north); a.mergeWalls(porch, twin.wall, lower);
+  a.mergeWalls(den, added, north); a.mergeWalls(porch, south, lower);
   const back = plain([den, porch, floor]);
   assert.deepEqual(back[0].walls.map(w => [w.x1, w.x2]).filter(([p, q]) => Math.abs(p - q) === 144)[0], [0, 144]);
   assert.deepEqual(back[0].doors.map(d => d.at), before[0].doors.map(d => d.at));
@@ -1139,18 +1139,108 @@ test("a wall that two rooms share has one height, and is never lower than what i
   const a = app(), den = roomOf(a, 1, 144, 120), porch = { ...roomOf(a, 2, 144, 100), name: "Porch", doors: [], counters: [] };
   Object.assign(den, { name: "Den", doors: [], counters: [] });
   a.plans([den, porch], [{ id: 1, name: "1st floor", rooms: [{ room: 1, x: 0, y: 0, turn: 0 }, { room: 2, x: 0, y: -110, turn: 0 }], joins: [{ id: 1, kind: "wall", a: 1, aw: 1, ae: 0, b: 2, bw: 3, be: 0 }] }]);
-  const [north, east] = den.walls, south = porch.walls[2];
-  assert.equal(a.setWallTop({ room: den }, north, 42), "");
-  assert.deepEqual([north.top, south.top], [42, 42]);
-  a.setWallTop({ room: porch }, south, 200);
-  assert.deepEqual([north.top, south.top], [undefined, undefined], "up to the ceiling again");
+  const north = () => den.walls[0], south = () => porch.walls[2], set = (room, wall, value) => { const before = a.planSnapshot(room.name); a.setWallTop({ room }, wall(), value); return a.follow(before); };
+  assert.equal(set(den, north, 42).say, "Porch changed to match.");
+  assert.deepEqual([north().top, south().top], [42, 42]);
+  set(porch, south, 200);
+  assert.deepEqual([north().top, south().top], [undefined, undefined], "up to the ceiling again");
   porch.doors.push({ id: 1, wall: 3, at: 40, width: 30, flip: 0 });
-  assert.match(a.setWallTop({ room: den }, north, 42, true), /door in this wall/);
-  assert.equal(north.top, undefined, "a height that doesn't fit changes nothing");
-  assert.match(a.setWallTop({ room: den }, north, 42), /door in this wall reaches 80/);
-  assert.deepEqual([north.top, south.top], [80, 80]);
-  assert.equal(a.setWallTop({ room: den }, east, 3), "");
-  assert.equal(east.top, 12);
+  assert.match(a.setWallTop({ room: den }, north(), 42, true), /door in this wall/);
+  assert.equal(north().top, undefined, "a height that doesn't fit changes nothing");
+  assert.match(a.setWallTop({ room: den }, north(), 42), /door in this wall reaches 80/);
+  assert.equal(north().top, 80);
+  assert.equal(a.setWallTop({ room: den }, den.walls[1], 3), "");
+  assert.equal(den.walls[1].top, 12);
+  porch.doors[0].open = true;
+  assert.equal(a.setWallTop({ room: den }, north(), 42), "", "an opening is only as high as its wall");
+});
+
+// A long room on the west with two rooms along its east side, like a living room next to a dining room and a kitchen.
+function threeRooms(a) {
+  const plan = (id, name, w, h) => ({ ...roomOf(a, id, w, h), name, doors: [], counters: [] }), rooms = [plan(1, "Long", 160, 240), plan(2, "Den", 144, 160), plan(3, "Nook", 120, 80)];
+  const join = (id, kind, one, aw, b, bw) => ({ id, kind, a: one, aw, ae: 0, b, bw, be: 0 });
+  a.plans(rooms, [{ id: 1, name: "1st floor", rooms: [{ room: 1, x: 80, y: 120, turn: 0 }, { room: 2, x: 232, y: 80, turn: 0 }, { room: 3, x: 220, y: 200, turn: 0 }],
+    joins: [join(1, "line", 1, 2, 2, 4), join(2, "line", 1, 2, 3, 4), join(3, "line", 2, 3, 3, 1), join(4, "line", 1, 1, 2, 1)] }]);
+  const edit = (name, change, choice) => { const before = a.planSnapshot(name); change(a.homeRooms().find(r => r.name === name)); a.prune(); return { before, ...a.follow(before, choice) }; };
+  const [long, den, nook] = rooms, wall = (room, id) => room.walls.find(w => w.id === id);
+  return { long, den, nook, wall, edit };
+}
+
+test("the two sides of a wall that matched rooms share stay the same", () => {
+  const a = app(), { long, den, nook, wall, edit } = threeRooms(a), parts = room => a.wallRun(room, wall(room, room === long ? 2 : 4)).run.map(w => [a.wallLength(w), w.top || 0]);
+  const start = plain(a.homeRooms());
+  assert.deepEqual(plain(a.sharedWalls(1).map(s => [s.plan.name, s.from, s.to])).map(([name, from, to]) => [name, Math.round(to - from)]), [["Den", 160], ["Nook", 80]]);
+  // Lowering one part splits the long wall at the same place, and leaves it full behind the other room.
+  const lower = edit("Den", room => { a.cutWall(room, wall(room, 4), 100); a.setWallTop({ room }, room.walls.find(w => w.id === 5), 48); });
+  assert.deepEqual([lower.say, plain(parts(long)), plain(parts(nook))], ["Long changed to match.", [[60, 48], [180, 0]], [[80, 0]]]);
+  // An opening, a door that is dragged, and one that is taken away again.
+  const opened = edit("Long", room => room.doors.push({ id: 1, wall: wall(room, 2).top ? room.walls.find(w => w.x1 === 160 && a.wallLength(w) === 180).id : 2, at: 30, width: 40, flip: 0, open: true }));
+  assert.equal(opened.say, "Den changed to match.");
+  assert.deepEqual(plain(den.doors.map(d => [d.width, d.open, a.wallLength(wall(den, d.wall)), d.at])), [[40, true, 100, 70]]);
+  edit("Den", room => { room.doors[0].at -= 12; room.doors[0].width = 36; room.doors[0].top = 84; });
+  assert.deepEqual(plain(long.doors.map(d => [d.at, d.width, d.top])), [[42, 36, 84]], "the other way around on the other side");
+  const back = edit("Den", room => { room.doors = []; });
+  assert.deepEqual([long.doors.length, back.say], [0, "Long changed to match."]);
+  a.restorePlan({ ...back.before, others: back.others });
+  assert.deepEqual([long.doors.length, den.doors.length], [1, 1], "one undo takes back both sides");
+  // Joining the parts again does that on both sides.
+  edit("Long", room => { room.doors = []; });
+  edit("Den", room => { const [low, high] = a.wallRun(room, wall(room, 4)).run; a.mergeWalls(room, high.top ? low : high, high.top ? high : low); });
+  assert.deepEqual([plain(parts(den)), plain(parts(long))], [[[160, 0]], [[240, 0]]]);
+  assert.deepEqual(plain(long.walls.map(w => [w.x1, w.y1, w.x2, w.y2])), start[0].walls.map(w => [w.x1, w.y1, w.x2, w.y2]));
+});
+
+test("a door swings the same way when it is seen from the other room", () => {
+  const a = app(), { long, den, edit } = threeRooms(a);
+  for (const flip of [0, 1, 2, 3]) {
+    edit("Den", room => { room.doors = [{ id: 1, wall: 4, at: 60, width: 30, flip }]; });
+    const [own, other] = [[den, 160], [long, 0]].map(([room, x]) => { const [{ hinge, tip }] = a.doorLeaves(room, room.doors[0]); return [hinge, tip].map(p => [Math.round(p.x + x), Math.round(p.y)]); });
+    assert.deepEqual(own, other, "flip " + flip);
+  }
+  // Where the other room has something else in the way, it says so and leaves that alone.
+  long.doors.push({ id: 9, wall: 2, at: 140, width: 36, flip: 0, kind: "window" });
+  const blocked = edit("Den", room => { room.doors = [{ id: 1, wall: 4, at: 20, width: 30, flip: 0 }]; });
+  assert.match(blocked.say, /in Long couldn’t be made the same/);
+  assert.equal(long.doors.find(d => d.id === 9).width, 36);
+  assert.deepEqual(plain(a.unlike(den, [den.walls[3]]).map(r => r.name)), ["Long"]);
+  assert.deepEqual(plain(a.unlike(den, [den.walls[0]])), []);
+  // What was different before the rooms were matched can be made the same at once.
+  long.doors = [{ id: 4, wall: 2, at: 60, width: 30, flip: 0 }];
+  assert.equal(a.carryOver(den, null, [], s => s.plan === long).size, 0);
+  assert.deepEqual(plain(long.doors.map(d => d.at)), [140]);
+  assert.deepEqual(plain(a.unlike(long, [long.walls[1]])), []);
+});
+
+test("a new size moves the rooms around it, or asks when that would break a match", () => {
+  const a = app(), { long, den, nook, wall, edit } = threeRooms(a), size = room => { const b = a.boundsOf(a.cornersOf(room)); return [b.w, b.h]; }, floor = () => plain(a.fitFloor(a.homeFloors()[0]));
+  const strain = () => Math.max(...a.strainOf(a.homeFloors()[0]).values());
+  assert.ok(strain() < .01);
+  // Nothing is in the way of a wider den, so no other room changes size.
+  const wider = edit("Den", room => a.reshape(room, [], () => a.moveWall(room, wall(room, 2), 24, 0)));
+  assert.deepEqual([wider.others.length, wider.trouble, size(den)[0]], [0, null, 168]);
+  assert.ok(strain() < .01);
+  // Both rooms have this whole wall, so it is as long in both.
+  a.plans([long, den, nook], [{ ...a.homeFloors()[0], joins: [{ id: 1, kind: "wall", a: 2, aw: 3, ae: 0, b: 3, bw: 1, be: 0 }, { id: 2, kind: "line", a: 1, aw: 2, ae: 0, b: 2, bw: 4, be: 0 }] }]);
+  a.reshape(nook, [], () => a.setWallLength(nook, wall(nook, 1), 168));
+  a.homeFloors()[0].rooms[2].x = 244;
+  assert.ok(strain() < .5);
+  const both = edit("Den", room => a.reshape(room, [], () => a.moveWall(room, wall(room, 2), -30, 0)));
+  assert.deepEqual([both.say, size(den)[0], size(nook)[0]], ["Nook changed to match.", 138, 138]);
+  assert.ok(strain() < .5);
+  a.restorePlan({ ...both.before, others: both.others });
+  assert.deepEqual([size(den)[0], size(nook)[0]], [168, 168]);
+  // Turning a matched wall can't work, whatever the rooms around it do.
+  const turn = room => { wall(room, 3).y1 += 30; wall(room, 2).y2 += 30; }, asked = edit("Den", turn);
+  assert.deepEqual(plain(asked.trouble), { names: ["Nook"], gone: false, stretch: false });
+  assert.deepEqual([asked.others.length, size(nook)[0]], [0, 168], "nothing else has changed yet");
+  a.restorePlan(asked.before);
+  edit("Den", turn, "unmatch");
+  assert.deepEqual(plain(a.homeFloors()[0].joins.map(j => [j.a, j.b])), [[1, 2]], "only the match that no longer fits is gone");
+  assert.ok(strain() < .5);
+  // The wall on the other side stays when this one is deleted, so that asks too.
+  const gone = edit("Den", room => { room.walls = room.walls.filter(w => w.id !== 4); });
+  assert.deepEqual(plain(gone.trouble), { names: ["Long"], gone: true });
+  assert.equal(edit("Long", room => { room.walls = room.walls.filter(w => w.id !== 3); }).trouble, null, "this one is nobody else's");
 });
 
 test("a wall is seen from the side someone stands on", () => {
@@ -1402,6 +1492,11 @@ test("a breaker offers what makes sense for it", () => {
   a.configure(p);a.stubRendering();
   const acts = (c,key) => [...a.breakerActions(c,key,true).matchAll(/data-do="(\w+)"/g)].map(m=>m[1]);
   assert.deepEqual(acts(p.circuits[0],"5"),["seeOutlets","confirmBtn","moveBtn","moreBtn"]);
+  const shows = () => a.breakerActions(p.circuits[0],"5",true).match(/Show \w+ \w+/)[0], spot = p.points[0];
+  assert.equal(shows(), "Show in table");
+  Object.assign(spot, { room: "Hall", spot: { x: 10, y: 0 } });
+  a.plans([{ id: 1, name: "Hall", walls: [{ id: 1, x1: 0, y1: 0, x2: 96, y2: 0 }], doors: [], counters: [] }], [{ id: 1, name: "Ground floor", rooms: [{ room: 1, x: 0, y: 0, turn: 0 }], joins: [] }]);
+  assert.equal(shows(), "Show on map", "once one of them is on the plan of the house");
   assert.deepEqual(acts(p.circuits[1],"6"),["assignOutlets","confirmBtn","moveBtn","moreBtn"]);
   assert.deepEqual(acts(undefined,"7"),["focusName","markSpare","moveBtn","moreBtn"]);
   a.setUnused("8","blank");
