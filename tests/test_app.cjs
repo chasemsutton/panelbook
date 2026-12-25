@@ -26,9 +26,9 @@ function app(runtime = {}) {
       updateCircuit, updatePoint, convert, renderCircuitDetail, updateDetail, searchFields,
       resolvedProtection, deletePointRecord, deleteCircuitRecord,
       assignCircuit, swapBreakers, undoMove, setRating, setSpaces, totals, newCircuit, commitName,
-      saveConfirm, deviceFor, existingItems, undoAdding, newPoint, wordsOf, setLook, colorOf, symbolFor, autoColor, guessFor, breakerActions, pointAt:key=>{selectedKey=key;selected=owner(breakerNumber(key));}, colorAll:on=>{home().autoColors=on;},
+      saveConfirm, existingItems, undoAdding, newPoint, wordsOf, setLook, colorOf, symbolFor, autoColor, guessFor, breakerActions, pointAt:key=>{selectedKey=key;selected=owner(breakerNumber(key));}, colorAll:on=>{home().autoColors=on;},
       applyBatch, groupRooms, makePoints, matchingPoints, reviewItems, finishMove,
-      buildGrid, buildSlot, compareRow, halfSpace,
+      buildGrid, buildSlot, compareRow, halfSpace, renderFinder,
       wallLines, freeSpot, crossWall, buildingsOf, frameHouse, tieFor, boxAround, boundsOf, cornersOf, insideOutline, shapeWalls, reshape, moveWall, moveCorner, setWallLength, wallLength, snapSpot, dragSpot, anchorOf, markOf, wallWidth, labelSpot, snapCorner, floorOutline,
       assertRooms, assertFloors, setRoom, ICONS, iconOf, editLabel, pointName, numberPoint, hasWords, pointWords, kindOf, changeCircuit, fitFloor, toFloor, addMatch, joinGap, turnRooms, linkedRooms, placeRoom, settleFloor, mergeHomes, planMarkup, tokenRights, danger, wireAlert, wireWords, gaugeOptions, changeWithUndo, canUndo,
       homeRooms:()=>workbook.homes[0].rooms, homePanels:()=>workbook.homes[0].panels,
@@ -1664,12 +1664,8 @@ test("edits after a reload always go to the home that gets saved", () => {
   assert.equal(newer.homePanels()[0].name, "Garage panel");
 });
 
-test("what already exists can go on a map, also from another room or straight from a circuit", () => {
+test("what already exists can go on a map, also from another room", () => {
   const a = app(), p = panel(), child = panel();
-  const device = name => { const { kind, icon } = a.deviceFor({ name }); return icon || kind; };
-  assert.deepEqual(["Kitchen plugs 1", "Kitchen outlets", "Hall lights", "Disposal", "Heat (bedrooms)", "Dryer outlet", "Garage", "", "Workshop"].map(device),
-    ["outlet", "outlet", "light", "disposal", "heater", "outlet", "outlet", "outlet", "outlet"]);
-  assert.equal(a.deviceFor({ name: "Kitchen outlet", icon: "microwave" }).icon, "microwave", "an icon someone picked counts for more than the name");
   p.circuits = [{ ...p.circuits[0], id: 1, name: "Range plug", assignment: "5" }, { ...p.circuits[0], id: 2, name: "Hall lights", assignment: "3" }, { ...p.circuits[0], id: 3, name: "To the garage", assignment: "" }];
   p.points = [{ id: 1, circuitId: 2, name: "", kind: "light", number: 1, room: "Hall", location: "", spot: { x: 10, y: 10 } }, { id: 2, circuitId: null, name: "", kind: "outlet", number: 3, room: "Attic", location: "" },
     { id: 3, circuitId: 1, name: "All of them", room: "Hall", location: "", bottom: { circuitId: 2 } }, { id: 4, circuitId: 1, name: "Old", room: "Shed", location: "", spot: { x: 1, y: 1 } }];
@@ -1677,11 +1673,11 @@ test("what already exists can go on a map, also from another room or straight fr
   Object.assign(child, { id: 9, name: "Garage", kind: "sub", parentPanelId: p.id, parentCircuitId: 3, circuits: [], points: [], ratings: {} });
   a.configure(p, [child]); a.stubRendering();
   a.plans([{ id: 1, name: "Hall", walls: [{ id: 1, x1: 0, y1: 0, x2: 96, y2: 0 }], doors: [], counters: [] }]);
-  const list = room => a.existingItems(room).map(({ what, on }) => what + (on ? " on" : ""));
-  assert.deepEqual([...list("Hall")], ["1:3", "1:4", "1:2", "circuit:1:1", "1:1 on", "circuit:1:2 on"], "what waits for a place comes first, then this room, and a feeder is left out");
+  const list = room => a.existingItems(room).map(({ e, on }) => e.key + (on ? " on" : ""));
+  assert.deepEqual([...list("Hall")], ["1:3", "1:4", "1:2", "1:1 on"], "what waits for a place comes first, then this room, and circuits are left out");
   const key = a.newPoint({ kind: "outlet", circuitId: 1 }, "Hall", { x: 5, y: 5 }, p), added = p.points.at(-1);
   assert.deepEqual([key, added.number, added.circuitId, added.verification.status, p.nextPointId], ["1:9", 1, 1, "unverified", 10]);
-  assert.ok(list("Hall").includes("circuit:1:1 on"));
+  assert.ok(list("Hall").includes("1:9 on"));
   added.name = "Renamed";
   a.undoAdding({ name: "Hall", made: key, as: "|1" });
   assert.deepEqual([p.points.length, added.spot], [5, undefined], "one that was named since only leaves the map");
@@ -1704,6 +1700,21 @@ test("something without a breaker that lost power joins the breaker that is conf
   assert.equal(a.canUndo(), true);
   a.undoMove();
   assert.deepEqual([...a.homePanels()[0].points.map(point => point.circuitId)], [1, null, null]);
+});
+
+test("a search keeps circuits apart from the outlets on them", () => {
+  const a = app(), p = panel(), [c] = p.circuits, field = a.document.getElementById("findText"), results = a.document.getElementById("findResults");
+  c.name = "Kitchen outlets"; c.assignment = "1"; c.amps = 20;
+  p.points = [{ id: 1, circuitId: c.id, name: "Counter", room: "Kitchen", location: "" }];
+  a.configure(p);
+  const find = query => { field.value = query; a.renderFinder(); return results.innerHTML.split("<h3>").slice(1); };
+  const [rooms, circuits, outlets, ...rest] = find("kitchen");
+  assert.deepEqual([rooms, circuits, outlets].map(part => part.split(" <")[0]), ["Rooms", "Circuits", "Outlets, switches and lights"]);
+  assert.equal(rest.length, 0);
+  assert.match(circuits, /<span class="breaker-tag">1<i>20 A<\/i><\/span><span><strong>Kitchen outlets<\/strong><small>Circuit · 1 outlet<\/small>/);
+  assert.doesNotMatch(circuits, /class="glyph/, "a circuit never looks like an outlet");
+  assert.match(outlets, /class="glyph outlet".*<strong>Counter<\/strong><small>Kitchen · Breaker 1 · Kitchen outlets<\/small>/s);
+  assert.deepEqual(find("circuit").map(part => part.split(" <")[0]), ["Circuits"], "the word finds circuits, not what is on them");
 });
 
 test("a deletion can be undone until something else changes", () => {

@@ -1,3 +1,21 @@
+# Panelbook 0.6.0-beta.19
+
+**Find anything**
+
+- Results are listed by kind: rooms, circuits, then outlets, switches and lights, and breakers
+  without a circuit.
+- A circuit shows its breaker's number and amps instead of an icon, so it no longer looks like an
+  outlet. The list of things to review does the same.
+
+**Rooms and maps**
+
+- **Existing** lists only outlets, switches, lights and devices you already have. Circuits are no
+  longer in it. To add an outlet to a circuit, tap **Outlet**, then **Edit outlet**.
+
+Hosted beta image: `ghcr.io/chasemsutton/panelbook:beta`. Redeploy to update.
+
+---
+
 # Panelbook 0.6.0-beta.18
 
 **On an iPhone**

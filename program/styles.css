@@ -787,8 +787,10 @@ dialog:focus { outline:none }
 :is(#findResults,#existingList) button span:nth-child(2) { flex:1 }
 :is(#findResults,#existingList) button:focus-visible { background:var(--paper); outline-offset:-2px }
 @media (hover:hover) { :is(#findResults,#existingList) button:hover { background:var(--paper); outline-offset:-2px } }
-#existingList h3 { position:sticky; top:0; z-index:1; display:flex; align-items:center; gap:8px; margin:0; padding:10px; background:white; font-size:14px }
-#existingList button+h3 { margin-top:8px }
+:is(#findResults,#existingList) h3 { position:sticky; top:0; z-index:1; display:flex; align-items:center; gap:8px; margin:0; padding:10px; background:white; font-size:14px }
+:is(#findResults,#existingList) button+h3 { margin-top:8px }
+#findResults button { scroll-margin-top:44px }
+#findResults button>:is(.glyph,.breaker-tag) { width:46px; height:38px; padding-inline:0; border-radius:9px; white-space:nowrap }
 #existingList small b { color:#1c7a45 }
 #existingList .plate-icon { flex:none; width:32px; height:32px }
 #existingList .breaker-tag { min-width:38px }

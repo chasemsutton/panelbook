@@ -2476,28 +2476,32 @@
   };
   let reviewing=false;
   function renderFinder(){
-    const q=el("findText").value.trim(),matches=[];
+    const q=el("findText").value.trim(),several=!reviewing&&home().panels.length>1,rooms=[],circuits=[],points=[],empty=[];
+    const line=(...parts)=>parts.filter((part,i)=>part&&parts.indexOf(part)===i).join(" · ");
+    const row=(data,sign,name,info)=>`<button ${data}>${sign}<span><strong>${escapeHTML(name)}</strong><small>${escapeHTML(info)}</small></span>→</button>`;
     for(const panel of reviewing?[state]:home().panels){
       const items=reviewing?reviewItems(panel):[...panel.circuits.map(c=>({c})),
         ...panel.points.map(p=>({p,c:panel.circuits.find(c=>c.id===p.circuitId),hint:ownHalf(p)?"Bottom half: "+circuitLabel(panel.circuits.find(c=>c.id===p.bottom.circuitId)):""}))];
-      for(const {p,c,hint} of items){
-        const name=p?pointName(p):c.name||"Unnamed circuit";
-        const info=[panel.name,p?.room,p?.location,p&&c?.name,c?.assignment?"Breaker "+c.assignment:c?"No breaker":"No circuit",...(hint||"").split(" · ")].filter((part,i,all)=>part&&all.indexOf(part)===i).join(" · ");
-        if(q&&!hasWords([name,info,"#"+(c?.assignment||""),p?"#"+p.id+" "+pointWords(p):""].join(" "),q))continue;
-        matches.push(`<button data-panel="${panel.id}" data-cid="${c?.id||""}" data-pid="${p?.id||""}" data-color="${colorOf(c)}">
-          ${glyph(p?symbolOf(p):symbolFor(c))}<span><strong>${escapeHTML(name)}</strong><small>${escapeHTML(info)}</small></span>→</button>`);
+      // A circuit is often named after its outlets, so it goes by its breaker here and only an outlet looks like one.
+      for(const {p,c,hint} of items.sort((a,b)=>a.p||b.p?0:breakerOrder(a.c.assignment,b.c.assignment))){
+        const name=p?pointName(p):c.name||"Unnamed circuit",breaker=c?.assignment?"Breaker "+c.assignment:c?"No breaker":"No circuit",hints=(hint||"").split(" · ");
+        if(q&&!hasWords([name,panel.name,p?.room,p?.location,p?c?.name:"Circuit",breaker,...hints,"#"+(c?.assignment||""),p?"#"+p.id+" "+pointWords(p):""].join(" "),q))continue;
+        const data=`data-panel="${panel.id}" data-cid="${c?.id||""}" data-pid="${p?.id||""}" data-color="${colorOf(c)}"`,where=several&&panel.name;
+        if(p){points.push(row(data,glyph(symbolOf(p)),name,line(p.room,p.location,breaker,c?.name,...hints,where)));continue;}
+        const count=panel.points.filter(p=>p.circuitId===c.id||ownHalf(p)&&p.bottom.circuitId===c.id).length,feeds=feederChildren(panel.id,c.id).map(p=>"Feeds "+(p.name||"Untitled subpanel"));
+        circuits.push(row(data,breakerTag(c),name,line("Circuit",...(reviewing?hints:[!c.assignment&&breaker,...feeds,count?outletCount(count):!feeds.length&&"No outlets yet"]),where)));
       }
     }
     if(!reviewing){
-      const rooms=roomNames().filter(name=>!q||hasWords("Room "+name,q)).map(name=>{
+      for(const name of roomNames())if(!q||hasWords("Room "+name,q)){
         const count=roomEntries(name).length;
-        return `<button data-room="${escapeHTML(name)}">${glyph("room")}<span><strong>${escapeHTML(name)}</strong><small>Room · ${count?`${count} outlet${count===1?"":"s"}`:"No outlets yet"}</small></span>→</button>`;
-      });
-      matches.unshift(...rooms);
+        rooms.push(row(`data-room="${escapeHTML(name)}"`,glyph("room"),name,line("Room",count?outletCount(count):"No outlets yet")));
+      }
       for(const key of assignments())if(!circuitAt(key)&&(!q||hasWords("Breaker #"+key,q)))
-        matches.push(`<button data-go="${key}">${glyph("panel")}<span>Breaker ${key}<small>${emptyWord(key)} · ${escapeHTML(state.name)}</small></span>→</button>`);
+        empty.push(row(`data-go="${key}"`,`<span class="breaker-tag none">${key}</span>`,"Breaker "+key,line(emptyWord(key),several&&state.name)));
     }
-    el("findResults").innerHTML=matches.join("")||`<div class="empty">${reviewing&&!q?"Nothing to review.":"No results found."}</div>`;
+    const part=(title,list)=>list.length?`<h3>${title} <span class="count">${list.length}</span></h3>${list.join("")}`:"";
+    el("findResults").innerHTML=part("Rooms",rooms)+part("Circuits",circuits)+part("Outlets, switches and lights",points)+part("Breakers without a circuit",empty)||`<div class="empty">${reviewing&&!q?"Nothing to review.":"No results found."}</div>`;
     el("findResults").scrollTop=0;
   }
   function openFinder(review=false){
@@ -4104,39 +4108,21 @@
     numberPoint(p);
     return panel.id+":"+p.id;
   }
-  // What there already is, to put on a plan: every outlet, switch, light and device, and every circuit. Many homes only
-  // have a circuit called "Kitchen outlets", so picking one adds what its name says, on its breaker.
-  function deviceFor(c) {
-    const known=symbol=>Object.hasOwn(ICONS,symbol||"")?{kind:"other",icon:symbol}:symbol==="light"?{kind:"light"}:null;
-    return known(c.icon)||!/\b(outlet|plug|receptacle|socket|gfci)s?\b/i.test(c.name)&&known(symbolFor(c))||{kind:"outlet"};
-  }
+  // What there already is, to put on a plan: every outlet, switch, light and device in the home.
   function existingItems(room) {
-    const live=switchKeys(),here=normalizedName(room),several=home().panels.length>1,items=[];
-    for(const panel of home().panels){
-      const on=new Map(),line=(...parts)=>[...parts,several&&panel.name].filter(Boolean).join(" · ");
-      for(const p of panel.points){
-        const e=entryOf(panel,p,live),there=!offMap(p);
-        if(there)for(const c of new Set([e.c,e.half?.c]))if(c)on.set(c.id,(on.get(c.id)||0)+1);
-        items.push({what:e.key,e,c:e.c,panel,name:pointName(p),on:there?1:0,near:normalizedName(p.room)===here,
-          info:line(p.name?.trim()&&(p.room||"No room"),e.c?e.c.name||"Unnamed circuit":"No breaker yet"),words:[pointWords(p),p.location,e.half?.c?.name,e.half?.c?.assignment]});
-      }
-      for(const c of panel.circuits){
-        // What feeds a subpanel has no outlets of its own.
-        if(feederChildren(panel.id,c.id).length)continue;
-        const words=kindWords(deviceFor(c));
-        items.push({what:"circuit:"+panel.id+":"+c.id,c,panel,name:c.name||"Unnamed circuit",on:on.get(c.id)||0,near:normalizedName(c.name).includes(here),
-          info:line("Circuit",`adds ${/^[aeiou]/i.test(words)?"an":"a"} ${lowered(words)}`),words:[words]});
-      }
-    }
-    return items.sort((a,b)=>!!a.on-!!b.on || b.near-a.near || !a.e-!b.e || a.panel.id-b.panel.id || breakerOrder(a.c?.assignment||"",b.c?.assignment||"") || a.name.localeCompare(b.name,undefined,{numeric:true}));
+    const live=switchKeys(),here=normalizedName(room),several=home().panels.length>1;
+    return home().panels.flatMap(panel=>panel.points.map(p=>{
+      const e=entryOf(panel,p,live),info=[p.name?.trim()&&(p.room||"No room"),e.c?e.c.name||"Unnamed circuit":"No breaker yet",several&&panel.name].filter(Boolean).join(" · ");
+      return {e,c:e.c,panel,name:pointName(p),on:!offMap(p),near:normalizedName(p.room)===here,info,words:[pointWords(p),p.location,e.half?.c?.name,e.half?.c?.assignment]};
+    })).sort((a,b)=>a.on-b.on || b.near-a.near || a.panel.id-b.panel.id || breakerOrder(a.c?.assignment||"",b.c?.assignment||"") || a.name.localeCompare(b.name,undefined,{numeric:true}));
   }
   const addingTo = () => (wallView||planView)?.name;
   function renderExisting() {
     const query=el("existingText").value.trim(),all=existingItems(addingTo()),items=query?all.filter(({name,info,c,words})=>hasWords([name,info,"#"+(c?.assignment||""),...words].join(" "),query)):all;
-    const row=({what,e,c,on,name,info})=>`<button data-existing="${what}">${e?plateIcon(e):glyph(symbolFor(c))}<span><strong>${escapeHTML(name)}</strong><small>${on?`<b>${on>1?on+" on":"On"} the map</b> · `:""}${escapeHTML(info)}</small></span>${e?.half?breakerTags(e):breakerTag(c)}<b class="plus"></b></button>`;
+    const row=({e,c,on,name,info})=>`<button data-existing="${e.key}">${plateIcon(e)}<span><strong>${escapeHTML(name)}</strong><small>${on?"<b>On the map</b> · ":""}${escapeHTML(info)}</small></span>${e.half?breakerTags(e):breakerTag(c)}<b class="plus"></b></button>`;
     const part=(title,list)=>list.length?`<h3>${title} <span class="count">${list.length}</span></h3>${list.map(row).join("")}`:"";
     el("existingList").innerHTML=part("Not on the map yet",items.filter(i=>!i.on))+part("Already on the map",items.filter(i=>i.on))||
-      `<div class="empty">${all.length?"No results found.":"There are no circuits or outlets yet. Add a new one with the buttons."}</div>`;
+      `<div class="empty">${all.length?"No results found.":"There are no outlets yet. Add a new one with the buttons."}</div>`;
   }
   function openExisting() {
     if(home().role==="viewer")return;
@@ -4150,14 +4136,14 @@
   }
   // What isn't on a map yet comes to this room. Anything else gets one more like it, which can be changed on its own.
   function addExisting(what) {
-    const wall=wallView,name=addingTo(),item=name&&existingItems(name).find(item=>item.what===what);
+    const wall=wallView,name=addingTo(),item=name&&existingItems(name).find(({e})=>e.key===what);
     if(home().role==="viewer")return;
     if(!item||!wall&&planView.edit!=="outlets"){renderExisting();return;}
     el("existing").close();
-    const {e,c,panel}=item,waits=e&&!item.on,before=wall?wallState():planSnapshot(),step={};
-    const like=waits?e.p:e?Object.fromEntries(["name","kind","icon","circuitId","switches","bottom"].filter(field=>e.p[field]!==undefined).map(field=>[field,e.p[field]])):{...deviceFor(c),circuitId:c.id};
+    const {e,panel}=item,waits=!item.on,before=wall?wallState():planSnapshot(),step={};
+    const like=waits?e.p:Object.fromEntries(["name","kind","icon","circuitId","switches","bottom"].filter(field=>e.p[field]!==undefined).map(field=>[field,e.p[field]]));
     const spot=wall?freeOnWall(wallNow(),kindOf(like)):freeSpot(roomPlan(name),roomEntries(name),{p:like},planView.box);
-    let key=e?.key;
+    let {key}=e;
     if(waits){
       const {p}=e,from=p.room||"",title=pointName(p,true);
       if(!item.near){
@@ -4181,7 +4167,7 @@
       return;
     }
     remember({...before,...step});
-    Object.assign(planView,{added:key,fresh:key,again:{key,what:waits?key:what}});
+    Object.assign(planView,{added:key,fresh:key,again:{key,what}});
     pickSpot(key);
     renderAll();
     if(showSpot())drawPlan(false);
