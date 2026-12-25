@@ -109,7 +109,6 @@ class ServerTests(unittest.TestCase):
                 found = module.newer_release()
                 self.assertEqual(found and found["version"], expected)
 
-    @unittest.skipUnless(os.name == "nt", "Windows process flags are required")
     def test_channels_and_updating_by_itself(self):
         import program.server as module
         owner = self.setup_owner()
@@ -172,6 +171,7 @@ class ServerTests(unittest.TestCase):
             self.assertEqual(friend.request("/api/update/install", "POST", {"version": "0.6.0-beta.23"})[0], 200)
             self.assertLess(time.monotonic() - self.server.last_used, 60)
 
+    @unittest.skipUnless(os.name == "nt", "Windows process flags are required")
     def test_update_endpoint_starts_hidden_helper(self):
         local = Client(self.base)
         local.status()
